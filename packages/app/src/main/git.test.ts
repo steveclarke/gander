@@ -261,8 +261,11 @@ describe("git engine", () => {
 
     try {
       const worktrees = await engine.listWorktrees(linked);
-      expect(worktrees.map((worktree) => realpathSync(worktree.path))).toEqual(expect.arrayContaining([realpathSync(fixture.dir), realpathSync(linked)]));
-      expect(worktrees.find((worktree) => realpathSync(worktree.path) === realpathSync(linked))).toMatchObject({ branch: "feature", locked: false });
+      const linkedPath = realpathSync.native(linked);
+      expect(worktrees.map((worktree) => realpathSync.native(worktree.path)))
+        .toEqual(expect.arrayContaining([realpathSync.native(fixture.dir), linkedPath]));
+      expect(worktrees.find((worktree) => realpathSync.native(worktree.path) === linkedPath))
+        .toMatchObject({ branch: "feature", locked: false });
 
       const view = await engine.localView(linked);
       expect(view.defaultBranch).toBe("main");

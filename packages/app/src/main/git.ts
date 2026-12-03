@@ -422,7 +422,7 @@ export function createGitEngine(clonesRoot: string): GitEngine {
 
     async worktreeRoot(repoDir) {
       const root = (await git(repoDir, ["rev-parse", "--show-toplevel"])).trim();
-      return process.platform === "win32" ? realpathSync(root) : root;
+      return process.platform === "win32" ? realpathSync.native(root) : root;
     },
 
     async listWorktrees(repoDir) {
@@ -431,8 +431,10 @@ export function createGitEngine(clonesRoot: string): GitEngine {
 
     async localView(worktreeDir) {
       const worktrees = await this.listWorktrees(worktreeDir);
-      const selectedPath = realpathSync(worktreeDir);
-      const worktree = worktrees.find((candidate) => realpathSync(candidate.path) === selectedPath);
+      // Git for Windows reports long paths even when the selected path is an 8.3 alias.
+      // The native realpath resolves both forms to the same directory.
+      const selectedPath = realpathSync.native(worktreeDir);
+      const worktree = worktrees.find((candidate) => realpathSync.native(candidate.path) === selectedPath);
       if (!worktree) throw new Error(`git worktree list did not include ${worktreeDir}`);
 
       let defaultRef: string;
