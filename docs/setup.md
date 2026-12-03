@@ -60,7 +60,8 @@ GitHub's own "Viewed" tick.
 
 Leaving the field empty makes Gander use the `gh` command's login, when `gh` is
 installed and signed in. A saved token always works; it is stored in Gander's
-config file under `~/.config/gander/config.json` on all platforms.
+config file under `~/.config/gander/config.json` on all platforms. On macOS
+and Linux, only the file's owner can read it.
 
 ## 3. Add a review server
 

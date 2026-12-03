@@ -79,13 +79,61 @@ describe("in-place update support", () => {
   it("surfaces updater failures once even when the event and promise report the same error", async () => {
     const { controller, events, prompts, updater } = setup();
     const failure = new Error("latest-mac.yml returned 503");
-    updater.checkForUpdates = vi.fn(async () => { throw failure; });
+    updater.checkForUpdates = vi.fn(async () => {
+      events.emit("error", failure);
+      throw failure;
+    });
 
     controller.checkManually();
-    events.emit("error", failure);
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise<void>((resolve) => setImmediate(resolve));
 
     expect(prompts.showError).toHaveBeenCalledOnce();
     expect(prompts.showError).toHaveBeenCalledWith("latest-mac.yml returned 503");
+  });
+
+  it("logs a startup check failure and shows it only when the reviewer checks again", async () => {
+    const { controller, events, prompts, updater } = setup();
+    const failure = new Error("latest.yml returned 404");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    updater.checkForUpdates = vi.fn(async () => {
+      events.emit("error", failure);
+      throw failure;
+    });
+
+    try {
+      controller.checkAtStartup();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(prompts.showError).not.toHaveBeenCalled();
+      expect(log).toHaveBeenCalledExactlyOnceWith("Gander update failed:", failure);
+
+      controller.checkManually();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(prompts.showError).toHaveBeenCalledExactlyOnceWith("latest.yml returned 404");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("keeps manual error reporting after an update is found and its download fails", async () => {
+    const { controller, events, prompts, updater } = setup();
+    const failure = new Error("Could not download the installer");
+    let failDownload!: (error: Error) => void;
+    const downloadPromise = new Promise<string[]>((_resolve, reject) => { failDownload = reject; });
+    updater.checkForUpdates = vi.fn(async () => ({
+      isUpdateAvailable: true,
+      versionInfo: { version: "1.3.0", files: [], path: "setup.exe", sha512: "", releaseDate: "" },
+      updateInfo: { version: "1.3.0", files: [], path: "setup.exe", sha512: "", releaseDate: "" },
+      downloadPromise,
+    }));
+
+    controller.checkAtStartup();
+    events.emit("update-available", { version: "1.3.0" });
+    controller.checkManually();
+    events.emit("error", failure);
+    failDownload(failure);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(updater.checkForUpdates).toHaveBeenCalledOnce();
+    expect(prompts.showError).toHaveBeenCalledExactlyOnceWith(failure.message);
   });
 });

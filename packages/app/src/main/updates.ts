@@ -31,41 +31,53 @@ export function supportsInPlaceUpdates(
 }
 
 export function createUpdateController(updater: Updater, prompts: UpdatePrompts): UpdateController {
-  let manualCheck = false;
-  const reportedErrors = new WeakSet<Error>();
+  interface Check {
+    manual: boolean;
+    running: boolean;
+    reportedErrors: WeakSet<Error>;
+  }
+  let latestCheck: Check | undefined;
 
   // Downloading does not alter the running app. Installation always remains an
   // explicit reviewer choice, including when the app later quits.
   updater.autoDownload = true;
   updater.autoInstallOnAppQuit = false;
 
-  const reportError = (error: Error): void => {
-    manualCheck = false;
-    if (reportedErrors.has(error)) return;
-    reportedErrors.add(error);
-    prompts.showError(error.message);
+  const reportError = (error: Error, check = latestCheck): void => {
+    if (check?.reportedErrors.has(error)) return;
+    check?.reportedErrors.add(error);
+    if (check?.manual) prompts.showError(error.message);
+    else console.error("Gander update failed:", error);
   };
 
-  updater.on("error", reportError);
+  updater.on("error", (error) => reportError(error));
   updater.on("update-not-available", (_info: UpdateInfo) => {
-    if (!manualCheck) return;
-    manualCheck = false;
-    void prompts.showUpToDate(prompts.currentVersion()).catch(reportError);
-  });
-  updater.on("update-available", (_info: UpdateInfo) => {
-    manualCheck = false;
+    const check = latestCheck;
+    if (!check?.manual) return;
+    void prompts.showUpToDate(prompts.currentVersion()).catch((error: Error) => reportError(error, check));
   });
   updater.on("update-downloaded", (info: UpdateDownloadedEvent) => {
+    const check = latestCheck;
     void prompts.confirmRestart(info.version).then((restart) => {
       if (restart) updater.quitAndInstall();
-    }).catch(reportError);
+    }).catch((error: Error) => reportError(error, check));
   });
 
   const check = (manual: boolean): void => {
-    manualCheck ||= manual;
-    void updater.checkForUpdates().catch((error: unknown) => {
-      reportError(error instanceof Error ? error : new Error(String(error)));
-    });
+    // A manual request can join the startup check or its download. Delivery can
+    // fail after the check resolves, since electron-updater downloads separately.
+    if (latestCheck?.running) {
+      latestCheck.manual ||= manual;
+      return;
+    }
+    const attempt: Check = { manual, running: true, reportedErrors: new WeakSet() };
+    latestCheck = attempt;
+    void updater.checkForUpdates()
+      .then((result) => result?.downloadPromise)
+      .catch((error: unknown) => {
+        reportError(error instanceof Error ? error : new Error(String(error)), attempt);
+      })
+      .finally(() => { attempt.running = false; });
   };
 
   return {

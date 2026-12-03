@@ -346,9 +346,7 @@ async function initializeUpdates(): Promise<UpdateController | null> {
       showError: (message) => dialog.showErrorBox("Gander update failed", message),
     });
   } catch (error) {
-    // Updating is release infrastructure, not a condition for reviewing. Keep the
-    // packaged app usable while making a broken updater visible.
-    dialog.showErrorBox("Gander update failed", (error as Error).message);
+    console.error("Gander could not initialize updates:", error);
     return null;
   }
 }
@@ -413,7 +411,7 @@ async function createWindow(cfg: GanderConfig): Promise<void> {
 function socketPath(): string {
   // process-compose passes the per-checkout path outport computed. A launch without it —
   // a packaged app, for example — derives its endpoint from its own user data directory.
-  return process.env.GANDER_APP_SOCKET ?? openEndpoint(app.getPath("userData"));
+  return process.env.GANDER_APP_SOCKET || openEndpoint(app.getPath("userData"));
 }
 
 function deliver(target: OpenTarget): void {

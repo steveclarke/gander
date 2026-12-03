@@ -5,7 +5,7 @@ import { openEndpoint } from "../packages/app/src/main/open-endpoint.mjs";
 const appData = process.env.APPDATA;
 const installedWindows = process.platform === "win32" && appData;
 const endpoint = process.env.GANDER_APP_SOCKET
-  ?? (installedWindows ? openEndpoint(win32.join(appData, "Gander")) : undefined);
+  || (installedWindows ? openEndpoint(win32.join(appData, "Gander")) : undefined);
 
 if (!endpoint) {
   console.error("No app socket allocated. Run bin/setup and use bin/gander.");

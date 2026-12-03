@@ -91,9 +91,10 @@ describe("open server", () => {
     expect(delivered).toEqual([]);
   });
 
-  it.skipIf(process.platform !== "win32")("the native CLI finds the installed app's default pipe", async () => {
+  it.skipIf(process.platform !== "win32").each([undefined, ""])("the Windows CLI finds its default pipe with override %j", async (override) => {
     const env: NodeJS.ProcessEnv = { ...process.env, APPDATA: dir };
-    delete env.GANDER_APP_SOCKET;
+    if (override === undefined) delete env.GANDER_APP_SOCKET;
+    else env.GANDER_APP_SOCKET = override;
     const cli = fileURLToPath(new URL("../../../../bin/gander.mjs", import.meta.url));
     const { stdout } = await promisify(execFile)(process.execPath, [cli, "--repo", "acme/atlas", "--pr", "42"], { env });
     expect(stdout.trim()).toBe("Opened acme/atlas#42");
