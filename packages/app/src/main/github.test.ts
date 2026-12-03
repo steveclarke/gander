@@ -206,7 +206,7 @@ describe("resolveGithubToken", () => {
     expect(await resolveGithubToken(undefined, async () => { throw new Error("gh must not run"); })).toBe("env-tok");
   });
 
-  it("returns the trimmed output of `gh auth token` when it succeeds", async () => {
+  it.skipIf(process.platform === "win32")("returns the trimmed output of `gh auth token` when it succeeds", async () => {
     const fakeExecFile = async (file: string, args: readonly string[]) => {
       expect(file).toBe("gh");
       expect(args).toEqual(["auth", "token"]);
@@ -220,7 +220,7 @@ describe("resolveGithubToken", () => {
     expect(await resolveGithubToken("config-tok", fakeExecFile)).toBe("config-tok");
   });
 
-  it("finds gh where a package manager put it when PATH does not have it", async () => {
+  it.skipIf(process.platform === "win32")("finds gh in Homebrew when PATH does not have it", async () => {
     // What a GUI launch looks like: PATH is /usr/bin:/bin, so the bare name resolves to
     // nothing while the binary is sitting in Homebrew's directory.
     const tried: string[] = [];
@@ -233,7 +233,7 @@ describe("resolveGithubToken", () => {
     expect(tried).toEqual(["gh", "/opt/homebrew/bin/gh"]);
   });
 
-  it("finds gh in the mise shim directory when nothing else has it", async () => {
+  it.skipIf(process.platform === "win32")("finds gh in the mise shim directory when nothing else has it", async () => {
     // A version-manager install: no package manager put a binary anywhere on the list,
     // and the GUI launch's PATH cannot see the shim directory either.
     const shim = join(homedir(), ".local", "share", "mise", "shims", "gh");

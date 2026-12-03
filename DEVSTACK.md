@@ -153,6 +153,11 @@ other's clones.
 
 The app has to be running: `bin/dev -D` first, then the command.
 
+On Windows, run `node <gander-source>/bin/gander.mjs --repo owner/name --pr 42`
+from the checkout to open a review in the installed app. The command and app
+derive the same named pipe from `%APPDATA%\Gander`. Set `GANDER_APP_SOCKET` in
+both processes to use a different pipe, for example with an isolated profile.
+
 ## Inspecting the running window
 
 Set `GANDER_DEBUG_PORT` before starting the app and the renderer speaks the Chrome

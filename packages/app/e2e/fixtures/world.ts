@@ -8,6 +8,7 @@ import type { TestInfo } from "@playwright/test";
 import { SERVICE_VERSION, type ClaimScope } from "@gander/shared";
 import type { AppSettings } from "../../src/settings.js";
 import { DEFAULT_APP_SETTINGS } from "../../src/settings.js";
+import { openEndpoint } from "../../src/main/open-endpoint.mjs";
 import { buildServer } from "../../../service/src/server.js";
 import { openStorage, type Storage } from "../../../service/src/storage.js";
 import type { FastifyInstance } from "fastify";
@@ -59,7 +60,7 @@ export class GanderWorld {
     this.root = options.root;
     this.configPath = join(options.root, "config.json");
     this.userDataPath = join(options.root, "user-data");
-    this.socketPath = join(options.root, "gander.sock");
+    this.socketPath = openEndpoint(options.root);
     this.clonesPath = join(this.userDataPath, "clones");
     this.github = options.github;
     this.service = options.service;
@@ -173,15 +174,23 @@ export class GanderWorld {
    * repository's own checkout to have the app register it from there, as an agent's would.
    */
   async runCli(repository: RepositoryFixture, checkout = join(this.root, "cli-checkout")): Promise<string> {
+    const args = ["--repo", repository.repoId, "--pr", String(repository.number)];
+    const realCli = resolve(import.meta.dirname, "../../../../bin/gander");
+    if (process.platform === "win32") {
+      await mkdir(checkout, { recursive: true });
+      const { stdout } = await run(process.execPath, [realCli + ".mjs", ...args], {
+        cwd: checkout,
+        env: { ...process.env, GANDER_APP_SOCKET: this.socketPath },
+      });
+      return stdout.trim();
+    }
+
     const bin = join(checkout, "bin");
     await mkdir(bin, { recursive: true });
-    const realCli = resolve(import.meta.dirname, "../../../../bin/gander");
     await symlink(realCli, join(bin, "gander"));
+    await symlink(realCli + ".mjs", join(bin, "gander.mjs"));
     await writeFile(join(checkout, ".env"), `GANDER_APP_SOCKET=${this.socketPath}\n`, "utf8");
-    const { stdout } = await run(join(bin, "gander"), [
-      "--repo", repository.repoId,
-      "--pr", String(repository.number),
-    ], { cwd: checkout, env: stringEnvironment(process.env) });
+    const { stdout } = await run(join(bin, "gander"), args, { cwd: checkout, env: stringEnvironment(process.env) });
     return stdout.trim();
   }
 

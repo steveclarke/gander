@@ -24,7 +24,7 @@ export function supportsInPlaceUpdates(
   updateConfigExists: boolean,
 ): boolean {
   if (!isPackaged || !updateConfigExists) return false;
-  if (platform === "darwin") return true;
+  if (platform === "darwin" || platform === "win32") return true;
   // electron-updater can update the AppImage itself, but an unpacked Linux build
   // has no artifact to replace. APPIMAGE is set by the AppImage runtime.
   return platform === "linux" && Boolean(appImagePath);

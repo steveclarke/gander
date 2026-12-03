@@ -9,7 +9,7 @@ allowBuilds:
   '@modelcontextprotocol/inspector': true
   better-sqlite3: true
   electron: true
-  # Pulled in by electron-builder. There is no Windows target.
+  # Pulled in by electron-builder for Squirrel.Windows. Gander uses NSIS.
   electron-winstaller: false
   esbuild: true
 minimumReleaseAgeExclude:

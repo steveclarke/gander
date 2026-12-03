@@ -6,6 +6,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { ChangedFile, FileStatus, LocalFile, LocalFileEntry, LocalView, LocalWorktree } from "@gander/shared";
 import { imageMediaType, MAX_IMAGE_BYTES, type ImageSide } from "../image-preview.js";
+import { windowsToolPaths } from "./windows-tools.js";
 
 const FILE_STATUSES: readonly FileStatus[] = ["A", "M", "D", "R"];
 
@@ -22,6 +23,12 @@ const run = promisify(execFile);
 // hang forever with no feedback. GIT_ASKPASS: "echo" makes any password prompt resolve to an
 // empty string immediately instead of blocking.
 const GIT_ENV = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "echo" };
+const gitExecutable = process.platform === "win32" ? windowsToolPaths("git")[0] : "git";
+
+function requireGit(): string {
+  if (!gitExecutable) throw new Error("Git for Windows was not found. Install it or add its cmd directory to PATH, then restart Gander.");
+  return gitExecutable;
+}
 
 // Generous enough for a full bare clone of a large repo, but finite: a hung git process must
 // eventually surface as a loud, named error rather than an app that looks frozen.
@@ -83,9 +90,10 @@ export interface GitEngine {
 
 
 async function gitPrefix(cloneDir: string, rev: string, path: string, length: number): Promise<Buffer> {
+  const executable = requireGit();
   return new Promise((resolve, reject) => {
     const args = ["cat-file", "blob", `${rev}:${path}`];
-    const child = spawn("git", ["-C", cloneDir, ...args], { env: GIT_ENV, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(executable, ["-C", cloneDir, ...args], { env: GIT_ENV, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     const chunks: Buffer[] = [];
     const errors: Buffer[] = [];
     let byteCount = 0;
@@ -133,11 +141,12 @@ async function git(cwd: string, args: string[], timeoutMs = DEFAULT_TIMEOUT_MS):
 
 async function gitBuffer(cwd: string, args: string[], timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Buffer> {
   try {
-    const { stdout } = await run("git", ["-C", cwd, ...args], {
+    const { stdout } = await run(requireGit(), ["-C", cwd, ...args], {
       maxBuffer: 64 * 1024 * 1024,
       timeout: timeoutMs,
       env: GIT_ENV,
       encoding: "buffer",
+      windowsHide: true,
     });
     return stdout;
   } catch (err) {
@@ -412,7 +421,8 @@ export function createGitEngine(clonesRoot: string): GitEngine {
     },
 
     async worktreeRoot(repoDir) {
-      return (await git(repoDir, ["rev-parse", "--show-toplevel"])).trim();
+      const root = (await git(repoDir, ["rev-parse", "--show-toplevel"])).trim();
+      return process.platform === "win32" ? realpathSync(root) : root;
     },
 
     async listWorktrees(repoDir) {

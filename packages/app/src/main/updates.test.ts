@@ -23,14 +23,16 @@ function setup() {
 }
 
 describe("in-place update support", () => {
-  it("runs only in packaged macOS and AppImage builds", () => {
+  it("runs in packaged macOS, Windows NSIS and Linux AppImage builds with update config", () => {
     expect(supportsInPlaceUpdates(false, "darwin", undefined, true)).toBe(false);
     expect(supportsInPlaceUpdates(false, "linux", "/tmp/Gander.AppImage", true)).toBe(false);
     expect(supportsInPlaceUpdates(true, "darwin", undefined, false)).toBe(false);
     expect(supportsInPlaceUpdates(true, "darwin", undefined, true)).toBe(true);
     expect(supportsInPlaceUpdates(true, "linux", undefined, true)).toBe(false);
     expect(supportsInPlaceUpdates(true, "linux", "/tmp/Gander.AppImage", true)).toBe(true);
-    expect(supportsInPlaceUpdates(true, "win32", undefined, true)).toBe(false);
+    expect(supportsInPlaceUpdates(false, "win32", undefined, true)).toBe(false);
+    expect(supportsInPlaceUpdates(true, "win32", undefined, false)).toBe(false);
+    expect(supportsInPlaceUpdates(true, "win32", undefined, true)).toBe(true);
   });
 
   it("downloads updates but never installs them silently on quit", () => {
