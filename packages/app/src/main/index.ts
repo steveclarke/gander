@@ -9,6 +9,7 @@ import { createGitEngine, type GitEngine } from "./git.js";
 import { checkGithubToken, getGithubAccount, githubApiUrl, isPullRequestOpen, isRetryableGithubError, listOpenPrs, resolveGithubToken, setFileViewed } from "./github.js";
 import { createGithubViewedQueue, type GithubAccount, type GithubViewedQueue } from "./github-viewed-queue.js";
 import { startOpenServer } from "./open-socket.js";
+import { openEndpoint } from "./open-endpoint.mjs";
 import type { Reviewer, CheckoffResult } from "./review.js";
 import { createServerRouting, withReviewSession } from "./server-routing.js";
 import { registerServersIpc } from "./servers-ipc.js";
@@ -345,9 +346,7 @@ async function initializeUpdates(): Promise<UpdateController | null> {
       showError: (message) => dialog.showErrorBox("Gander update failed", message),
     });
   } catch (error) {
-    // Updating is release infrastructure, not a condition for reviewing. Keep the
-    // packaged app usable while making a broken updater visible.
-    dialog.showErrorBox("Gander update failed", (error as Error).message);
+    console.error("Gander could not initialize updates:", error);
     return null;
   }
 }
@@ -411,9 +410,8 @@ async function createWindow(cfg: GanderConfig): Promise<void> {
 
 function socketPath(): string {
   // process-compose passes the per-checkout path outport computed. A launch without it —
-  // the end-to-end suite, or running the built app directly — gets one beside its own
-  // user data, which is still the right pairing for that launch.
-  return process.env.GANDER_APP_SOCKET ?? join(app.getPath("userData"), "app.sock");
+  // a packaged app, for example — derives its endpoint from its own user data directory.
+  return process.env.GANDER_APP_SOCKET || openEndpoint(app.getPath("userData"));
 }
 
 function deliver(target: OpenTarget): void {

@@ -29,6 +29,34 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
 
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - run: pnpm --filter @gander/app run dist:win
+      - name: Check installer assets
+        run: |
+          $version = (Get-Content packages/app/package.json -Raw | ConvertFrom-Json).version
+          $installer = "packages/app/dist/Gander-$version-x64-Setup.exe"
+          Get-Item "$installer", "$installer.blockmap", packages/app/dist/latest.yml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-installer
+          path: |
+            packages/app/dist/*-Setup.exe
+            packages/app/dist/*-Setup.exe.blockmap
+            packages/app/dist/latest.yml
+          if-no-files-found: error
+
   e2e:
     strategy:
       fail-fast: false

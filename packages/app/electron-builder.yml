@@ -48,6 +48,22 @@ linux:
   # The reviewer's own Linux machine is Arch, where the AppImage is what installs.
   # A .deb can follow if anyone asks for one.
 
+win:
+  electronUpdaterCompatibility: ">= 2.16"
+  icon: resources/icon.png
+  signExecutable: false
+  artifactName: ${productName}-${version}-${arch}-Setup.${ext}
+  target:
+    - target: nsis
+      arch: x64
+
+nsis:
+  oneClick: true
+  perMachine: false
+  createStartMenuShortcut: true
+  createDesktopShortcut: true
+  deleteAppDataOnUninstall: false
+
 publish:
   provider: github
   owner: steveclarke

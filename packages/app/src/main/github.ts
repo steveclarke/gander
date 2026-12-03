@@ -4,11 +4,12 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import type { PrSummary } from "@gander/shared";
 import type { GithubAccount } from "./github-viewed-queue.js";
+import { windowsToolPaths } from "./windows-tools.js";
 
 type ExecFileFn = (file: string, args: readonly string[]) => Promise<{ stdout: string }>;
 
 const execFileAsync = promisify(execFile);
-const runGhAuthToken: ExecFileFn = (file, args) => execFileAsync(file, args);
+const runGhAuthToken: ExecFileFn = (file, args) => execFileAsync(file, args, { windowsHide: true });
 
 interface GhPr {
   node_id: string;
@@ -185,7 +186,8 @@ export async function resolveGithubToken(configToken?: string, execFileImpl: Exe
   // said which credential to use, and spawning a process to second-guess that is slower
   // and less predictable.
   if (configToken) return configToken;
-  for (const gh of GH_PATHS) {
+  const ghPaths = process.platform === "win32" ? windowsToolPaths("gh") : GH_PATHS;
+  for (const gh of ghPaths) {
     try {
       const { stdout } = await execFileImpl(gh, ["auth", "token"]);
       if (stdout.trim()) return stdout.trim();

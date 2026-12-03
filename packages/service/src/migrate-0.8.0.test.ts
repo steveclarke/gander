@@ -7,7 +7,6 @@ import { spawnSync } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const serviceRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
-const command = join(serviceRoot, "node_modules/.bin/tsx");
 const script = join(serviceRoot, "src/migrate-0.8.0.ts");
 let dir: string;
 
@@ -59,9 +58,12 @@ describe("0.8.0 production database migration", () => {
     `);
     database.close();
 
-    const result = spawnSync(command, [script, databasePath, backupPath], { encoding: "utf8" });
+    const result = spawnSync(process.execPath, ["--import", "tsx", script, databasePath, backupPath], {
+      cwd: serviceRoot,
+      encoding: "utf8",
+    });
     expect(result.status, result.stderr).toBe(0);
-    expect(statSync(backupPath).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(backupPath).mode & 0o777).toBe(0o600);
 
     const backup = new Database(backupPath, { readonly: true });
     expect(backup.pragma("integrity_check", { simple: true })).toBe("ok");

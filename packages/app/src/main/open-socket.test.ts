@@ -1,10 +1,14 @@
 import { connect } from "node:net";
+import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { OpenTarget } from "@gander/shared";
 import { startOpenServer } from "./open-socket.js";
+import { openEndpoint } from "./open-endpoint.mjs";
 import { assertRepositoryRegistered } from "./repository-registration.js";
 
 let dir: string;
@@ -14,7 +18,7 @@ let delivered: OpenTarget[];
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "gander-sock-"));
-  socketPath = join(dir, "app.sock");
+  socketPath = openEndpoint(process.platform === "win32" ? join(dir, "Gander") : dir);
   delivered = [];
   stop = await startOpenServer({
     socketPath,
@@ -39,6 +43,13 @@ function send(argv: string[]): Promise<unknown> {
 }
 
 describe("open server", () => {
+  it("derives a different Windows pipe for each profile and ignores path casing and separators", () => {
+    const endpoint = openEndpoint("C:\\Users\\Reviewer\\AppData\\Roaming\\Gander", "win32");
+    expect(endpoint).toMatch(/^\\\\\.\\pipe\\gander-[0-9a-f]{64}$/);
+    expect(openEndpoint("c:/users/reviewer/appdata/roaming/gander", "win32")).toBe(endpoint);
+    expect(openEndpoint("c:/users/another/appdata/roaming/gander", "win32")).not.toBe(endpoint);
+  });
+
   it("delivers a repository and pull request", async () => {
     const reply = await send(["--repo", "acme/atlas", "--pr", "42"]);
     expect(reply).toEqual({ ok: true, target: { repoId: "acme/atlas", prNumber: 42 } });
@@ -80,7 +91,17 @@ describe("open server", () => {
     expect(delivered).toEqual([]);
   });
 
-  it("takes over a socket file a crashed run left behind", async () => {
+  it.skipIf(process.platform !== "win32").each([undefined, ""])("the Windows CLI finds its default pipe with override %j", async (override) => {
+    const env: NodeJS.ProcessEnv = { ...process.env, APPDATA: dir };
+    if (override === undefined) delete env.GANDER_APP_SOCKET;
+    else env.GANDER_APP_SOCKET = override;
+    const cli = fileURLToPath(new URL("../../../../bin/gander.mjs", import.meta.url));
+    const { stdout } = await promisify(execFile)(process.execPath, [cli, "--repo", "acme/atlas", "--pr", "42"], { env });
+    expect(stdout.trim()).toBe("Opened acme/atlas#42");
+    expect(delivered).toEqual([{ repoId: "acme/atlas", prNumber: 42 }]);
+  });
+
+  it.skipIf(process.platform === "win32")("takes over a socket file a crashed run left behind", async () => {
     const second = await startOpenServer({ socketPath, onTarget: (t) => { delivered.push(t); } });
     await send(["--repo", "acme/atlas"]);
     expect(delivered).toHaveLength(1);
