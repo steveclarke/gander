@@ -44,6 +44,13 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
   const cache = new Map<string, CacheEntry>();
   const key = (repoId: string, prNumber: number): string => `${repoId}#${prNumber}`;
 
+  async function probeService(): Promise<void> {
+    const status = await deps.service.status();
+    if (status.state === "unreachable" || status.state === "incompatible") {
+      throw new ServiceConnectionError(status.reason);
+    }
+  }
+
   async function useCachedViewOnConnectionFailure(
     repoId: string,
     prNumber: number,
@@ -107,7 +114,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     for (const file of files) {
       const stored = state.files.find((f) => f.path === file.path);
       if (stored?.checked === true && file.changedSince) {
-        await deps.service.putFileState(repoId, prNumber, { checked: false, path: file.path });
+        await deps.service.uncheckChangedFile(repoId, prNumber, file.path);
       }
     }
     return files;
@@ -193,7 +200,10 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
   }
 
   async function refreshPr(repoId: string, prNumber: number): Promise<PrView> {
-    return useCachedViewOnConnectionFailure(repoId, prNumber, () => loadRefresh(repoId, prNumber));
+    return useCachedViewOnConnectionFailure(repoId, prNumber, async () => {
+      await probeService();
+      return loadRefresh(repoId, prNumber);
+    });
   }
 
   async function applyChecked(repoId: string, prNumber: number, paths: string[], checked: boolean): Promise<CheckoffResult> {
@@ -247,6 +257,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
 
   return {
     async listPrsWithProgress(repoId) {
+      await probeService();
       const [prs, reviews] = await Promise.all([
         deps.listPrs(repoId),
         deps.service.listReviews(repoId),

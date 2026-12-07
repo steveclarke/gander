@@ -1,4 +1,4 @@
-import { onBeforeUnmount } from "vue";
+import { onBeforeUnmount, watch } from "vue";
 import type { Store } from "../store.js";
 
 const POLL_MS = 30_000;
@@ -22,6 +22,14 @@ export function useBackgroundRefresh(store: Store, hasLoadedView: () => boolean)
 
   const poll = setInterval(() => void refreshOnce(), POLL_MS);
   const health = setInterval(() => void store.checkService(), HEALTH_MS);
+
+  watch(() => store.serviceStatus.state, (state, previous) => {
+    if ((previous !== "unreachable" && previous !== "incompatible")
+      || (state !== "connected" && state !== "newer")) return;
+    // Health alone does not refresh the authored state or repopulate a failed list.
+    void refreshOnce();
+    if (store.prsError !== null) void store.refreshPrs();
+  });
 
   function onFocus(): void {
     void store.checkService();

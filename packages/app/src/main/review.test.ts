@@ -9,7 +9,7 @@ import { buildServer } from "../../../service/src/server.js";
 import { openStorage, type Storage } from "../../../service/src/storage.js";
 import { makeFixtureRepo, type FixtureRepo } from "./fixtures.js";
 import { createGitEngine, type GitEngine } from "./git.js";
-import { createServiceClient } from "./service-client.js";
+import { createServiceClient, ServiceConnectionError, STALE_SERVICE_DATA_WRITE_ERROR } from "./service-client.js";
 import { createReviewer, type Reviewer } from "./review.js";
 
 let fixture: FixtureRepo; let clonesRoot: string; let dbDir: string;
@@ -68,9 +68,10 @@ describe("review pipeline", () => {
         return baseEngine.fetchPrs(clone, prs);
       },
     };
+    const summaryService = createServiceClient(() => ({ url: `http://127.0.0.1:${port}`, token: "t" }));
     const summaries = createReviewer({
       git: countingEngine,
-      service: createServiceClient(() => ({ url: `http://127.0.0.1:${port}`, token: "t" })),
+      service: summaryService,
       listPrs: async () => [await currentPr(fixture)],
       enqueueFilesViewed: () => {},
       repoUrl: () => fixture.dir,
@@ -81,6 +82,9 @@ describe("review pipeline", () => {
     expect(batchFetches).toBe(1);
     expect(individualFetches).toBe(0);
 
+    await server.close();
+    await expect(summaries.listPrsWithProgress("acme/atlas")).rejects.toThrow(ServiceConnectionError);
+
     await fixture.git(["checkout", "feature"]);
     writeFileSync(join(fixture.dir, "a.rb"), "class A\n  def go; puts 1; end\nend\n");
     await fixture.git(["add", "-A"]);
@@ -88,8 +92,13 @@ describe("review pipeline", () => {
     await fixture.git(["update-ref", "refs/pull/1/head", await fixture.git(["rev-parse", "HEAD"])]);
     await fixture.git(["checkout", "main"]);
 
+    server = buildServer({ storage, token: "t", version: SERVICE_VERSION });
+    await server.listen({ port, host: "127.0.0.1" });
+
     expect((await summaries.listPrsWithProgress("acme/atlas"))[0]?.reviewProgress).toEqual({ done: 1, total: 2 });
     expect(storage.getReview("acme/atlas", 1).files.find((file) => file.path === "a.rb")?.checked).toBe(false);
+    await expect(summaryService.putFileState("acme/atlas", 1, { path: "b.rb", checked: false }))
+      .rejects.toThrow(STALE_SERVICE_DATA_WRITE_ERROR);
   });
 
   it("openPr returns the PR's files with contents and unchecked state", async () => {

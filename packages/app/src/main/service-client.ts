@@ -11,6 +11,7 @@ export interface ServiceClient {
   getReview(repoId: string, prNumber: number): Promise<ReviewState>;
   listReviews(repoId: string): Promise<ReviewState[]>;
   putFileState(repoId: string, prNumber: number, input: PutFileState): Promise<FileCheckoff>;
+  uncheckChangedFile(repoId: string, prNumber: number, path: string): Promise<void>;
   putFileStates(repoId: string, prNumber: number, inputs: PutFileState[], onSaved?: (files: FileCheckoff[]) => void): Promise<FileCheckoff[]>;
   listNotes(repoId: string, prNumber: number): Promise<Note[]>;
   addNote(repoId: string, prNumber: number, input: NewNote): Promise<Note>;
@@ -169,6 +170,12 @@ export function createServiceClient(connection: Connection): ServiceClient {
     putFileState: async (repoId, prNumber, input) => {
       const path = `${reviewPath(repoId, prNumber)}/files`;
       return validate(FileCheckoffSchema, path, await req("PUT", path, input, { reviewKey: reviewKey(repoId, prNumber) }));
+    },
+    uncheckChangedFile: async (repoId, prNumber, path) => {
+      // The caller compares current git content with a fresh service read. This
+      // reconciliation can run from the PR list without unlocking writes from an old view.
+      const url = `${reviewPath(repoId, prNumber)}/files`;
+      validate(FileCheckoffSchema, url, await req("PUT", url, { path, checked: false }, { allowBeforeRecoveryRead: true }));
     },
     putFileStates: async (repoId, prNumber, inputs, onSaved) => {
       const batches = checkoffBatches(inputs);
