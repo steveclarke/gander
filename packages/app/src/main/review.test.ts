@@ -9,7 +9,8 @@ import { buildServer } from "../../../service/src/server.js";
 import { openStorage, type Storage } from "../../../service/src/storage.js";
 import { makeFixtureRepo, type FixtureRepo } from "./fixtures.js";
 import { createGitEngine, type GitEngine } from "./git.js";
-import { createServiceClient, ServiceConnectionError, STALE_SERVICE_DATA_WRITE_ERROR } from "./service-client.js";
+import { createServiceClient, ServiceConnectionError } from "./service-client.js";
+import { STALE_SERVICE_DATA_WRITE_ERROR } from "../service-errors.js";
 import { createReviewer, type Reviewer } from "./review.js";
 
 let fixture: FixtureRepo; let clonesRoot: string; let dbDir: string;
@@ -365,7 +366,7 @@ describe("review pipeline", () => {
     expect(loaded.files.find((file) => file.path === "a.rb")!.checked).toBe(false);
 
     const offline = await reviewer.refreshPr("acme/atlas", 1);
-    expect(offline).toBe(loaded);
+    expect(offline).toEqual({ ...loaded, serviceStateFresh: false });
     expect(offline.files.map((file) => file.path)).toEqual(["a.rb", "b.rb"]);
     await expect(reviewer.addNote("acme/atlas", 1, { path: "a.rb", line: 1, text: "Queued?" })).rejects.toThrow(
       /not saved and will not be retried/i,

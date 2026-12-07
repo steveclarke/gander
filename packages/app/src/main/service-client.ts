@@ -3,9 +3,9 @@ import { z } from "zod";
 import { describeNetworkError } from "./network-error.js";
 import { FileCheckoffSchema, NoteSchema, ReviewStateSchema, unreachableReason, type FileCheckoff, type NewNote, type PrContext, type PutFileState, type Note, type ReviewState, type UpdateNote } from "@gander/shared";
 import { checkServiceStatus, type ServiceStatus } from "./connection.js";
+import { STALE_SERVICE_DATA_WRITE_ERROR, UNSAVED_CHANGE } from "../service-errors.js";
 
 export class ServiceConnectionError extends Error {}
-export const STALE_SERVICE_DATA_WRITE_ERROR = "This review is showing cached service data. Refresh it after the service reconnects before making changes. This change was not saved and will not be retried.";
 
 export interface ServiceClient {
   getReview(repoId: string, prNumber: number): Promise<ReviewState>;
@@ -74,22 +74,26 @@ async function describeFailure(res: Response, method: string, baseUrl: string, p
 
 export function createServiceClient(connection: Connection): ServiceClient {
   let checkedConnection: { url: string; status: ServiceStatus } | null = null;
-  let recoveryReadRequired = false;
+  let recoveryGeneration = 0;
   const reviewsReadSinceRecovery = new Set<string>();
   const reviewKey = (repoId: string, prNumber: number): string => `${repoId}#${prNumber}`;
 
-  function requireRecoveryReads(): void {
-    recoveryReadRequired = true;
-    reviewsReadSinceRecovery.clear();
+  function recordStatus(url: string, status: ServiceStatus): ServiceStatus {
+    const previous = checkedConnection;
+    const changed = previous !== null && previous.url !== url;
+    if (changed || status.state === "unreachable" || status.state === "incompatible") {
+      if (changed || previous === null || previous.status.state === "connected" || previous.status.state === "newer") {
+        recoveryGeneration++;
+      }
+      reviewsReadSinceRecovery.clear();
+    }
+    checkedConnection = { url, status };
+    return { ...status, recoveryGeneration };
   }
 
   async function serviceStatus(): Promise<ServiceStatus> {
     const { url } = connection();
-    const connectionChanged = checkedConnection !== null && checkedConnection.url !== url;
-    const status = await checkServiceStatus(url);
-    checkedConnection = { url, status };
-    if (connectionChanged || status.state === "unreachable" || status.state === "incompatible") requireRecoveryReads();
-    return status;
+    return recordStatus(url, await checkServiceStatus(url));
   }
 
   async function ensureCompatible(baseUrl: string, method: string): Promise<Extract<ServiceStatus, { state: "connected" | "newer" }>> {
@@ -100,7 +104,7 @@ export function createServiceClient(connection: Connection): ServiceClient {
       ? cached
       : await serviceStatus();
     if (status.state === "unreachable" || status.state === "incompatible") {
-      const consequence = method === "GET" ? "" : " This change was not saved and will not be retried.";
+      const consequence = method === "GET" ? "" : ` ${UNSAVED_CHANGE}`;
       throw new ServiceConnectionError(status.reason + consequence);
     }
     return status;
@@ -115,7 +119,7 @@ export function createServiceClient(connection: Connection): ServiceClient {
     const { url: baseUrl, token } = connection();
     if (baseUrl === "") throw new Error("No Gander service configured — set the service URL and token in Settings");
     await ensureCompatible(baseUrl, method);
-    if (method !== "GET" && recoveryReadRequired && !options.allowBeforeRecoveryRead
+    if (method !== "GET" && recoveryGeneration > 0 && !options.allowBeforeRecoveryRead
       && (options.reviewKey === undefined || !reviewsReadSinceRecovery.has(options.reviewKey))) {
       throw new ServiceConnectionError(STALE_SERVICE_DATA_WRITE_ERROR);
     }
@@ -129,9 +133,8 @@ export function createServiceClient(connection: Connection): ServiceClient {
       res = await fetch(`${baseUrl}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
     } catch (err) {
       const detail = describeNetworkError(err);
-      checkedConnection = { url: baseUrl, status: { state: "unreachable", reason: unreachableReason(baseUrl, detail) } };
-      requireRecoveryReads();
-      const consequence = method === "GET" ? "" : " This change was not saved and will not be retried.";
+      recordStatus(baseUrl, { state: "unreachable", reason: unreachableReason(baseUrl, detail) });
+      const consequence = method === "GET" ? "" : ` ${UNSAVED_CHANGE}`;
       throw new ServiceConnectionError(`Gander service unreachable at ${baseUrl}: ${detail}.${consequence}`);
     }
     if (!res.ok) throw new Error(await describeFailure(res, method, baseUrl, path));
@@ -155,8 +158,10 @@ export function createServiceClient(connection: Connection): ServiceClient {
   return {
     getReview: async (repoId, prNumber) => {
       const path = reviewPath(repoId, prNumber);
+      await ensureCompatible(connection().url, "GET");
+      const generation = recoveryGeneration;
       const review = validate(ReviewStateSchema, path, await req("GET", path));
-      reviewsReadSinceRecovery.add(reviewKey(repoId, prNumber));
+      if (generation === recoveryGeneration) reviewsReadSinceRecovery.add(reviewKey(repoId, prNumber));
       return review;
     },
     listReviews: async (repoId) => {
@@ -180,21 +185,29 @@ export function createServiceClient(connection: Connection): ServiceClient {
       const legacy = /^0\.9\./.test(status.serviceVersion);
       const results: FileCheckoff[] = [];
       const path = `${reviewPath(repoId, prNumber)}/files`;
-      for (const batch of batches) {
-        if (legacy) {
-          for (const input of batch) {
-            const saved = validate(FileCheckoffSchema, path, await req("PUT", path, input, { reviewKey: reviewKey(repoId, prNumber) }));
-            results.push(saved);
-            onSaved?.([saved]);
+      try {
+        for (const batch of batches) {
+          if (legacy) {
+            for (const input of batch) {
+              const saved = validate(FileCheckoffSchema, path, await req("PUT", path, input, { reviewKey: reviewKey(repoId, prNumber) }));
+              results.push(saved);
+              onSaved?.([saved]);
+            }
+          } else {
+            const saved = validate(FileCheckoffSchema.array(), `${path}/bulk`, await req("PUT", `${path}/bulk`, { files: batch }, { reviewKey: reviewKey(repoId, prNumber) }));
+            if (saved.length !== batch.length || saved.some((file, index) => file.path !== batch[index]!.path || file.checked !== batch[index]!.checked)) {
+              throw new Error("The review service returned mismatched bulk checkoffs. Refresh the review before continuing.");
+            }
+            results.push(...saved);
+            onSaved?.(saved);
           }
-        } else {
-          const saved = validate(FileCheckoffSchema.array(), `${path}/bulk`, await req("PUT", `${path}/bulk`, { files: batch }, { reviewKey: reviewKey(repoId, prNumber) }));
-          if (saved.length !== batch.length || saved.some((file, index) => file.path !== batch[index]!.path || file.checked !== batch[index]!.checked)) {
-            throw new Error("The review service returned mismatched bulk checkoffs. Refresh the review before continuing.");
-          }
-          results.push(...saved);
-          onSaved?.(saved);
         }
+      } catch (cause) {
+        if (!(cause instanceof Error) || results.length === 0) throw cause;
+        const detail = cause.message.replace(` ${UNSAVED_CHANGE}`, "");
+        const message = `Saved ${results.length} of ${inputs.length} checkoffs. The remaining ${inputs.length - results.length} were not confirmed and will not be retried. ${detail}`;
+        if (cause instanceof ServiceConnectionError) throw new ServiceConnectionError(message, { cause });
+        throw new Error(message, { cause });
       }
       return results;
     },

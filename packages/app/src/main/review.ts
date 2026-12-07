@@ -1,6 +1,7 @@
 import type { FileCheckoff, NewNote, PrFile, PrListItem, PrSummary, PrView, ReviewState, UpdateNote, PutFileState } from "@gander/shared";
 import type { GitEngine } from "./git.js";
-import { ServiceConnectionError, STALE_SERVICE_DATA_WRITE_ERROR, type ServiceClient } from "./service-client.js";
+import { ServiceConnectionError, type ServiceClient } from "./service-client.js";
+import { STALE_SERVICE_DATA_WRITE_ERROR } from "../service-errors.js";
 import type { ImagePreview, ImageSide } from "../image-preview.js";
 
 export interface ReviewerDeps {
@@ -62,7 +63,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       const cached = cache.get(key(repoId, prNumber));
       if (err instanceof ServiceConnectionError && cached) {
         cached.serviceStateFresh = false;
-        return cached.view;
+        return { ...cached.view, serviceStateFresh: false };
       }
       throw err;
     }

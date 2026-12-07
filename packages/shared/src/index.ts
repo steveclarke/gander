@@ -179,7 +179,15 @@ export interface PrFile extends ChangedFile {
   changedSince: boolean;
 }
 
-export interface PrView { /** Desktop IPC identity; never sent to the review service. */ reviewSessionId?: string; pr: PrSummary; files: PrFile[]; notes: Note[]; }
+export interface PrView {
+  /** Desktop IPC identity; never sent to the review service. */
+  reviewSessionId?: string;
+  /** Desktop IPC marks a cached fallback so a healthy probe cannot pass it off as a fresh read. */
+  serviceStateFresh?: false;
+  pr: PrSummary;
+  files: PrFile[];
+  notes: Note[];
+}
 
 export interface LocalWorktree {
   path: string;

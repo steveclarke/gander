@@ -20,6 +20,8 @@ export type ServiceStatus = (
   | { state: "incompatible"; serviceVersion: string; supportedVersion: string; reason: string }
   | { state: "unreachable"; reason: string }) & {
     serverName?: string;
+    /** Desktop client counter. Windows that missed the outage still see this advance. */
+    recoveryGeneration?: number;
     /** The server this repository was routed to by its claim now says it does not cover it. */
     claimLost?: boolean;
   };
