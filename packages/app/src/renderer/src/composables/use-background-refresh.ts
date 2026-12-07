@@ -1,4 +1,4 @@
-import { onBeforeUnmount } from "vue";
+import { onBeforeUnmount, watch } from "vue";
 import type { Store } from "../store.js";
 
 const POLL_MS = 30_000;
@@ -13,15 +13,37 @@ export function useBackgroundRefresh(store: Store, hasLoadedView: () => boolean)
   // One refresh at a time. The poll and the focus handler both fire on a window the
   // reviewer just came back to, and the second one would read a half-written view.
   let refreshing = false;
+  let reconnectPending = false;
 
-  async function refreshOnce(): Promise<void> {
-    if (refreshing || !hasLoadedView()) return;
+  async function refreshOnce(reconnected = false): Promise<void> {
+    if (!hasLoadedView()) return;
+    if (refreshing) {
+      reconnectPending ||= reconnected;
+      return;
+    }
     refreshing = true;
-    try { await store.refresh(); } finally { refreshing = false; }
+    try {
+      await store.refresh();
+    } finally {
+      refreshing = false;
+      if (reconnectPending) {
+        reconnectPending = false;
+        void refreshOnce();
+      }
+    }
   }
 
   const poll = setInterval(() => void refreshOnce(), POLL_MS);
   const health = setInterval(() => void store.checkService(), HEALTH_MS);
+
+  watch(() => store.serviceStatus, (status, previous) => {
+    if (status.state !== "connected" && status.state !== "newer") return;
+    const wasUnavailable = previous.state === "unreachable" || previous.state === "incompatible";
+    if (!wasUnavailable && status.recoveryGeneration === previous.recoveryGeneration) return;
+    // Health alone does not refresh the authored state or repopulate a failed list.
+    void refreshOnce(true);
+    if (store.prsError !== null) void store.refreshPrs();
+  });
 
   function onFocus(): void {
     void store.checkService();

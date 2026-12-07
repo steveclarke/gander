@@ -1,5 +1,6 @@
 import { reactive } from "vue";
 import { isUnreachableReason } from "@gander/shared";
+import { isReviewConnectionError, UNSAVED_CHANGE } from "../../service-errors.js";
 import type { ChangedFile, LocalFile, LocalFileEntry, LocalView, LocalWorktree, NoteState, OpenTarget, PrListItem, PrView, RepoEntry } from "@gander/shared";
 import type { GanderApi } from "./api.js";
 import type { GithubViewedSyncStatus, ImagePreview, ServiceStatus } from "../../api.js";
@@ -180,10 +181,11 @@ export function createStore(api: GanderApi): Store {
       // then restore that old reason after the status is already connected; recognize the
       // health-check sentence as well as the immediately previous reason. Failed writes use
       // a different sentence with their no-retry consequence and deliberately stay visible.
-      if ((store.serviceStatus.state === "connected" || store.serviceStatus.state === "newer")
+      if (store.view?.serviceStateFresh !== false
+        && (store.serviceStatus.state === "connected" || store.serviceStatus.state === "newer")
         && ((previous.state === "unreachable" && store.error === previous.reason)
           || (isUnreachableReason(store.error ?? "")
-            && !store.error?.includes("This change was not saved and will not be retried.")))) {
+            && !store.error?.includes(UNSAVED_CHANGE)))) {
         store.error = null;
       }
     },
@@ -342,10 +344,15 @@ export function createStore(api: GanderApi): Store {
           applyLocalView(refreshed);
           await refreshExplorer();
         } else if (store.currentRepoId && store.view) {
+          const previousError = store.error;
           const view = await currentReview((context) => api.refreshPr(context.repoId, context.prNumber, context.reviewSessionId));
           if (!view) return;
           store.view = view;
           syncCurrentProgress();
+          if (view.serviceStateFresh !== false && previousError !== null
+            && store.error === previousError && isReviewConnectionError(previousError)) {
+            store.error = null;
+          }
           await store.checkService();
         } else return;
         store.lastFetchAt = new Date().toISOString();
