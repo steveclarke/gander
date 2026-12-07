@@ -357,6 +357,7 @@ describe("review pipeline", () => {
     expect(loaded.files.find((file) => file.path === "a.rb")!.checked).toBe(false);
 
     await server.close();
+    await expect(reviewer.listPrsWithProgress("acme/atlas")).rejects.toThrow(ServiceConnectionError);
 
     await expect(reviewer.setChecked("acme/atlas", 1, "a.rb", true)).rejects.toThrow(
       /not saved and will not be retried/i,

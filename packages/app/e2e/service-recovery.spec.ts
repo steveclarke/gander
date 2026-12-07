@@ -13,7 +13,7 @@ test("keeps cached reads, rejects offline writes, and refreshes authoritatively 
   await world.stopService();
   world.uncheckFileInService(repository, "a.rb");
 
-  await review.fetchOrigin();
+  await app.page.getByRole("button", { name: "Refresh pull requests" }).click();
   await expect(status).toContainText("Service unreachable · showing cached review");
   await expect(review.file("a.rb").getByRole("checkbox")).toHaveAttribute("aria-checked", "true");
 

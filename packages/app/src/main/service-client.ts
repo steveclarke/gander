@@ -92,15 +92,18 @@ export function createServiceClient(connection: Connection): ServiceClient {
     return status;
   }
 
-  async function ensureCompatible(baseUrl: string): Promise<void> {
+  async function ensureCompatible(baseUrl: string, method: string): Promise<Extract<ServiceStatus, { state: "connected" | "newer" }>> {
     const cached = checkedConnection?.url === baseUrl ? checkedConnection.status : null;
     // A later explicit action is a new connection attempt, not a retry of the failed
     // write. Re-probing here is what lets the app recover as soon as the service returns.
     const status = cached?.state === "connected" || cached?.state === "newer"
       ? cached
       : await serviceStatus();
-    if (status.state === "unreachable") throw new ServiceConnectionError(status.reason);
-    if (status.state === "incompatible") throw new ServiceConnectionError(status.reason);
+    if (status.state === "unreachable" || status.state === "incompatible") {
+      const consequence = method === "GET" ? "" : " This change was not saved and will not be retried.";
+      throw new ServiceConnectionError(status.reason + consequence);
+    }
+    return status;
   }
 
   const req = async (
@@ -111,14 +114,7 @@ export function createServiceClient(connection: Connection): ServiceClient {
   ): Promise<unknown> => {
     const { url: baseUrl, token } = connection();
     if (baseUrl === "") throw new Error("No Gander service configured — set the service URL and token in Settings");
-    try {
-      await ensureCompatible(baseUrl);
-    } catch (err) {
-      if (err instanceof ServiceConnectionError && method !== "GET") {
-        throw new ServiceConnectionError(`${err.message} This change was not saved and will not be retried.`);
-      }
-      throw err;
-    }
+    await ensureCompatible(baseUrl, method);
     if (method !== "GET" && recoveryReadRequired && !options.allowBeforeRecoveryRead
       && (options.reviewKey === undefined || !reviewsReadSinceRecovery.has(options.reviewKey))) {
       throw new ServiceConnectionError(STALE_SERVICE_DATA_WRITE_ERROR);
@@ -180,9 +176,8 @@ export function createServiceClient(connection: Connection): ServiceClient {
     putFileStates: async (repoId, prNumber, inputs, onSaved) => {
       const batches = checkoffBatches(inputs);
       if (batches.length === 0) return [];
-      await ensureCompatible(connection().url);
-      const status = checkedConnection!.status;
-      const legacy = (status.state === "connected" || status.state === "newer") && /^0\.9\./.test(status.serviceVersion);
+      const status = await ensureCompatible(connection().url, "PUT");
+      const legacy = /^0\.9\./.test(status.serviceVersion);
       const results: FileCheckoff[] = [];
       const path = `${reviewPath(repoId, prNumber)}/files`;
       for (const batch of batches) {
