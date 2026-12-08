@@ -1,6 +1,6 @@
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import type { ZodError } from "zod";
-import { type ClaimScope, claimsRemote, NewNoteSchema, PrContextSchema, PutFileStateSchema, PutFileStatesSchema, UpdateNoteSchema } from "@gander/shared";
+import { type ClaimScope, claimsRemote, ConditionalUncheckSchema, NewNoteSchema, PrContextSchema, PutFileStateSchema, PutFileStatesSchema, UpdateNoteSchema } from "@gander/shared";
 import { handleMcpRequest } from "./mcp.js";
 import type { Storage } from "./storage.js";
 
@@ -100,6 +100,19 @@ export function buildServer(opts: {
       const parsed = PutFileStatesSchema.safeParse(req.body);
       if (!parsed.success) return badRequest(reply, parsed.error);
       return opts.storage.putFileStates(req.params.repoId, prNumber, parsed.data.files);
+    },
+  );
+
+  app.patch<{ Params: { repoId: string; prNumber: string } }>(
+    "/api/reviews/:repoId/:prNumber/files",
+    async (req, reply) => {
+      const prNumber = positiveInt("prNumber", req.params.prNumber, reply);
+      if (prNumber === undefined) return;
+      const parsed = ConditionalUncheckSchema.safeParse(req.body);
+      if (!parsed.success) return badRequest(reply, parsed.error);
+      const result = opts.storage.uncheckIfCurrent(req.params.repoId, prNumber, parsed.data);
+      if (!result.applied) return reply.code(409).send({ error: "Checkoff no longer matches", current: result.current });
+      return result.current;
     },
   );
 
