@@ -1,7 +1,7 @@
 import { checkoffBatches } from "./checkoff-batches.js";
 import { z } from "zod";
 import { describeNetworkError } from "./network-error.js";
-import { FileCheckoffSchema, NoteSchema, ReviewStateSchema, unreachableReason, type FileCheckoff, type NewNote, type PrContext, type PutFileState, type Note, type ReviewState, type UpdateNote } from "@gander/shared";
+import { CheckoffConflictSchema, FileCheckoffSchema, NoteSchema, ReviewStateSchema, unreachableReason, type ConditionalUncheck, type FileCheckoff, type NewNote, type PrContext, type PutFileState, type Note, type ReviewState, type UpdateNote } from "@gander/shared";
 import { checkServiceStatus, type ServiceStatus } from "./connection.js";
 import { STALE_SERVICE_DATA_WRITE_ERROR, UNSAVED_CHANGE } from "../service-errors.js";
 
@@ -11,7 +11,8 @@ export interface ServiceClient {
   getReview(repoId: string, prNumber: number): Promise<ReviewState>;
   listReviews(repoId: string): Promise<ReviewState[]>;
   putFileState(repoId: string, prNumber: number, input: PutFileState): Promise<FileCheckoff>;
-  uncheckChangedFile(repoId: string, prNumber: number, path: string): Promise<void>;
+  supportsConditionalUncheck(): Promise<boolean>;
+  uncheckChangedFile(repoId: string, prNumber: number, expected: ConditionalUncheck): Promise<FileCheckoff | null>;
   putFileStates(repoId: string, prNumber: number, inputs: PutFileState[], onSaved?: (files: FileCheckoff[]) => void): Promise<FileCheckoff[]>;
   listNotes(repoId: string, prNumber: number): Promise<Note[]>;
   addNote(repoId: string, prNumber: number, input: NewNote): Promise<Note>;
@@ -114,7 +115,7 @@ export function createServiceClient(connection: Connection): ServiceClient {
     method: string,
     path: string,
     body?: unknown,
-    options: { allowBeforeRecoveryRead?: boolean; reviewKey?: string } = {},
+    options: { allowBeforeRecoveryRead?: boolean; reviewKey?: string; onConflict?: (body: unknown) => unknown } = {},
   ): Promise<unknown> => {
     const { url: baseUrl, token } = connection();
     if (baseUrl === "") throw new Error("No Gander service configured — set the service URL and token in Settings");
@@ -137,6 +138,7 @@ export function createServiceClient(connection: Connection): ServiceClient {
       const consequence = method === "GET" ? "" : ` ${UNSAVED_CHANGE}`;
       throw new ServiceConnectionError(`Gander service unreachable at ${baseUrl}: ${detail}.${consequence}`);
     }
+    if (res.status === 409 && options.onConflict) return options.onConflict(await res.json());
     if (!res.ok) throw new Error(await describeFailure(res, method, baseUrl, path));
     // 204 has no body — reading it as JSON would throw on a successful delete.
     if (res.status === 204) return undefined;
@@ -172,11 +174,22 @@ export function createServiceClient(connection: Connection): ServiceClient {
       const path = `${reviewPath(repoId, prNumber)}/files`;
       return validate(FileCheckoffSchema, path, await req("PUT", path, input, { reviewKey: reviewKey(repoId, prNumber) }));
     },
-    uncheckChangedFile: async (repoId, prNumber, path) => {
-      // The caller compares current git content with a fresh service read. This
-      // reconciliation can run from the PR list without unlocking writes from an old view.
-      const url = `${reviewPath(repoId, prNumber)}/files`;
-      validate(FileCheckoffSchema, url, await req("PUT", url, { path, checked: false }, { allowBeforeRecoveryRead: true }));
+    supportsConditionalUncheck: async () => {
+      const status = await ensureCompatible(connection().url, "GET");
+      const patch = status.serviceVersion.match(/^0\.11\.(\d+)/)?.[1];
+      return Number(patch) >= 1;
+    },
+    uncheckChangedFile: async (repoId, prNumber, expected) => {
+      const path = `${reviewPath(repoId, prNumber)}/files`;
+      const current = await req("PATCH", path, expected, {
+        // The precondition protects this write even when the PR list cannot unlock
+        // ordinary writes from an old view after a service recovery.
+        allowBeforeRecoveryRead: true,
+        onConflict: (body) => validate(CheckoffConflictSchema, path, body).current,
+      });
+      const file = validate(FileCheckoffSchema.nullable(), path, current);
+      if (file && file.path !== expected.path) throw new Error("The review service returned a checkoff for a different file.");
+      return file;
     },
     putFileStates: async (repoId, prNumber, inputs, onSaved) => {
       const batches = checkoffBatches(inputs);

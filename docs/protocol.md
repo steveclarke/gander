@@ -2,7 +2,7 @@
 
 The Gander app talks to a review server over HTTP, and agents talk to the same
 server over MCP. This document describes both, for anyone writing a server or a
-client. It describes contract **0.11.0**.
+client. It describes contract **0.11.1**.
 
 The source of truth is the code:
 
@@ -40,7 +40,7 @@ the version it was built for, `SERVICE_VERSION`:
 
 | Server version | The app |
 |---|---|
-| The same | Connects |
+| The same, or an earlier patch of 0.11 | Connects. Automatic un-checks are persisted starting with 0.11.1 |
 | Same major and minor, newer patch | Connects |
 | 0.9.x or 0.10.x | Connects, without the features added since: 0.9 servers get single-file writes instead of batches; servers before 0.11 claim no repositories |
 | Older otherwise | Refuses: "too old for this app" |
@@ -71,12 +71,13 @@ on) bumps the version in the same change, then `bin/contract-snapshot` records i
 
 | Method and path | Body | Answer |
 |---|---|---|
-| `GET /healthz` | | `{"ok": true, "version": "0.11.0"}`, without authentication |
+| `GET /healthz` | | `{"ok": true, "version": "0.11.1"}`, without authentication |
 | `GET /api/repositories/claim?remote=<git remote URL>` | | `{"claimed": true \| false}`; `400` when `remote` is missing |
 | `GET /api/reviews/:repoId` | | `ReviewState[]`: every pull request in the repository with checkoffs |
 | `GET /api/reviews/:repoId/:prNumber` | | `ReviewState` |
 | `PUT /api/reviews/:repoId/:prNumber/files` | `PutFileState` | `FileCheckoff` |
 | `PUT /api/reviews/:repoId/:prNumber/files/bulk` | `{"files": PutFileState[]}` | `FileCheckoff[]` |
+| `PATCH /api/reviews/:repoId/:prNumber/files` | `ConditionalUncheck` | `FileCheckoff`, or `409 CheckoffConflict` |
 | `GET /api/reviews/:repoId/:prNumber/snapshot?path=<file path>` | | `{"baseContent", "headContent"}`, both `null` when the file was never reviewed |
 | `PUT /api/reviews/:repoId/:prNumber/context` | `PrContext` | `204` |
 | `GET /api/reviews/:repoId/:prNumber/notes` | | `Note[]`, in note-number order |
@@ -116,6 +117,29 @@ body first and writes nothing when any entry is invalid (`400`). Entries apply i
 order, so a repeated path takes its last entry. The answer has one `FileCheckoff`
 per entry, in input order. A client splits larger sets at 500 entries and before
 the body passes 16 MiB, and shows a file as saved only after its batch succeeds.
+
+### Reconciling changed files
+
+When a stored checkoff differs from the current diff, the app shows the file as
+unchecked and retains the snapshot for the delta view. Before persisting the
+un-check, the app verifies that its diff uses the head and base advertised by
+the Git remote. A stale PR listing can still supply the diff on screen.
+
+From 0.11.1, `PATCH /api/reviews/:repoId/:prNumber/files` takes the exact checked
+`FileCheckoff` read from the service, including `checked: true`, `path`,
+`baseHash`, `headHash`, `checkedAt` and `machine`. The service atomically compares
+these fields and clears only the checked flag on a match. It returns the saved
+`FileCheckoff` with status 200. Each check write gives that file a strictly later
+`checkedAt`, including when the hashes and machine are identical.
+
+A mismatch returns 409 with `{"error": "Checkoff no longer matches", "current": ...}`.
+`current` is the stored `FileCheckoff`, or `null` when no row exists. On conflict
+the service writes nothing, and the app renders the returned state against its
+diff without retrying the un-check. An invalid body returns 400.
+
+The app only sends PATCH when the health check advertises 0.11.1 or later in
+the 0.11 series. Older services still show the local un-check and delta. The
+existing single-file and bulk PUT operations remain available to all clients.
 
 ### Notes
 

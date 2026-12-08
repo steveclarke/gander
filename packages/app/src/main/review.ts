@@ -88,7 +88,8 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     });
   }
 
-  async function computeFiles(repoId: string, prNumber: number, clone: string, mergeBase: string, head: string, knownState?: ReviewState): Promise<PrFile[]> {
+  async function computeFiles(repoId: string, pr: PrSummary, clone: string, base: string, head: string, mergeBase: string, knownState?: ReviewState): Promise<PrFile[]> {
+    const prNumber = pr.number;
     const changed = await deps.git.diffFiles(clone, mergeBase, head);
     const state = knownState ?? await deps.service.getReview(repoId, prNumber);
 
@@ -108,17 +109,24 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       });
     }
     const files = applyServiceState(raw, state);
-    // A file that was checked but has now drifted from its stored snapshot gets
-    // un-checked server-side too, not just displayed as unchecked — otherwise the
-    // "changed since your review" signal would vanish the next time anyone (on any
-    // machine) reads this review from the service.
-    for (const file of files) {
-      const stored = state.files.find((f) => f.path === file.path);
-      if (stored?.checked === true && file.changedSince) {
-        await deps.service.uncheckChangedFile(repoId, prNumber, file.path);
-      }
+    const changedPaths = new Set(files.filter((file) => file.changedSince).map((file) => file.path));
+    const candidates = state.files.filter((file) => file.checked && changedPaths.has(file.path));
+    // GitHub's PR listing can lag behind the Git remote. A hash mismatch alone
+    // cannot distinguish a changed file from a checkoff against a newer diff.
+    if (candidates.length === 0 || !await deps.service.supportsConditionalUncheck()
+      || !await deps.git.remoteRefsMatch(clone, {
+        [`refs/pull/${prNumber}/head`]: head,
+        [`refs/heads/${pr.baseRef}`]: base,
+      })) {
+      return files;
     }
-    return files;
+    const current = new Map(state.files.map((file) => [file.path, file]));
+    for (const expected of candidates) {
+      const saved = await deps.service.uncheckChangedFile(repoId, prNumber, { ...expected, checked: true });
+      if (saved) current.set(expected.path, saved);
+      else current.delete(expected.path);
+    }
+    return applyServiceState(raw, { files: [...current.values()] });
   }
 
   async function recordContext(repoId: string, prNumber: number, pr: PrSummary, all: PrSummary[]): Promise<void> {
@@ -164,7 +172,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
   async function recomputeView(repoId: string, prNumber: number, pr: PrSummary, clone: string, head: string): Promise<PrView> {
     const base = await deps.git.resolveRef(clone, `refs/gander/base/${pr.baseRef}`);
     const mergeBase = await deps.git.mergeBase(clone, base, head);
-    const files = await computeFiles(repoId, prNumber, clone, mergeBase, head);
+    const files = await computeFiles(repoId, pr, clone, base, head, mergeBase);
     const notes = await deps.service.listNotes(repoId, prNumber);
     const view: PrView = { pr, files, notes };
     cache.set(key(repoId, prNumber), { view, headSha: head, clone, mergeBase, serviceStateFresh: true });
@@ -278,7 +286,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
           const head = await deps.git.resolveRef(clone, `refs/gander/pr/${pr.number}`);
           const base = await deps.git.resolveRef(clone, `refs/gander/base/${pr.baseRef}`);
           const mergeBase = await deps.git.mergeBase(clone, base, head);
-          const files = await computeFiles(repoId, pr.number, clone, mergeBase, head, states.get(pr.number));
+          const files = await computeFiles(repoId, pr, clone, base, head, mergeBase, states.get(pr.number));
           progress.set(pr.number, { done: files.filter((file) => file.checked).length, total: files.length });
         }));
       }

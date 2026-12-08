@@ -72,6 +72,7 @@ export interface GitEngine {
    * every one is present nothing touches the network.
    */
   fetchPrs(cloneDir: string, prs: FetchTarget[]): Promise<void>;
+  remoteRefsMatch(cloneDir: string, refs: Record<string, string>): Promise<boolean>;
   mergeBase(cloneDir: string, a: string, b: string): Promise<string>;
   /** `basePath` is the path at `base`, which differs from `path` only for a rename. */
   diffFiles(cloneDir: string, base: string, head: string): Promise<DiffPath[]>;
@@ -360,6 +361,12 @@ export function createGitEngine(clonesRoot: string): GitEngine {
     },
 
     fetchPrs,
+
+    async remoteRefsMatch(cloneDir, refs) {
+      const listed = await git(cloneDir, ["ls-remote", "--refs", "origin", ...Object.keys(refs)], FETCH_TIMEOUT_MS);
+      const lines = new Set(listed.trim().split("\n"));
+      return Object.entries(refs).every(([ref, sha]) => lines.has(`${sha}\t${ref}`));
+    },
 
     async mergeBase(cloneDir, a, b) {
       return (await git(cloneDir, ["merge-base", a, b])).trim();
