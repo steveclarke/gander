@@ -1,0 +1,5 @@
+# A development checkout's installed modules are symlinks into its own store; the image
+# installs its own.
+**/node_modules
+packages/app/dist
+packages/app/out
