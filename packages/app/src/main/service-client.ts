@@ -115,7 +115,12 @@ export function createServiceClient(connection: Connection): ServiceClient {
     method: string,
     path: string,
     body?: unknown,
-    options: { allowBeforeRecoveryRead?: boolean; reviewKey?: string; onConflict?: (body: unknown) => unknown } = {},
+    options: {
+      allowBeforeRecoveryRead?: boolean;
+      reviewKey?: string;
+      onConflict?: (body: unknown) => unknown;
+      onNotFound?: () => unknown;
+    } = {},
   ): Promise<unknown> => {
     const { url: baseUrl, token } = connection();
     if (baseUrl === "") throw new Error("No Gander service configured — set the service URL and token in Settings");
@@ -139,6 +144,10 @@ export function createServiceClient(connection: Connection): ServiceClient {
       throw new ServiceConnectionError(`Gander service unreachable at ${baseUrl}: ${detail}.${consequence}`);
     }
     if (res.status === 409 && options.onConflict) return options.onConflict(await res.json());
+    if (res.status === 404 && options.onNotFound) {
+      if (checkedConnection?.url === baseUrl) checkedConnection = null;
+      return options.onNotFound();
+    }
     if (!res.ok) throw new Error(await describeFailure(res, method, baseUrl, path));
     // 204 has no body — reading it as JSON would throw on a successful delete.
     if (res.status === 204) return undefined;
@@ -186,6 +195,9 @@ export function createServiceClient(connection: Connection): ServiceClient {
         // ordinary writes from an old view after a service recovery.
         allowBeforeRecoveryRead: true,
         onConflict: (body) => validate(CheckoffConflictSchema, path, body).current,
+        // A service may have rolled back since the health check. Render from the
+        // state already read and let the next request probe the service again.
+        onNotFound: () => expected,
       });
       const file = validate(FileCheckoffSchema.nullable(), path, current);
       if (file && file.path !== expected.path) throw new Error("The review service returned a checkoff for a different file.");

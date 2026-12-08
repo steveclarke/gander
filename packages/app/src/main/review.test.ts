@@ -47,7 +47,83 @@ afterEach(async () => {
 
 const sha256 = (s: string): string => createHash("sha256").update(s).digest("hex");
 
+async function advanceReviewedFile(): Promise<void> {
+  await fixture.git(["checkout", "feature"]);
+  writeFileSync(join(fixture.dir, "a.rb"), "class A\n  def go; puts :new_head; end\nend\n");
+  await fixture.git(["commit", "-am", "advance the PR"]);
+  await fixture.git(["update-ref", "refs/pull/1/head", await fixture.git(["rev-parse", "HEAD"])]);
+  await fixture.git(["checkout", "main"]);
+}
+
 describe("review pipeline", () => {
+  it("opens the review and lists progress when remote ref verification fails", async () => {
+    const repo = "acme/atlas";
+    await reviewer.openPr(repo, 1);
+    await reviewer.setChecked(repo, 1, "a.rb", true);
+    const old = storage.getReview(repo, 1).files[0]!;
+    await advanceReviewedFile();
+    const pr = await currentPr(fixture);
+    await fixture.git(["update-ref", "refs/pull/2/head", pr.headSha]);
+    storage.putFileState(repo, 2, {
+      path: old.path, checked: true, baseHash: old.baseHash, headHash: old.headHash,
+      ...storage.getSnapshot(repo, 1, old.path)!, machine: "test-machine",
+    });
+
+    const git = createGitEngine(clonesRoot);
+    const checks: Array<readonly string[]> = [];
+    const failing = createReviewer({
+      git: {
+        ...git,
+        remoteRefs(clone, refs) {
+          checks.push(refs);
+          return git.remoteRefs(join(clone, "missing"), refs);
+        },
+      },
+      service: createServiceClient(() => ({ url: `http://127.0.0.1:${port}`, token: "t" })),
+      listPrs: async () => [pr, { ...pr, number: 2 }],
+      enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "test-machine",
+    });
+
+    expect((await failing.openPr(repo, 1)).files[0]).toMatchObject({ checked: false, changedSince: true });
+    expect(checks).toHaveLength(1);
+    const progress = await failing.listPrsWithProgress(repo);
+    expect(progress.map((item) => item.reviewProgress)).toEqual([{ done: 0, total: 2 }, { done: 0, total: 2 }]);
+    expect(checks).toEqual([
+      ["refs/pull/1/head", "refs/heads/main"],
+      ["refs/pull/1/head", "refs/heads/main", "refs/pull/2/head"],
+    ]);
+    expect(storage.getReview(repo, 1).files[0]).toEqual(old);
+    expect(storage.getReview(repo, 2).files[0]?.checked).toBe(true);
+  });
+
+  it("keeps the review usable when a cached service version advertises a missing PATCH route", async () => {
+    const repo = "acme/atlas";
+    await reviewer.openPr(repo, 1);
+    await reviewer.setChecked(repo, 1, "a.rb", true);
+    const old = storage.getReview(repo, 1).files[0];
+    await advanceReviewedFile();
+
+    await server.close();
+    server = buildServer({ storage, token: "t", version: "0.11.0" });
+    let patchRequests = 0;
+    server.addHook("onRequest", async (req, reply) => {
+      if (req.method === "PATCH") {
+        patchRequests += 1;
+        return reply.code(404).send({ error: "route not found" });
+      }
+    });
+    await server.listen({ port, host: "127.0.0.1" });
+
+    const view = await reviewer.openPr(repo, 1);
+    expect(view.files[0]).toMatchObject({ checked: false, changedSince: true });
+    expect(patchRequests).toBe(1);
+    expect(storage.getReview(repo, 1).files[0]).toEqual(old);
+    expect((await reviewer.openPr(repo, 1)).files[0]).toMatchObject({ checked: false, changedSince: true });
+    expect(patchRequests).toBe(1);
+    await reviewer.setChecked(repo, 1, "a.rb", true);
+    expect(storage.getReview(repo, 1).files[0]?.headHash).toBe(view.files[0]!.headHash);
+  });
+
   it("preserves a checkoff saved by another client during the PR list fetch", async () => {
     const repo = "acme/atlas";
     await reviewer.openPr(repo, 1);

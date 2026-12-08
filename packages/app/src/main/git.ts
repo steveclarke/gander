@@ -34,6 +34,7 @@ function requireGit(): string {
 // eventually surface as a loud, named error rather than an app that looks frozen.
 const CLONE_TIMEOUT_MS = 10 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 5 * 60 * 1000;
+const REMOTE_REF_TIMEOUT_MS = 3_000;
 const DEFAULT_TIMEOUT_MS = 60 * 1000;
 const MAX_LOCAL_CONTENT_BYTES = 8 * 1024 * 1024;
 const MAX_EXPLORER_ENTRIES_PER_DIRECTORY = 50_000;
@@ -72,7 +73,7 @@ export interface GitEngine {
    * every one is present nothing touches the network.
    */
   fetchPrs(cloneDir: string, prs: FetchTarget[]): Promise<void>;
-  remoteRefsMatch(cloneDir: string, refs: Record<string, string>): Promise<boolean>;
+  remoteRefs(cloneDir: string, refs: readonly string[]): Promise<ReadonlyMap<string, string>>;
   mergeBase(cloneDir: string, a: string, b: string): Promise<string>;
   /** `basePath` is the path at `base`, which differs from `path` only for a rename. */
   diffFiles(cloneDir: string, base: string, head: string): Promise<DiffPath[]>;
@@ -362,10 +363,14 @@ export function createGitEngine(clonesRoot: string): GitEngine {
 
     fetchPrs,
 
-    async remoteRefsMatch(cloneDir, refs) {
-      const listed = await git(cloneDir, ["ls-remote", "--refs", "origin", ...Object.keys(refs)], FETCH_TIMEOUT_MS);
-      const lines = new Set(listed.trim().split("\n"));
-      return Object.entries(refs).every(([ref, sha]) => lines.has(`${sha}\t${ref}`));
+    async remoteRefs(cloneDir, refs) {
+      const listed = await git(cloneDir, ["ls-remote", "--refs", "origin", ...refs], REMOTE_REF_TIMEOUT_MS);
+      const byRef = new Map<string, string>();
+      for (const line of listed.trim().split("\n")) {
+        const [sha, ref] = line.split("\t");
+        if (sha && ref) byRef.set(ref, sha);
+      }
+      return byRef;
     },
 
     async mergeBase(cloneDir, a, b) {

@@ -47,7 +47,7 @@ export function compareServiceVersion(version: string): ServiceStatus {
   }
   // Earlier supported services keep ordinary review writes. Bulk writes, repository
   // claims and conditional reconciliation each have a version-specific fallback.
-  if (actual[0] === 0 && (actual[1] === 9 || actual[1] === 10 || (actual[1] === 11 && actual[2] === 0))) {
+  if (actual[0] === 0 && (actual[1] === 9 || actual[1] === 10 || (actual[1] === 11 && actual[2] < supported[2]))) {
     return { state: "connected", serviceVersion: version, supportedVersion: SERVICE_VERSION };
   }
   const comparison = actual.findIndex((part, index) => part !== supported[index]);

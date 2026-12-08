@@ -123,14 +123,17 @@ the body passes 16 MiB, and shows a file as saved only after its batch succeeds.
 When a stored checkoff differs from the current diff, the app shows the file as
 unchecked and retains the snapshot for the delta view. Before persisting the
 un-check, the app verifies that its diff uses the head and base advertised by
-the Git remote. A stale PR listing can still supply the diff on screen.
+the Git remote. If the refs differ or the check fails or times out, the app
+keeps displaying its diff and skips the write.
 
 From 0.11.1, `PATCH /api/reviews/:repoId/:prNumber/files` takes the exact checked
 `FileCheckoff` read from the service, including `checked: true`, `path`,
 `baseHash`, `headHash`, `checkedAt` and `machine`. The service atomically compares
 these fields and clears only the checked flag on a match. It returns the saved
-`FileCheckoff` with status 200. Each check write gives that file a strictly later
-`checkedAt`, including when the hashes and machine are identical.
+`FileCheckoff` with status 200. Compare `checkedAt` exactly as serialized in
+the JSON response, using millisecond ISO 8601 UTC with a trailing `Z`.
+Each check write advances that serialized value for the file, including when
+the hashes and machine are identical.
 
 A mismatch returns 409 with `{"error": "Checkoff no longer matches", "current": ...}`.
 `current` is the stored `FileCheckoff`, or `null` when no row exists. On conflict
@@ -139,7 +142,9 @@ diff without retrying the un-check. An invalid body returns 400.
 
 The app only sends PATCH when the health check advertises 0.11.1 or later in
 the 0.11 series. Older services still show the local un-check and delta. The
-existing single-file and bulk PUT operations remain available to all clients.
+app uses the same fallback if the PATCH route returns 404 after a service
+rollback. The existing single-file and bulk PUT operations remain available to
+all clients.
 
 ### Notes
 

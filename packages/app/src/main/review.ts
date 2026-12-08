@@ -41,6 +41,10 @@ interface CacheEntry {
   serviceStateFresh: boolean;
 }
 
+function pullRequestRefs(pr: PrSummary): [head: string, base: string] {
+  return [`refs/pull/${pr.number}/head`, `refs/heads/${pr.baseRef}`];
+}
+
 export function createReviewer(deps: ReviewerDeps): Reviewer {
   const cache = new Map<string, CacheEntry>();
   const key = (repoId: string, prNumber: number): string => `${repoId}#${prNumber}`;
@@ -88,7 +92,25 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     });
   }
 
-  async function computeFiles(repoId: string, pr: PrSummary, clone: string, base: string, head: string, mergeBase: string, knownState?: ReviewState): Promise<PrFile[]> {
+  async function verifyRemoteRefs(repoId: string, clone: string, refs: readonly string[]): Promise<ReadonlyMap<string, string> | null> {
+    try {
+      return await deps.git.remoteRefs(clone, refs);
+    } catch {
+      console.warn(`Could not verify Git remote refs for ${repoId}. Skipping automatic unchecks.`);
+      return null;
+    }
+  }
+
+  async function computeFiles(
+    repoId: string,
+    pr: PrSummary,
+    clone: string,
+    base: string,
+    head: string,
+    mergeBase: string,
+    knownState?: ReviewState,
+    readRemoteRefs?: () => Promise<ReadonlyMap<string, string> | null>,
+  ): Promise<PrFile[]> {
     const prNumber = pr.number;
     const changed = await deps.git.diffFiles(clone, mergeBase, head);
     const state = knownState ?? await deps.service.getReview(repoId, prNumber);
@@ -111,15 +133,14 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     const files = applyServiceState(raw, state);
     const changedPaths = new Set(files.filter((file) => file.changedSince).map((file) => file.path));
     const candidates = state.files.filter((file) => file.checked && changedPaths.has(file.path));
+    if (candidates.length === 0 || !await deps.service.supportsConditionalUncheck()) return files;
+
     // GitHub's PR listing can lag behind the Git remote. A hash mismatch alone
     // cannot distinguish a changed file from a checkoff against a newer diff.
-    if (candidates.length === 0 || !await deps.service.supportsConditionalUncheck()
-      || !await deps.git.remoteRefsMatch(clone, {
-        [`refs/pull/${prNumber}/head`]: head,
-        [`refs/heads/${pr.baseRef}`]: base,
-      })) {
-      return files;
-    }
+    const [headRef, baseRef] = pullRequestRefs(pr);
+    const remote = await (readRemoteRefs?.() ?? verifyRemoteRefs(repoId, clone, [headRef, baseRef]));
+    if (remote?.get(headRef) !== head || remote?.get(baseRef) !== base) return files;
+
     const current = new Map(state.files.map((file) => [file.path, file]));
     for (const expected of candidates) {
       const saved = await deps.service.uncheckChangedFile(repoId, prNumber, { ...expected, checked: true });
@@ -282,11 +303,15 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
         // Pull request rows are a repository-level view. Fetch all reviewed heads in one
         // operation instead of opening each pull request (and fetching it) in series.
         await deps.git.fetchPrs(clone, started.map(({ number, baseRef, headSha, baseSha }) => ({ number, baseRef, headSha, baseSha })));
+        // Only a file eligible for reconciliation needs this lookup. Share it across
+        // the listing, including any failure, so further rows add no network calls.
+        let remoteRefs: Promise<ReadonlyMap<string, string> | null> | undefined;
+        const readRemoteRefs = () => remoteRefs ??= verifyRemoteRefs(repoId, clone, [...new Set(started.flatMap(pullRequestRefs))]);
         await Promise.all(started.map(async (pr) => {
           const head = await deps.git.resolveRef(clone, `refs/gander/pr/${pr.number}`);
           const base = await deps.git.resolveRef(clone, `refs/gander/base/${pr.baseRef}`);
           const mergeBase = await deps.git.mergeBase(clone, base, head);
-          const files = await computeFiles(repoId, pr, clone, base, head, mergeBase, states.get(pr.number));
+          const files = await computeFiles(repoId, pr, clone, base, head, mergeBase, states.get(pr.number), readRemoteRefs);
           progress.set(pr.number, { done: files.filter((file) => file.checked).length, total: files.length });
         }));
       }
