@@ -30,7 +30,7 @@ describe("local repository registration", () => {
     await expect(repositoryFromLocalPath(git, nested)).resolves.toEqual({
       repoId: "acme/atlas",
       url: "https://github.com/acme/atlas.git",
-      localPath: realpathSync(fixture.dir),
+      localPath: realpathSync.native(fixture.dir),
     });
   });
 
@@ -58,7 +58,7 @@ describe("local repository registration", () => {
 
     const added = await registerFromCheckout(git, () => repos, "acme/atlas", fixture.dir);
 
-    expect(added).toEqual({ repoId: "acme/atlas", url: "https://github.com/acme/atlas.git", localPath: realpathSync(fixture.dir) });
+    expect(added).toEqual({ repoId: "acme/atlas", url: "https://github.com/acme/atlas.git", localPath: realpathSync.native(fixture.dir) });
     expect(repos).toHaveLength(1);
   });
 

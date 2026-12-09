@@ -261,8 +261,11 @@ describe("git engine", () => {
 
     try {
       const worktrees = await engine.listWorktrees(linked);
-      expect(worktrees.map((worktree) => realpathSync(worktree.path))).toEqual(expect.arrayContaining([realpathSync(fixture.dir), realpathSync(linked)]));
-      expect(worktrees.find((worktree) => realpathSync(worktree.path) === realpathSync(linked))).toMatchObject({ branch: "feature", locked: false });
+      const linkedPath = realpathSync.native(linked);
+      expect(worktrees.map((worktree) => realpathSync.native(worktree.path)))
+        .toEqual(expect.arrayContaining([realpathSync.native(fixture.dir), linkedPath]));
+      expect(worktrees.find((worktree) => realpathSync.native(worktree.path) === linkedPath))
+        .toMatchObject({ branch: "feature", locked: false });
 
       const view = await engine.localView(linked);
       expect(view.defaultBranch).toBe("main");
@@ -308,12 +311,15 @@ describe("git engine", () => {
       expect(await engine.localFile(linked, "ignored.txt")).toMatchObject({ content: "not reviewable\n" });
       await expect(engine.localFile(linked, ".git/config")).rejects.toThrow("Cannot display Git metadata");
 
-      const external = join(clonesRoot, "outside.png");
-      writeFileSync(external, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
-      symlinkSync(external, join(linked, "outside-link.png"));
-      const withLink = await engine.localView(linked);
-      expect(withLink.files.find((file) => file.path === "outside-link.png")?.headContent).toBe(external);
-      expect((await engine.localImage(linked, withLink.mergeBaseSha, "outside-link.png")).head.kind).toBe("unsupported");
+      // Windows runners do not grant unelevated file symlink creation by default.
+      if (process.platform !== "win32") {
+        const external = join(clonesRoot, "outside.png");
+        writeFileSync(external, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+        symlinkSync(external, join(linked, "outside-link.png"));
+        const withLink = await engine.localView(linked);
+        expect(withLink.files.find((file) => file.path === "outside-link.png")?.headContent).toBe(external);
+        expect((await engine.localImage(linked, withLink.mergeBaseSha, "outside-link.png")).head.kind).toBe("unsupported");
+      }
     } finally {
       await fixture.git(["worktree", "remove", "--force", linked]);
     }
@@ -343,7 +349,7 @@ describe("git engine", () => {
     }
   });
 
-  it("shows a real file-to-symlink type change as a modification without following it", async () => {
+  it.skipIf(process.platform === "win32")("shows a real file-to-symlink type change as a modification without following it", async () => {
     const mainSha = await fixture.git(["rev-parse", "refs/heads/main"]);
     await fixture.git(["update-ref", "refs/remotes/origin/main", mainSha]);
     await fixture.git(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);

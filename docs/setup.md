@@ -16,7 +16,7 @@ Gander has two halves:
 
 ## What is needed
 
-- macOS on Apple silicon, or Linux on x86-64
+- macOS on Apple silicon, Linux on x86-64, or Windows 11 on x64
 - `git`, with credentials that can clone the repositories being reviewed
 - a GitHub account with access to those repositories
 - for a team server: an account on it and a personal token
@@ -35,10 +35,13 @@ Gander has two halves:
    chmod +x Gander-*.AppImage
    ./Gander-*.AppImage
    ```
+4. On Windows, download and run `Gander-<version>-x64-Setup.exe`. The installer
+   is unsigned. If SmartScreen appears, choose **More info → Run anyway** after
+   confirming the installer came from Gander's GitHub release.
 
 The app checks for updates once at launch, downloads them in the background and
 asks before restarting. **Check for Updates…** is in the Gander menu on macOS
-and the Help menu on Linux.
+and the Help menu on Linux and Windows.
 
 ## 2. Give Gander a GitHub token
 
@@ -50,14 +53,15 @@ GitHub's own "Viewed" tick.
    ones). A fine-grained token needs **Metadata: read** and **Pull requests:
    read and write** on the repositories to review.
 2. Open Settings: **Gander → Settings…** (⌘,) on macOS, **File → Preferences →
-   Settings** (Ctrl+,) on Linux.
+   Settings** (Ctrl+,) on Linux and Windows.
 3. Choose **Connection**. Under **GitHub**, paste the token into **Token** and
    choose **Save**.
 4. Gander answers **GitHub accepted it: \<your login\>**.
 
 Leaving the field empty makes Gander use the `gh` command's login, when `gh` is
 installed and signed in. A saved token always works; it is stored in Gander's
-config file, readable only by the owner.
+config file under `~/.config/gander/config.json` on all platforms. On macOS
+and Linux, only the file's owner can read it.
 
 ## 3. Add a review server
 

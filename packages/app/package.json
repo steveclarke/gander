@@ -1,6 +1,6 @@
 {
   "name": "@gander/app",
-  "version": "0.1.38",
+  "version": "0.1.41",
   "type": "module",
   "main": "./out/main/index.js",
   "scripts": {
@@ -11,6 +11,7 @@
     "typecheck": "vue-tsc --noEmit && tsc --noEmit -p e2e/tsconfig.json",
     "dist:mac": "electron-vite build && electron-builder --mac --publish never",
     "dist:linux": "electron-vite build && electron-builder --linux",
+    "dist:win": "electron-vite build && electron-builder --win --publish never",
     "dist:unsigned": "electron-vite build && electron-builder --mac --dir -c.mac.identity=null -c.mac.notarize=false"
   },
   "dependencies": {

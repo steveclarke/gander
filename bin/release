@@ -5,8 +5,8 @@ set -euo pipefail
 #
 # macOS artifacts are built here, because the Developer ID certificate and the
 # notarization credentials live in this machine's keychain rather than in a
-# public repository's secrets. The Linux AppImage is built by GitHub Actions
-# once the release exists.
+# public repository's secrets. GitHub Actions builds the Linux AppImage and
+# Windows installer after the release is published.
 #
 # Prerequisites:
 #   - "Developer ID Application: Sevenview Studios Inc." in the keychain
@@ -81,5 +81,5 @@ cd ..
 gh release edit "$TAG" --draft=false
 
 echo "==> Published https://github.com/steveclarke/gander/releases/tag/${TAG}"
-echo "    The Linux AppImage follows from CI."
+echo "    The Linux AppImage and Windows installer follow from CI."
 echo "    The Homebrew cask follows from CI."

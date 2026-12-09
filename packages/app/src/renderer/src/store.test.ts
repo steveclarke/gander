@@ -4,6 +4,7 @@ import type { LocalFileEntry, LocalView, PrListItem, PrView } from "@gander/shar
 import type { GanderApi } from "./api.js";
 import { createStore, readable } from "./store.js";
 import { DEFAULT_APP_SETTINGS } from "../../settings.js";
+import { STALE_SERVICE_DATA_WRITE_ERROR } from "../../service-errors.js";
 
 const prView = (checkedPaths: string[] = []): PrView => ({
   pr: { githubId: "PR_test_1", number: 1, title: "T", body: "", draft: false, baseRef: "main", baseSha: "a", headRef: "feature", stack: null, headSha: "b" },
@@ -729,6 +730,28 @@ describe("store", () => {
       await store.refresh();
       expect(store.view?.files).toHaveLength(2);
       expect(store.serviceStatus).toEqual({ state: "unreachable", reason: "network down" });
+    });
+
+    it("clears connection banners after a fresh read and preserves unrelated errors", async () => {
+      let cached = true;
+      const store = createStore(fakeApi({
+        refreshPr: async () => cached ? { ...prView(), serviceStateFresh: false } : prView(),
+      }));
+      await store.loadRepos();
+      await store.selectRepo("acme/atlas");
+      await store.openPr(1);
+
+      store.error = STALE_SERVICE_DATA_WRITE_ERROR;
+      await store.refresh();
+      expect(store.error).toBe(STALE_SERVICE_DATA_WRITE_ERROR);
+
+      cached = false;
+      await store.refresh();
+      expect(store.error).toBeNull();
+
+      store.error = "Saved 1 of 2 checkoffs. The remaining 1 was not confirmed and will not be retried.";
+      await store.refresh();
+      expect(store.error).toContain("Saved 1 of 2");
     });
   });
 

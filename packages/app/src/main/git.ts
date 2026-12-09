@@ -6,6 +6,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { ChangedFile, FileStatus, LocalFile, LocalFileEntry, LocalView, LocalWorktree } from "@gander/shared";
 import { imageMediaType, MAX_IMAGE_BYTES, type ImageSide } from "../image-preview.js";
+import { windowsToolPaths } from "./windows-tools.js";
 
 const FILE_STATUSES: readonly FileStatus[] = ["A", "M", "D", "R"];
 
@@ -22,11 +23,18 @@ const run = promisify(execFile);
 // hang forever with no feedback. GIT_ASKPASS: "echo" makes any password prompt resolve to an
 // empty string immediately instead of blocking.
 const GIT_ENV = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "echo" };
+const gitExecutable = process.platform === "win32" ? windowsToolPaths("git")[0] : "git";
+
+function requireGit(): string {
+  if (!gitExecutable) throw new Error("Git for Windows was not found. Install it or add its cmd directory to PATH, then restart Gander.");
+  return gitExecutable;
+}
 
 // Generous enough for a full bare clone of a large repo, but finite: a hung git process must
 // eventually surface as a loud, named error rather than an app that looks frozen.
 const CLONE_TIMEOUT_MS = 10 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 5 * 60 * 1000;
+const REMOTE_REF_TIMEOUT_MS = 3_000;
 const DEFAULT_TIMEOUT_MS = 60 * 1000;
 const MAX_LOCAL_CONTENT_BYTES = 8 * 1024 * 1024;
 const MAX_EXPLORER_ENTRIES_PER_DIRECTORY = 50_000;
@@ -65,6 +73,7 @@ export interface GitEngine {
    * every one is present nothing touches the network.
    */
   fetchPrs(cloneDir: string, prs: FetchTarget[]): Promise<void>;
+  remoteRefs(cloneDir: string, refs: readonly string[]): Promise<ReadonlyMap<string, string>>;
   mergeBase(cloneDir: string, a: string, b: string): Promise<string>;
   /** `basePath` is the path at `base`, which differs from `path` only for a rename. */
   diffFiles(cloneDir: string, base: string, head: string): Promise<DiffPath[]>;
@@ -83,9 +92,10 @@ export interface GitEngine {
 
 
 async function gitPrefix(cloneDir: string, rev: string, path: string, length: number): Promise<Buffer> {
+  const executable = requireGit();
   return new Promise((resolve, reject) => {
     const args = ["cat-file", "blob", `${rev}:${path}`];
-    const child = spawn("git", ["-C", cloneDir, ...args], { env: GIT_ENV, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(executable, ["-C", cloneDir, ...args], { env: GIT_ENV, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     const chunks: Buffer[] = [];
     const errors: Buffer[] = [];
     let byteCount = 0;
@@ -133,11 +143,12 @@ async function git(cwd: string, args: string[], timeoutMs = DEFAULT_TIMEOUT_MS):
 
 async function gitBuffer(cwd: string, args: string[], timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Buffer> {
   try {
-    const { stdout } = await run("git", ["-C", cwd, ...args], {
+    const { stdout } = await run(requireGit(), ["-C", cwd, ...args], {
       maxBuffer: 64 * 1024 * 1024,
       timeout: timeoutMs,
       env: GIT_ENV,
       encoding: "buffer",
+      windowsHide: true,
     });
     return stdout;
   } catch (err) {
@@ -352,6 +363,16 @@ export function createGitEngine(clonesRoot: string): GitEngine {
 
     fetchPrs,
 
+    async remoteRefs(cloneDir, refs) {
+      const listed = await git(cloneDir, ["ls-remote", "--refs", "origin", ...refs], REMOTE_REF_TIMEOUT_MS);
+      const byRef = new Map<string, string>();
+      for (const line of listed.trim().split("\n")) {
+        const [sha, ref] = line.split("\t");
+        if (sha && ref) byRef.set(ref, sha);
+      }
+      return byRef;
+    },
+
     async mergeBase(cloneDir, a, b) {
       return (await git(cloneDir, ["merge-base", a, b])).trim();
     },
@@ -412,7 +433,8 @@ export function createGitEngine(clonesRoot: string): GitEngine {
     },
 
     async worktreeRoot(repoDir) {
-      return (await git(repoDir, ["rev-parse", "--show-toplevel"])).trim();
+      const root = (await git(repoDir, ["rev-parse", "--show-toplevel"])).trim();
+      return process.platform === "win32" ? realpathSync.native(root) : root;
     },
 
     async listWorktrees(repoDir) {
@@ -421,8 +443,10 @@ export function createGitEngine(clonesRoot: string): GitEngine {
 
     async localView(worktreeDir) {
       const worktrees = await this.listWorktrees(worktreeDir);
-      const selectedPath = realpathSync(worktreeDir);
-      const worktree = worktrees.find((candidate) => realpathSync(candidate.path) === selectedPath);
+      // Git for Windows reports long paths even when the selected path is an 8.3 alias.
+      // The native realpath resolves both forms to the same directory.
+      const selectedPath = realpathSync.native(worktreeDir);
+      const worktree = worktrees.find((candidate) => realpathSync.native(candidate.path) === selectedPath);
       if (!worktree) throw new Error(`git worktree list did not include ${worktreeDir}`);
 
       let defaultRef: string;

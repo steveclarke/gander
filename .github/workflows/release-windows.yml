@@ -1,0 +1,38 @@
+name: Release (Windows)
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release tag to build
+        required: true
+
+jobs:
+  nsis:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag || github.event.release.tag_name }}
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @gander/app run dist:win
+
+      - name: Upload the Windows installer and update metadata
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+        run: |
+          $version = (Get-Content packages/app/package.json -Raw | ConvertFrom-Json).version
+          $installer = "packages/app/dist/Gander-$version-x64-Setup.exe"
+          gh release upload "$env:RELEASE_TAG" "$installer" "$installer.blockmap" packages/app/dist/latest.yml --clobber

@@ -13,7 +13,7 @@ import { z } from "zod";
  *
  * Not the app's release version: releases happen far more often than the contract moves.
  */
-export const SERVICE_VERSION = "0.11.0";
+export const SERVICE_VERSION = "0.11.1";
 
 export const FileStatusSchema = z.enum(["A", "M", "D", "R"]);
 export type FileStatus = z.infer<typeof FileStatusSchema>;
@@ -27,6 +27,16 @@ export const FileCheckoffSchema = z.object({
   machine: z.string().nullable(),
 });
 export type FileCheckoff = z.infer<typeof FileCheckoffSchema>;
+
+export const ConditionalUncheckSchema = FileCheckoffSchema.extend({
+  checked: z.literal(true),
+});
+export type ConditionalUncheck = z.infer<typeof ConditionalUncheckSchema>;
+
+export const CheckoffConflictSchema = z.object({
+  error: z.string(),
+  current: FileCheckoffSchema.nullable(),
+});
 
 export const ReviewStateSchema = z.object({
   repoId: z.string().regex(/^[^/]+\/[^/]+$/),
@@ -179,7 +189,15 @@ export interface PrFile extends ChangedFile {
   changedSince: boolean;
 }
 
-export interface PrView { /** Desktop IPC identity; never sent to the review service. */ reviewSessionId?: string; pr: PrSummary; files: PrFile[]; notes: Note[]; }
+export interface PrView {
+  /** Desktop IPC identity; never sent to the review service. */
+  reviewSessionId?: string;
+  /** Desktop IPC marks a cached fallback so a healthy probe cannot pass it off as a fresh read. */
+  serviceStateFresh?: false;
+  pr: PrSummary;
+  files: PrFile[];
+  notes: Note[];
+}
 
 export interface LocalWorktree {
   path: string;

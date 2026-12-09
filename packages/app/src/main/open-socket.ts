@@ -86,9 +86,13 @@ export async function startOpenServer(opts: OpenServerOptions): Promise<() => vo
     throw new Error(`another Gander is already listening on ${opts.socketPath}`);
   }
   return new Promise((resolve, reject) => {
-    // A crash leaves the socket file behind; without this every launch after one would
-    // fail to listen with EADDRINUSE.
-    try { unlinkSync(opts.socketPath); } catch { /* not there, which is the normal case */ }
+    const unlinkSocket = (): void => {
+      // Windows closes the named pipe when its last handle closes. Unix can leave a
+      // socket file after a crash, which would make the next listen fail with EADDRINUSE.
+      if (process.platform === "win32") return;
+      try { unlinkSync(opts.socketPath); } catch { /* already gone */ }
+    };
+    unlinkSocket();
 
     const server: Server = createServer((socket) => handle(socket, opts.onTarget));
     server.once("error", reject);
@@ -97,7 +101,7 @@ export async function startOpenServer(opts: OpenServerOptions): Promise<() => vo
       server.on("error", () => { /* a failed connection is not worth crashing the app over */ });
       resolve(() => {
         server.close();
-        try { unlinkSync(opts.socketPath); } catch { /* already gone */ }
+        unlinkSocket();
       });
     });
   });

@@ -1,9 +1,32 @@
+import type { Page } from "@playwright/test";
+import type { GanderApi } from "../src/api.js";
 import { test, expect } from "./fixtures/test.js";
 import { ReviewDriver } from "./drivers/review.js";
+
+async function controlRecoveryPolls(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const browserWindow: Window = window;
+    const setInterval = browserWindow.setInterval.bind(window);
+    browserWindow.setInterval = (handler, delay, ...args) => {
+      if (typeof handler === "function" && (delay === 15_000 || delay === 30_000)) {
+        // Keep Chromium's rendering clock running while the test controls the workbench polls.
+        if (delay === 15_000) window.addEventListener("test:service-health", () => handler(...args));
+        return 0;
+      }
+      return setInterval(handler, delay, ...args);
+    };
+  });
+  await page.reload();
+}
+
+async function pollServiceHealth(page: Page): Promise<void> {
+  await page.evaluate(() => window.dispatchEvent(new Event("test:service-health")));
+}
 
 test("keeps cached reads, rejects offline writes, and refreshes authoritatively after recovery", async ({ world }) => {
   const repository = await world.addRepository({ repoId: "acme/service-recovery" });
   const app = await world.launch();
+  await controlRecoveryPolls(app.page);
   const review = new ReviewDriver(app.page);
   const status = app.page.locator("footer").getByRole("status");
   const error = app.page.locator(".error-banner");
@@ -13,7 +36,7 @@ test("keeps cached reads, rejects offline writes, and refreshes authoritatively 
   await world.stopService();
   world.uncheckFileInService(repository, "a.rb");
 
-  await review.fetchOrigin();
+  await app.page.getByRole("button", { name: "Refresh pull requests" }).click();
   await expect(status).toContainText("Service unreachable · showing cached review");
   await expect(review.file("a.rb").getByRole("checkbox")).toHaveAttribute("aria-checked", "true");
 
@@ -22,10 +45,6 @@ test("keeps cached reads, rejects offline writes, and refreshes authoritatively 
   await expect(review.file("b.rb").getByRole("checkbox")).toHaveAttribute("aria-checked", "false");
 
   await world.startService();
-  await review.file("b.rb").getByRole("checkbox").click();
-  await expect(error).toContainText("showing cached service data");
-  await expect(review.file("b.rb").getByRole("checkbox")).toHaveAttribute("aria-checked", "false");
-
   await review.fetchOrigin();
   await expect(status).toContainText("Service connected");
   await expect(error).toHaveCount(0);
@@ -34,4 +53,89 @@ test("keeps cached reads, rejects offline writes, and refreshes authoritatively 
 
   await review.file("b.rb").getByRole("checkbox").click();
   await expect(review.file("b.rb").getByRole("checkbox")).toHaveAttribute("aria-checked", "true");
+});
+
+test("refreshes pull requests after an outage when a checked file has changed", async ({ world }) => {
+  const repository = await world.addRepository({ repoId: "acme/service-recovery" });
+  const app = await world.launch();
+  await controlRecoveryPolls(app.page);
+  const review = new ReviewDriver(app.page);
+  const refreshList = app.page.getByRole("button", { name: "Refresh pull requests" });
+  const listError = app.page.getByText("Could not list pull requests.", { exact: false });
+
+  await review.open(repository.title);
+  await review.checkFile("a.rb");
+  await world.stopService();
+  await refreshList.click();
+  await expect(listError).toBeVisible();
+
+  await world.rewritePullRequest(repository, { "a.rb": "class A\n  def changed; end\nend\n" });
+  await world.startService();
+  await refreshList.click();
+  await expect(review.pullRequest(repository.title)).toBeVisible();
+  await expect(listError).toHaveCount(0);
+
+  await review.fetchOrigin();
+  await expect(review.file("a.rb").getByRole("checkbox")).toHaveAttribute("aria-checked", "false");
+  await review.checkFile("a.rb");
+});
+
+test("reconnects the open review and pull request list on the health poll", async ({ world }) => {
+  const repository = await world.addRepository({ repoId: "acme/automatic-recovery" });
+  const app = await world.launch();
+  await controlRecoveryPolls(app.page);
+  const review = new ReviewDriver(app.page);
+  const status = app.page.locator("footer").getByRole("status");
+  const listError = app.page.getByText("Could not list pull requests.", { exact: false });
+  const error = app.page.locator(".error-banner");
+  const check = review.file("b.rb").getByRole("checkbox");
+
+  await review.open(repository.title);
+  await review.checkFile("a.rb");
+  await world.stopService();
+  await app.page.getByRole("button", { name: "Refresh pull requests" }).click();
+  await expect(listError).toBeVisible();
+  await expect(status).toContainText("Service unreachable · showing cached review");
+  world.uncheckFileInService(repository, "a.rb");
+
+  await check.click();
+  await expect(error).toContainText("This change was not saved and will not be retried.");
+  await check.click();
+  await expect(error).toContainText("showing cached service data");
+  await world.startService();
+  await pollServiceHealth(app.page);
+  await expect(review.pullRequest(repository.title)).toBeVisible();
+  await expect(review.file("a.rb").getByRole("checkbox")).toHaveAttribute("aria-checked", "false");
+  await expect(status).toContainText("Service connected");
+  await expect(error).toHaveCount(0);
+  await expect(check).toHaveAttribute("aria-checked", "false");
+  await review.checkFile("b.rb");
+});
+
+test("recovers a renderer that did not observe the shared client's outage", async ({ world }) => {
+  const repository = await world.addRepository({ repoId: "acme/missed-outage" });
+  const app = await world.launch();
+  await controlRecoveryPolls(app.page);
+  const review = new ReviewDriver(app.page);
+  const status = app.page.locator("footer").getByRole("status");
+  const check = review.file("a.rb").getByRole("checkbox");
+
+  await review.open(repository.title);
+  await review.checkFile("a.rb");
+  await expect(status).toContainText("Service connected");
+  await world.stopService();
+  // Exercise the same main-process client from outside this renderer's store,
+  // as a health poll or list request from another window would.
+  await expect(app.page.evaluate(
+    (repoId) => (window as unknown as { gander: GanderApi }).gander.listPrs(repoId),
+    repository.repoId,
+  ))
+    .rejects.toThrow(/could not reach/i);
+  await expect(status).toContainText("Service connected");
+  world.uncheckFileInService(repository, "a.rb");
+
+  await world.startService();
+  await pollServiceHealth(app.page);
+  await expect(check).toHaveAttribute("aria-checked", "false");
+  await review.checkFile("b.rb");
 });

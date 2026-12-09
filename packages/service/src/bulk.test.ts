@@ -51,3 +51,32 @@ it("requires authentication and bounds the whole body", async () => {
   expect(response.statusCode).toBe(413);
   expect(storage.getReview("acme/atlas", 1).files).toEqual([]);
 });
+
+it("conditionally unchecks a matching file and refuses an identical-content re-check", async () => {
+  const url = "/api/reviews/acme%2Fatlas/1/files";
+  const headers = { authorization: "Bearer test" };
+  // Legacy single and bulk clients can still write using their original request shapes.
+  const first = await server.inject({ method: "PUT", url, headers, payload: checked("a.ts") });
+  expect(first.statusCode).toBe(200);
+  const expected = first.json();
+  const next = await server.inject({ method: "PUT", url: route, headers, payload: { files: [checked("a.ts")] } });
+  expect(next.statusCode).toBe(200);
+  const [current] = next.json();
+  expect(current.checkedAt > expected.checkedAt).toBe(true);
+
+  const patch = (payload: object) => server.inject({ method: "PATCH", url, headers, payload });
+  const conflict = await patch(expected);
+  expect(conflict.statusCode).toBe(409);
+  expect(conflict.json()).toEqual({ error: "Checkoff no longer matches", current });
+  expect(storage.getReview("acme/atlas", 1).files).toEqual([current]);
+
+  expect((await patch({ path: "a.ts", checked: true })).statusCode).toBe(400);
+  expect((await patch({ ...current, path: "missing.ts" })).json()).toEqual({
+    error: "Checkoff no longer matches", current: null,
+  });
+  const saved = await patch(current);
+  expect(saved.statusCode).toBe(200);
+  expect(saved.json()).toEqual({ ...current, checked: false });
+  expect(storage.getReview("acme/atlas", 1).files).toEqual([saved.json()]);
+  expect(storage.getSnapshot("acme/atlas", 1, "a.ts")).toEqual({ baseContent: "before", headContent: "after" });
+});

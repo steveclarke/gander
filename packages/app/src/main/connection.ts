@@ -20,6 +20,8 @@ export type ServiceStatus = (
   | { state: "incompatible"; serviceVersion: string; supportedVersion: string; reason: string }
   | { state: "unreachable"; reason: string }) & {
     serverName?: string;
+    /** Desktop client counter. Windows that missed the outage still see this advance. */
+    recoveryGeneration?: number;
     /** The server this repository was routed to by its claim now says it does not cover it. */
     claimLost?: boolean;
   };
@@ -43,10 +45,9 @@ export function compareServiceVersion(version: string): ServiceStatus {
       reason: `Gander service version ${version} is not a supported version. Update the service to ${SERVICE_VERSION}.`,
     };
   }
-  // Each minor since 0.9 has only added optional routes. 0.10 brought bulk writes, which
-  // a 0.9 server answers with single-file writes; 0.11 brought repository claims, which an
-  // older server answers as "no claim". Both remain fully usable.
-  if (actual[0] === 0 && (actual[1] === 9 || actual[1] === 10)) {
+  // Earlier supported services keep ordinary review writes. Bulk writes, repository
+  // claims and conditional reconciliation each have a version-specific fallback.
+  if (actual[0] === 0 && (actual[1] === 9 || actual[1] === 10 || (actual[1] === 11 && actual[2] < supported[2]))) {
     return { state: "connected", serviceVersion: version, supportedVersion: SERVICE_VERSION };
   }
   const comparison = actual.findIndex((part, index) => part !== supported[index]);

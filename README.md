@@ -13,6 +13,7 @@ Packaged releases are available from [GitHub Releases](https://github.com/stevec
 
 - On Apple silicon macOS, open the versioned `.dmg` and drag Gander to Applications.
 - On Linux, download the versioned `.AppImage`, make it executable, and run it.
+- On Windows 11 x64, download and run `Gander-<version>-x64-Setup.exe`.
 
 The macOS Homebrew cask is prepared but its separate personal tap has not been
 published yet. Once that manual tap setup is complete, the install command will be:
@@ -21,7 +22,7 @@ published yet. Once that manual tap setup is complete, the install command will 
 brew install --cask steveclarke/gander/gander
 ```
 
-Packaged macOS and AppImage builds check GitHub Releases once at launch. An
+Packaged macOS, AppImage, and Windows installer builds check GitHub Releases once at launch. An
 update downloads in the background, then Gander asks before restarting and
 installing it. Choosing **Later** does not install the update when Gander quits.
 Use **Gander → Check for Updates…** on macOS or **Help → Check for Updates…** on

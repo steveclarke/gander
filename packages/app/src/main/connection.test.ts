@@ -99,6 +99,13 @@ describe("checkConnection", () => {
     await expect(checkServiceStatus(url)).resolves.toMatchObject({ state: "newer", serviceVersion: newer });
   });
 
+  it("accepts an earlier patch of the 0.11 contract", async () => {
+    const [major, minor, patch] = SERVICE_VERSION.split(".");
+    const version = `${major}.${minor}.${Number(patch) - 1}`;
+    const url = await serve("good-token", version);
+    await expect(checkConnection(url, "good-token")).resolves.toMatchObject({ ok: true, version, compatibility: "compatible" });
+  });
+
   it("blocks a service whose contract has moved ahead of this app", async () => {
     // The service dropping a field this app's schemas still require would otherwise pass
     // the version check and fail as a zod error on the first note read.

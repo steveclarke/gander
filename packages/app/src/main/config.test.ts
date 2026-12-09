@@ -184,7 +184,7 @@ it("silently migrates every repository, preserves credentials and settings, and 
   expect(cfg.settings).toEqual(old.settings);
   expect(JSON.parse(readFileSync(cfgPath, "utf8"))).toEqual(cfg);
   expect(loadConfig(cfgPath)).toEqual(cfg);
-  expect(statSync(cfgPath).mode & 0o777).toBe(0o600);
+  if (process.platform !== "win32") expect(statSync(cfgPath).mode & 0o777).toBe(0o600);
 });
 
 it("resolves each repository's own server and refuses an unknown one", () => {
