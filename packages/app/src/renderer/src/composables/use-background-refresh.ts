@@ -33,8 +33,9 @@ export function useBackgroundRefresh(store: Store, hasLoadedView: () => boolean)
     }
   }
 
-  const poll = setInterval(() => void refreshOnce(), POLL_MS);
-  const health = setInterval(() => void store.checkService(), HEALTH_MS);
+  // Coming forward runs both through onFocus, so hidden windows can skip scheduled polling.
+  const poll = setInterval(() => { if (document.visibilityState !== "hidden") void refreshOnce(); }, POLL_MS);
+  const health = setInterval(() => { if (document.visibilityState !== "hidden") void store.checkService(); }, HEALTH_MS);
 
   watch(() => store.serviceStatus, (status, previous) => {
     if (status.state !== "connected" && status.state !== "newer") return;
