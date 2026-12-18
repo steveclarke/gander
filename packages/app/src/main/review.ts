@@ -198,9 +198,12 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       stack: details.pr.stack ?? listed?.stack ?? null,
       owner: listed?.owner?.login === details.pr.owner?.login ? listed?.owner ?? null : details.pr.owner,
     };
-    const [revision] = await Promise.all([resolveRevision(pr), recordContext(repoId, pr)]);
+    // A rejected context write must not leave a Git fetch running after the open returns.
+    const [revision, context] = await Promise.allSettled([resolveRevision(pr), recordContext(repoId, pr)]);
+    if (revision.status === "rejected") throw revision.reason;
+    if (context.status === "rejected") throw context.reason;
     const [state, notes] = await readAuthoredState();
-    const { clone, base, head, mergeBase } = revision;
+    const { clone, base, head, mergeBase } = revision.value;
     const files = cached?.headSha === head && cached.mergeBase === mergeBase
       ? applyServiceState(cached.view.files, state)
       : await computeFiles(repoId, pr, clone, base, head, mergeBase, state);
