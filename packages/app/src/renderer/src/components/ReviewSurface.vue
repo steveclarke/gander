@@ -3,7 +3,7 @@ import { computed, ref } from "vue";
 import { MessageSquare, Plus } from "@lucide/vue";
 import type { Store } from "../store.js";
 import type { EditorSettings } from "../../../settings.js";
-import type { NoteTarget } from "../selection.js";
+import type { NoteDraft, NoteTarget } from "../selection.js";
 import { notesDock, notesHeight, notesWidth } from "../layout.js";
 import ContextToolbar from "./ContextToolbar.vue";
 import DiffPane from "./DiffPane.vue";
@@ -17,14 +17,12 @@ const props = defineProps<{
   editorSettings: EditorSettings;
   repoName: string;
   drawerOpen: boolean;
-  noteTarget: NoteTarget | null;
+  noteDraft: NoteDraft | null;
   noteFocusRequest: number;
 }>();
-const noteDraft = defineModel<string>("noteDraft", { required: true });
 const emit = defineEmits<{
   chooseRepo: [];
   addNote: [target?: NoteTarget];
-  closeNote: [];
   "update:drawerOpen": [open: boolean];
 }>();
 
@@ -58,7 +56,8 @@ defineExpose({
     <template #subtitle>
       <StackPosition v-if="store.view.pr.stack" class="header-stack-position" :position="store.view.pr.stack.position" :size="store.view.pr.stack.size" /> #{{ store.view.pr.number }} {{ store.view.pr.title }}
     </template>
-    <button aria-label="Add note (N)" title="Add note (N)" @click="emit('addNote')"><Plus :size="14" /> Note</button>
+    <span v-if="store.view.closedAs" class="pr-status" role="status">{{ store.view.closedAs === "merged" ? "Merged" : "Closed" }}</span>
+    <button :disabled="store.openingPrNumber !== null || store.view.serviceStateFresh === false || store.view.diffOutdated" aria-label="Add note (N)" title="Add note (N)" @click="emit('addNote')"><Plus :size="14" /> Note</button>
     <button aria-label="Notes" :title="`Notes (${noteCount})`" @click="emit('update:drawerOpen', !drawerOpen)"><MessageSquare :size="15" /><span v-if="noteCount">{{ noteCount }}</span></button>
   </ContextToolbar>
   <section class="work-surface">
@@ -80,17 +79,15 @@ defineExpose({
       <template v-if="drawerOpen">
         <Splitter v-model="notesSize" :orientation="notesDock === 'right' ? 'vertical' : 'horizontal'" :min="notesDock === 'right' ? 220 : 120" :max="700" inverted />
         <NotesDrawer
-          v-model:note-draft="noteDraft"
           :store="store"
           class="drawer"
           :dock="notesDock"
-          :note-target="noteTarget"
+          :note-draft="noteDraft"
           :note-focus-request="noteFocusRequest"
           :style="notesDock === 'right' ? { width: `${notesWidth}px` } : { height: `${notesHeight}px` }"
           @dock="notesDock = $event"
           @close="emit('update:drawerOpen', false)"
           @add-note="emit('addNote')"
-          @close-note="emit('closeNote')"
         />
       </template>
     </div>
@@ -100,6 +97,7 @@ defineExpose({
 <style scoped src="../styles/work-surface.css"></style>
 
 <style scoped>
+.pr-status { flex: none; color: var(--muted-foreground); font-size: 11px; }
 .workspace { flex: 1; display: flex; min-width: 0; min-height: 0; }
 .workspace.right { flex-direction: row; }
 .workspace.bottom { flex-direction: column; }

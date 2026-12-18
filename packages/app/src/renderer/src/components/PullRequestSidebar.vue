@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, shallowRef, watch } from "vue";
 import { RefreshCw } from "@lucide/vue";
 import type { FileIconThemeId } from "../../../file-icon-themes.js";
 import type { EffectiveTreeTypography } from "../../../settings.js";
+import type { PrListItem } from "@gander/shared";
 import type { Store } from "../store.js";
 import FileTree from "./FileTree.vue";
 import ReviewFilesToolbar from "./ReviewFilesToolbar.vue";
@@ -26,6 +27,14 @@ const props = defineProps<{
 defineEmits<{ selectPr: [prNumber: number]; scroll: [] }>();
 
 const reloading = ref(false);
+const rowsUnderPointer = shallowRef<PrListItem[] | null>(null);
+const displayedPrs = computed(() => rowsUnderPointer.value ?? props.store.prs);
+
+// Focus refreshes can finish between pointer down and up. Keep the same rows
+// under the pointer until it leaves the list, even if a PR was added or merged.
+function holdRows(): void { rowsUnderPointer.value = props.store.prs; }
+function releaseRows(): void { rowsUnderPointer.value = null; }
+watch(() => props.store.targetRepoId, releaseRows);
 const remainingCount = computed(() => props.store.view?.files.filter((file) => !file.checked).length ?? 0);
 const totalFileCount = computed(() => props.store.view?.files.length ?? 0);
 const reviewedCount = computed(() => totalFileCount.value - remainingCount.value);
@@ -61,8 +70,10 @@ async function reload(): Promise<void> {
         ><RefreshCw :size="13" :class="{ spin: reloading }" /></button>
       </header>
       <ReviewingList
-        v-if="store.prs.length"
-        :prs="store.prs"
+        v-if="displayedPrs.length"
+        :prs="displayedPrs"
+        @pointerenter="holdRows"
+        @pointerleave="releaseRows"
         :selected-pr-number="store.selectedPrNumber"
         @select="$emit('selectPr', $event)"
       />

@@ -11,7 +11,7 @@ import { makeFixtureRepo, type FixtureRepo } from "./fixtures.js";
 import { createGitEngine, type GitEngine } from "./git.js";
 import { createServiceClient, ServiceConnectionError } from "./service-client.js";
 import { STALE_SERVICE_DATA_WRITE_ERROR } from "../service-errors.js";
-import { createReviewer, type Reviewer } from "./review.js";
+import { createReviewer as createRealReviewer, type Reviewer, type ReviewerDeps } from "./review.js";
 
 let fixture: FixtureRepo; let clonesRoot: string; let dbDir: string;
 let storage: Storage; let server: FastifyInstance; let reviewer: Reviewer; let port: number;
@@ -20,6 +20,17 @@ async function currentPr(fx: FixtureRepo): Promise<PrSummary> {
   const headSha = await fx.git(["rev-parse", "refs/pull/1/head"]);
   const baseSha = await fx.git(["rev-parse", "main"]);
   return { githubId: "PR_test_1", number: 1, title: "Feature", body: "", draft: false, baseRef: "main", baseSha, headRef: "feature", owner: null, stack: null, headSha };
+}
+
+function createReviewer(deps: Omit<ReviewerDeps, "getPr">): Reviewer {
+  return createRealReviewer({
+    ...deps,
+    async getPr(repoId, prNumber) {
+      const pr = (await deps.listPrs(repoId)).find((item) => item.number === prNumber);
+      if (!pr) throw new Error(`Missing fixture PR #${prNumber}`);
+      return { pr };
+    },
+  });
 }
 
 beforeEach(async () => {
@@ -56,6 +67,98 @@ async function advanceReviewedFile(): Promise<void> {
 }
 
 describe("review pipeline", () => {
+  it("records stack siblings from a fresh GitHub list even after a different client advanced the sibling", async () => {
+    const repo = "acme/atlas";
+    const pr = { ...await currentPr(fixture), stack: { id: 9, size: 2, position: 1 } };
+    const sibling = {
+      ...pr, number: 2, headRef: "second", stack: { ...pr.stack, position: 2 },
+    };
+    let listedSibling = sibling;
+    const service = createServiceClient(() => ({ url: `http://127.0.0.1:${port}`, token: "t" }));
+    const stacked = createRealReviewer({
+      git: createGitEngine(clonesRoot), service,
+      listPrs: async () => [pr, listedSibling],
+      getPr: async () => ({ pr }),
+      enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "first-machine",
+    });
+    await stacked.listPrsWithProgress(repo);
+    await advanceReviewedFile();
+    listedSibling = { ...sibling, headSha: (await currentPr(fixture)).headSha };
+    await service.setPrContext(repo, sibling.number, {
+      headRef: sibling.headRef, title: sibling.title, headSha: listedSibling.headSha,
+      stackId: sibling.stack.id, stackSize: sibling.stack.size, stackPosition: sibling.stack.position,
+    });
+
+    await stacked.openPr(repo, pr.number);
+    expect(storage.getPrContext(repo, sibling.number)?.headSha).toBe(listedSibling.headSha);
+    expect(storage.getPrContext(repo, pr.number)?.headRef).toBe(pr.headRef);
+  });
+
+  it.each(["merged", "closed"] as const)("keeps the latest snapshot when an older review is %s", async (closedAs) => {
+    const repo = "acme/atlas";
+    let terminal: typeof closedAs | undefined;
+    const firstMachine = createRealReviewer({
+      git: createGitEngine(clonesRoot),
+      service: createServiceClient(() => ({ url: `http://127.0.0.1:${port}`, token: "t" })),
+      listPrs: async () => [],
+      getPr: async () => ({ pr: await currentPr(fixture), ...(terminal ? { closedAs: terminal } : {}) }),
+      enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "first-machine",
+    });
+    const original = await firstMachine.openPr(repo, 1);
+    const draft = { ...firstMachine.captureNote(repo, 1, { path: "a.rb", line: 1 }), text: "A note from the earlier revision" };
+    const noted = await firstMachine.addNote(repo, 1, draft);
+    const noteId = noted.notes[0]!.id;
+
+    await advanceReviewedFile();
+    await reviewer.openPr(repo, 1);
+    await reviewer.setChecked(repo, 1, "a.rb", true);
+    const newer = storage.getSnapshot(repo, 1, "a.rb");
+    expect(newer?.headContent).toContain("new_head");
+    terminal = closedAs;
+    const displayed = await firstMachine.refreshPr(repo, 1);
+    expect(displayed.closedAs).toBe(closedAs);
+    expect(displayed.files[0]?.headContent).toBe(original.files[0]?.headContent);
+    expect(displayed.serviceStateFresh).not.toBe(false);
+
+    const reason = /final head or base branch differs from the displayed diff/i;
+    await expect(firstMachine.setChecked(repo, 1, "a.rb", true)).rejects.toThrow(reason);
+    await expect(firstMachine.setChecked(repo, 1, "a.rb", false)).rejects.toThrow(reason);
+    await expect(firstMachine.setCheckedMany(repo, 1, ["a.rb", "b.rb"], true)).rejects.toThrow(reason);
+    await expect(firstMachine.addNote(repo, 1, draft)).rejects.toThrow(reason);
+    expect(storage.getSnapshot(repo, 1, "a.rb")).toEqual(newer);
+    expect(storage.getReview(repo, 1).files[0]?.checked).toBe(true);
+    expect(storage.listNotes(repo, 1)).toHaveLength(1);
+    await firstMachine.updateNote(repo, 1, noteId, { text: "Edited without using the diff" });
+    expect(storage.listNotes(repo, 1)[0]?.text).toBe("Edited without using the diff");
+  });
+
+  it("blocks checkoffs and new notes when a pull request closes after retargeting at the same head", async () => {
+    const repo = "acme/atlas";
+    const original = await currentPr(fixture);
+    let details: { pr: PrSummary; closedAs?: "closed" } = { pr: original };
+    const firstMachine = createRealReviewer({
+      git: createGitEngine(clonesRoot),
+      service: createServiceClient(() => ({ url: `http://127.0.0.1:${port}`, token: "t" })),
+      listPrs: async () => [],
+      getPr: async () => details,
+      enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "first-machine",
+    });
+    const displayed = await firstMachine.openPr(repo, 1);
+    await fixture.git(["branch", "integration", "main"]);
+    details = { pr: { ...original, baseRef: "integration" }, closedAs: "closed" };
+
+    const closed = await firstMachine.refreshPr(repo, 1);
+    expect(closed.closedAs).toBe("closed");
+    expect(closed.pr.headSha).toBe(details.pr.headSha);
+    expect(closed.pr.baseRef).toBe("main");
+    expect(closed.files).toEqual(displayed.files);
+    await expect(firstMachine.setChecked(repo, 1, "a.rb", true)).rejects.toThrow(/base branch differs/i);
+    await expect(firstMachine.addNote(repo, 1, { path: "a.rb", line: 1, text: "Uses the old base", headSha: null, sourceContext: null }))
+      .rejects.toThrow(/base branch differs/i);
+    expect(storage.getSnapshot(repo, 1, "a.rb")).toBeNull();
+    expect(storage.listNotes(repo, 1)).toEqual([]);
+  });
+
   it("opens the review and lists progress when remote ref verification fails", async () => {
     const repo = "acme/atlas";
     await reviewer.openPr(repo, 1);
@@ -266,7 +369,7 @@ describe("review pipeline", () => {
   it("captures source around the selected line when a note is created", async () => {
     await reviewer.openPr("acme/atlas", 1);
 
-    const view = await reviewer.addNote("acme/atlas", 1, { path: "a.rb", line: 2, text: "Why this method?" });
+    const view = await reviewer.addNote("acme/atlas", 1, { ...reviewer.captureNote("acme/atlas", 1, { path: "a.rb", line: 2 }), text: "Why this method?" });
 
     expect(view.notes[0]).toMatchObject({
       path: "a.rb",
@@ -517,7 +620,7 @@ describe("review pipeline", () => {
     const offline = await reviewer.refreshPr("acme/atlas", 1);
     expect(offline).toEqual({ ...loaded, serviceStateFresh: false });
     expect(offline.files.map((file) => file.path)).toEqual(["a.rb", "b.rb"]);
-    await expect(reviewer.addNote("acme/atlas", 1, { path: "a.rb", line: 1, text: "Queued?" })).rejects.toThrow(
+    await expect(reviewer.addNote("acme/atlas", 1, { path: "a.rb", line: 1, text: "Queued?", headSha: null, sourceContext: null })).rejects.toThrow(
       /not saved and will not be retried/i,
     );
     expect(offline.notes).toEqual([]);

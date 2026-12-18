@@ -62,6 +62,7 @@ export interface GanderApi {
   testConnection(url: string, token: string): Promise<ConnectionCheck>;
   /** Checks first, and saves only a connection that answered. */
   serviceStatus(repoId?: string): Promise<ServiceStatus>;
+  cachedPr(repoId: string, prNumber: number): Promise<PrView | null>;
   openPr(repoId: string, prNumber: number): Promise<PrView>;
   setChecked(repoId: string, prNumber: number, path: string, checked: boolean, reviewSessionId?: string): Promise<CheckoffResult>;
   setCheckedMany(repoId: string, prNumber: number, paths: string[], checked: boolean, reviewSessionId?: string): Promise<CheckoffResult>;
@@ -76,7 +77,9 @@ export interface GanderApi {
   localImagePreview(path: string): Promise<ImagePreview>;
   closeLocal(): Promise<void>;
   onLocalViewChanged(listener: (update: LocalViewUpdate) => void): () => void;
-  addNote(repoId: string, prNumber: number, input: Omit<NewNote, "headSha" | "sourceContext">, reviewSessionId?: string): Promise<PrView>;
+  captureNoteDraft(repoId: string, prNumber: number, target: Pick<NewNote, "path" | "line">, headSha: string, reviewSessionId?: string): Promise<string>;
+  saveNoteDraft(id: string, text: string, reviewSessionId?: string): Promise<PrView | null>;
+  discardNoteDraft(id: string): Promise<void>;
   updateNote(repoId: string, prNumber: number, id: number, input: UpdateNote, reviewSessionId?: string): Promise<PrView>;
   deleteNote(repoId: string, prNumber: number, id: number, reviewSessionId?: string): Promise<PrView>;
   getSettings(): Promise<AppSettings>;

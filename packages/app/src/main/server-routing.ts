@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { GanderConfig } from "./config.js";
 import { resolveServiceConnection } from "./config.js";
 import { createServiceClient } from "./service-client.js";
@@ -20,7 +20,8 @@ export function createServerRouting(cfg: GanderConfig, deps: Omit<ReviewerDeps, 
       session = { sessionId: randomUUID(), identity, service, reviewer: createReviewer({ ...deps, service }) };
       sessions.set(id, session);
     }
-    return { ...session, name: server?.name ?? "Review server" };
+    const serverKey = createHash("sha256").update(JSON.stringify([server?.id, connection.url])).digest("hex");
+    return { ...session, serverKey, name: server?.name ?? "Review server" };
   };
 }
 
@@ -28,7 +29,7 @@ export function createServerRouting(cfg: GanderConfig, deps: Omit<ReviewerDeps, 
 export async function withReviewSession<T>(
   routing: ReturnType<typeof createServerRouting>, repoId: string,
   action: (reviewer: Reviewer) => Promise<T>, expectedSessionId?: string,
-): Promise<{ result: T; sessionId: string }> {
+): Promise<{ result: T; sessionId: string; serverKey: string }> {
   const session = routing(repoId);
   if (expectedSessionId !== undefined && expectedSessionId !== session.sessionId) {
     throw new Error("This repository's review server changed. Reopen the review before making changes.");
@@ -37,5 +38,5 @@ export async function withReviewSession<T>(
   if (routing(repoId).sessionId !== session.sessionId) {
     throw new Error("This repository's review server changed while the request was running. Reopen the review.");
   }
-  return { result, sessionId: session.sessionId };
+  return { result, sessionId: session.sessionId, serverKey: session.serverKey };
 }

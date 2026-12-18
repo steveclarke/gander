@@ -1,27 +1,26 @@
 <script setup lang="ts">
-import { computed, nextTick, shallowRef, useTemplateRef, watch } from "vue";
+import { computed, nextTick, useTemplateRef, watch } from "vue";
 import type { Store } from "../store.js";
 import { basename } from "../paths.js";
-import type { NoteTarget } from "../selection.js";
+import type { NoteDraft, NoteTarget } from "../selection.js";
 
 const props = withDefaults(defineProps<{
   store: Store;
-  target: NoteTarget;
+  draft: NoteDraft;
   dock?: "right" | "bottom";
   focusRequest?: number;
 }>(), {
   dock: "right",
   focusRequest: 0,
 });
-const emit = defineEmits<{ close: []; navigate: [target: NoteTarget] }>();
-const text = defineModel<string>({ default: "" });
-
-const saving = shallowRef(false);
-const canSave = computed(() => text.value.trim().length > 0 && !saving.value);
-const targetName = computed(() => props.target.path === null ? "This pull request" : basename(props.target.path));
-const targetLocation = computed(() => props.target.line === null ? targetName.value : `${targetName.value}:${props.target.line}`);
-const targetDetail = computed(() => props.target.path ?? "Applies to the entire pull request");
-const showTargetDetail = computed(() => props.target.path === null || props.target.path !== targetName.value);
+const emit = defineEmits<{ navigate: [target: NoteTarget] }>();
+const canSave = computed(() => props.draft.text.trim().length > 0 && !props.draft.saving
+  && props.store.openingPrNumber === null && props.store.view?.serviceStateFresh !== false
+  && !props.store.view?.diffOutdated);
+const targetName = computed(() => props.draft.target.path === null ? "This pull request" : basename(props.draft.target.path));
+const targetLocation = computed(() => props.draft.target.line === null ? targetName.value : `${targetName.value}:${props.draft.target.line}`);
+const targetDetail = computed(() => props.draft.target.path ?? "Applies to the entire pull request");
+const showTargetDetail = computed(() => props.draft.target.path === null || props.draft.target.path !== targetName.value);
 const box = useTemplateRef<HTMLTextAreaElement>("box");
 
 watch(() => props.focusRequest, async () => {
@@ -30,17 +29,7 @@ watch(() => props.focusRequest, async () => {
 }, { immediate: true });
 
 async function submit(): Promise<void> {
-  if (!canSave.value) return;
-  const body = text.value.trim();
-  // The target is fixed before the textarea takes focus. In particular, a gutter click
-  // must keep the line it named even if Monaco's cursor or the selected file moves.
-  saving.value = true;
-  try {
-    await props.store.addNote(body, props.target.path, props.target.line);
-    emit("close");
-  } finally {
-    saving.value = false;
-  }
+  if (canSave.value) await props.draft.save();
 }
 </script>
 
@@ -49,11 +38,11 @@ async function submit(): Promise<void> {
     <div class="context">
       <h3 id="note-composer-title">New note</h3>
       <button
-        v-if="target.path"
+        v-if="draft.target.path"
         type="button"
         class="target"
-        :title="`Return to ${target.path}${target.line === null ? '' : `:${target.line}`}`"
-        @click="emit('navigate', target)"
+        :title="`Return to ${draft.target.path}${draft.target.line === null ? '' : `:${draft.target.line}`}`"
+        @click="emit('navigate', draft.target)"
       >
         {{ targetLocation }}
       </button>
@@ -65,23 +54,24 @@ async function submit(): Promise<void> {
       <textarea
         ref="box"
         id="note-text"
-        v-model="text"
+        v-model="draft.text"
+        :readonly="draft.saving"
         class="note"
         rows="4"
         aria-label="Note text"
         aria-describedby="note-capture-hint"
         placeholder="What needs answering or changing here?"
         @keydown.enter.exact.prevent="submit"
-        @keydown.esc.prevent="$emit('close')"
+        @keydown.esc.prevent="draft.discard()"
       />
       <div id="note-capture-hint" class="hint">
         <kbd>Enter</kbd> save · <kbd>⇧ Enter</kbd> new line · <kbd>Esc</kbd> cancel
       </div>
     </div>
     <div class="actions">
-      <button type="button" class="cancel" @click="emit('close')">Cancel</button>
+      <button type="button" class="cancel" @click="draft.discard()">Cancel</button>
       <button type="submit" class="save" :disabled="!canSave">
-        {{ saving ? "Saving…" : "Save" }}
+        {{ draft.saving ? "Saving…" : "Save" }}
       </button>
     </div>
   </form>

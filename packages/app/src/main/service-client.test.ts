@@ -94,6 +94,25 @@ describe("a request with no body", () => {
     expect(seen).toEqual(["application/json"]);
   });
 
+  it("checks a draft's destination after the service probe and before sending the note", async () => {
+    let probed = false;
+    let sent = false;
+    const url = await serve((app) => {
+      app.addHook("onRequest", async (request) => {
+        if (request.url === "/healthz") probed = true;
+        if (request.method === "POST") sent = true;
+      });
+    });
+    const client = createServiceClient(() => ({ url, token: "t" }));
+    await expect(client.addNote("acme/atlas", 1, {
+      path: null, line: null, text: "Captured note", headSha: null, sourceContext: null,
+    }, () => {
+      expect(probed).toBe(true);
+      throw new Error("The review server changed");
+    })).rejects.toThrow("The review server changed");
+    expect(sent).toBe(false);
+  });
+
   it("patches a note and validates the saved note", async () => {
     const url = await serve((app) => {
       app.patch("/api/reviews/:repoId/:prNumber/notes/:id", async (req) => ({

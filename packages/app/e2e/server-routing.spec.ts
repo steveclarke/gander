@@ -113,3 +113,94 @@ test("adds a tested server while existing repositories keep their migrated serve
   await expect(app.page.locator(".server-row")).toHaveCount(2);
   await expect(restarted.repository(repo.repoId)).toContainText("Notes save to Review server");
 });
+
+for (const inFlight of [false, true]) {
+  test(inFlight ? "an in-flight note stays on its original server" : "a draft returns only with its original server", async ({ world }) => {
+    const repo = await world.addRepository({ repoId: "acme/draft-route" });
+    const storage = openStorage(join(world.root, "draft-origin.db"));
+    const service = buildServer({ storage, token: "origin-token", version: SERVICE_VERSION });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let entered!: () => void;
+    const requestArrived = new Promise<void>((resolve) => { entered = resolve; });
+    if (inFlight) service.addHook("preHandler", async (request) => {
+      if (request.method === "POST" && request.url.endsWith("/notes")) {
+        entered();
+        await gate;
+      }
+    });
+    const originUrl = await service.listen({ host: "127.0.0.1", port: 0 });
+    try {
+      const config = JSON.parse(await readFile(world.configPath, "utf8"));
+      delete config.serviceUrl; delete config.serviceToken;
+      config.servers = [
+        { id: "origin", name: "Original", url: originUrl, token: "origin-token" },
+        { id: "destination", name: "Replacement", url: world.serviceUrl, token: world.serviceToken },
+      ];
+      config.repos[0].serverId = "origin";
+      await writeFile(world.configPath, JSON.stringify(config), { mode: 0o600 });
+
+      const { page } = await world.launch({ connectionFromEnvironment: false });
+      const review = new ReviewDriver(page);
+      await review.open(repo.title);
+      await review.selectFile("a.rb");
+      await page.getByRole("button", { name: "Add note (N)" }).click();
+      const composer = page.getByRole("form", { name: "New note" });
+      const draft = composer.getByRole("textbox", { name: "Note text" });
+      const text = "This note belongs to the original server";
+      await draft.fill(text);
+
+      async function route(serverId: string, name: string): Promise<void> {
+        await page.evaluate(({ repoId, serverId }) =>
+          (window as unknown as { gander: GanderApi }).gander.setRepoServer(repoId, serverId), { repoId: repo.repoId, serverId });
+        await expect(page.locator("footer")).toContainText(`Notes save to ${name}`);
+        await expect(page.getByRole("button", { name: "Fetch origin" })).toBeEnabled();
+      }
+
+      const unusedOriginDraft = inFlight ? null : await page.evaluate(async ({ repoId, number }) => {
+        const api = (window as unknown as { gander: GanderApi }).gander;
+        const view = (await api.cachedPr(repoId, number))!;
+        return api.captureNoteDraft(repoId, number, { path: "a.rb", line: 1 }, view.reviewHeadSha!, view.reviewSessionId);
+      }, { repoId: repo.repoId, number: repo.number });
+
+      if (inFlight) {
+        await composer.getByRole("button", { name: "Save" }).click();
+        await requestArrived;
+      }
+      await route("destination", "Replacement");
+      await expect(composer).toHaveCount(0);
+      if (unusedOriginDraft) {
+        const refusal = await page.evaluate(async ({ repoId, number, id }) => {
+          const api = (window as unknown as { gander: GanderApi }).gander;
+          const view = (await api.cachedPr(repoId, number))!;
+          try {
+            await api.saveNoteDraft(id, "Must never reach the replacement server", view.reviewSessionId);
+            return "accepted";
+          } catch (error) { return String(error); }
+        }, { repoId: repo.repoId, number: repo.number, id: unusedOriginDraft });
+        expect(refusal).toContain("review server changed");
+      }
+      release();
+      if (inFlight) await expect.poll(() => storage.listNotes(repo.repoId, 1).map((note) => note.text)).toEqual([text]);
+      const response = await fetch(`${world.serviceUrl}/api/reviews/${encodeURIComponent(repo.repoId)}/1/notes`,
+        { headers: { Authorization: `Bearer ${world.serviceToken}` } });
+      expect(await response.json()).toEqual([]);
+
+      await route("origin", "Original");
+      if (inFlight) {
+        await review.openNotes();
+        await expect(page.getByRole("listitem").filter({ hasText: text })).toBeVisible();
+        await expect(composer).toHaveCount(0);
+        expect(storage.listNotes(repo.repoId, 1)).toHaveLength(1);
+      } else {
+        await expect(draft).toHaveValue(text);
+        await expect(composer).toContainText("a.rb:1");
+        expect(storage.listNotes(repo.repoId, 1)).toEqual([]);
+      }
+    } finally {
+      release();
+      await service.close();
+      storage.close();
+    }
+  });
+}

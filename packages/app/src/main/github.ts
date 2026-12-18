@@ -30,6 +30,11 @@ interface GhPr {
   stack?: { id: number; size: number; position: number } | null;
 }
 
+export interface PullRequestDetails {
+  pr: PrSummary;
+  closedAs?: "merged" | "closed";
+}
+
 const PER_PAGE = 100;
 const DEFAULT_API_URL = "https://api.github.com";
 
@@ -218,6 +223,26 @@ export async function listOpenPrs(repoId: string, token: string, fetchImpl: type
       } : null,
     };
   });
+
+}
+
+export async function getPullRequest(repoId: string, number: number, token: string, fetchImpl: typeof fetch = fetch): Promise<PullRequestDetails> {
+  const res = await fetchImpl(`${githubApiUrl()}/repos/${repoId}/pulls/${number}`, { headers: githubHeaders(token) });
+  if (!res.ok) throw new Error(`GitHub API ${res.status} for ${repoId}#${number}: ${await res.text()}`);
+  const body = (await res.json()) as GhPr & { state: "open" | "closed"; merged: boolean };
+  const { node_id, title, draft, base, head, stack } = body;
+  const actor = body.assignees?.[0] ?? body.user;
+  const pr: PrSummary = {
+    githubId: node_id, number, title, body: body.body ?? "", draft,
+    baseRef: base.ref, baseSha: base.sha, headRef: head.ref, headSha: head.sha, stack: stack ?? null,
+    owner: actor ? {
+      name: actor.login,
+      login: actor.login,
+      avatarUrl: actor.avatar_url || null,
+      isBot: actor.type === "Bot" || actor.login.endsWith("[bot]"),
+    } : null,
+  };
+  return body.state === "closed" ? { pr, closedAs: body.merged ? "merged" : "closed" } : { pr };
 }
 
 /**

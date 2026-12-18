@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from "vue";
 import { PanelLeft } from "@lucide/vue";
+import { OUTDATED_TERMINAL_DIFF } from "../../../service-errors.js";
 import type { Store } from "../store.js";
 import ZoomControl from "./ZoomControl.vue";
 
@@ -103,8 +104,10 @@ const lastFetch = computed(() => {
       @click="$emit('changeServer', repoId)"
     >Change</button>
 
-    <span v-if="store.view || store.localView" class="sep">·</span>
-    <span v-if="store.view || store.localView" class="fetch">{{ lastFetch }}</span>
+    <span v-if="store.openingPrNumber !== null || store.view || store.localView" class="sep">·</span>
+    <span v-if="store.openingPrNumber !== null" class="fetch" role="status">Opening #{{ store.openingPrNumber }}…</span>
+    <span v-else-if="store.view?.diffOutdated" class="diff-status" role="status" :title="OUTDATED_TERMINAL_DIFF">{{ OUTDATED_TERMINAL_DIFF }}</span>
+    <span v-else-if="store.view || store.localView" class="fetch">{{ lastFetch }}</span>
     <template v-if="store.githubViewedSync.failed > 0">
       <button
         class="github-sync failed"
@@ -152,6 +155,7 @@ const lastFetch = computed(() => {
 </template>
 
 <style scoped>
+.diff-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .status { display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 10px; background: var(--panel-background); border-top: 1px solid var(--workbench-border); font-size: 11px; color: var(--faint-foreground); flex: none; }
 .toggle { display: flex; align-items: center; background: none; border: none; color: var(--faint-foreground); cursor: pointer; padding: 0 2px; }
 .toggle:hover, .toggle[aria-pressed="true"] { color: var(--workbench-foreground); }

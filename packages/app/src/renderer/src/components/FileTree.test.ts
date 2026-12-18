@@ -35,6 +35,7 @@ function fakeStore(view: PrView): { store: Store; calls: Calls } {
     targetRepoId: "acme/atlas",
     targetWorktreePath: null,
     selectedPrNumber: 1,
+    openingPrNumber: null,
     view,
     localView: null,
     selectedPath: view.files[0]!.path,
@@ -68,7 +69,8 @@ function fakeStore(view: PrView): { store: Store; calls: Calls } {
     async refreshPrs() {},
     async reviewedSnapshot() { return null; },
     async imagePreview() { return null; },
-    async addNote() {},
+    async captureNoteDraft() { return null; },
+    async saveNoteDraft() { return false; },
     async updateNote() {},
     async deleteNote() {},
     async setChecked(path: string, checked: boolean) {

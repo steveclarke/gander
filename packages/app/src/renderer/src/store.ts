@@ -1,6 +1,7 @@
-import { reactive } from "vue";
+import type { NoteTarget } from "./selection.js";
+import { reactive, ref } from "vue";
 import { isUnreachableReason } from "@gander/shared";
-import { isReviewConnectionError, UNSAVED_CHANGE } from "../../service-errors.js";
+import { isReviewConnectionError, STALE_SERVICE_DATA_WRITE_ERROR, UNSAVED_CHANGE } from "../../service-errors.js";
 import type { ChangedFile, LocalFile, LocalFileEntry, LocalView, LocalWorktree, NoteState, OpenTarget, PrListItem, PrView, RepoEntry } from "@gander/shared";
 import type { GanderApi } from "./api.js";
 import type { GithubViewedSyncStatus, ImagePreview, ServiceStatus } from "../../api.js";
@@ -24,6 +25,7 @@ export interface Store {
   targetWorktreePath: string | null;
   /** Pull request the Pull Requests mode returns to after visiting a local worktree. */
   selectedPrNumber: number | null;
+  openingPrNumber: number | null;
   view: PrView | null;
   localView: LocalView | null;
   selectedPath: string | null;
@@ -77,7 +79,8 @@ export interface Store {
   setCheckedMany(paths: string[], checked: boolean): Promise<void>;
   reviewedSnapshot(path: string): Promise<string | null>;
   imagePreview(path: string): Promise<ImagePreview | null>;
-  addNote(text: string, path: string | null, line: number | null): Promise<void>;
+  captureNoteDraft(target: NoteTarget): Promise<string | null>;
+  saveNoteDraft(id: string, text: string): Promise<boolean>;
   updateNote(id: number, input: { text?: string; state?: NoteState }): Promise<void>;
   deleteNote(id: number): Promise<void>;
   select(path: string): void;
@@ -104,6 +107,7 @@ export function createStore(api: GanderApi): Store {
   let localContextGeneration = 0;
   let targetContextRequest = 0;
   let serviceStatusRequest = 0;
+  const busyActions = ref(0);
   let explorerMutation = Promise.resolve();
 
   // The queue republishes its status whenever it does anything, so the same failure
@@ -142,6 +146,7 @@ export function createStore(api: GanderApi): Store {
     targetRepoId: null,
     targetWorktreePath: null,
     selectedPrNumber: null,
+    openingPrNumber: null,
     view: null,
     localView: null,
     selectedPath: null,
@@ -153,7 +158,7 @@ export function createStore(api: GanderApi): Store {
     serviceStatus: { state: "unreachable", reason: "Checking the Gander service…" },
     githubViewedSync: { pending: 0, failed: 0, message: null },
     lastFetchAt: null,
-    busy: false,
+    get busy() { return busyActions.value > 0 || this.openingPrNumber !== null; },
 
     async loadRepos() {
       await guard(async () => {
@@ -255,11 +260,11 @@ export function createStore(api: GanderApi): Store {
       await userAction(() => withBusy(() => guard(() => activateRepo(repoId))));
     },
     async openPr(prNumber: number) {
-      await userAction(() => withBusy(() => guard(async () => {
+      await guard(async () => {
         const repoId = store.targetRepoId;
         if (!repoId) throw new Error("no repo selected");
         await applyOpenedPr(repoId, prNumber, ++localContextGeneration);
-      })));
+      });
     },
     async openLocal(path: string) {
       await userAction(() => withBusy(() => guard(async () => {
@@ -267,6 +272,8 @@ export function createStore(api: GanderApi): Store {
         if (!repoId) throw new Error("no repo selected");
         localFileRequest++;
         const generation = ++localContextGeneration;
+        if (store.openingPrNumber !== null) store.selectedPrNumber = store.view?.pr.number ?? null;
+        store.openingPrNumber = null;
         const localView = await api.openLocal(repoId, path);
         if (generation !== localContextGeneration) return;
         store.localView = localView;
@@ -316,6 +323,7 @@ export function createStore(api: GanderApi): Store {
       const prNumber = store.view?.pr.number;
       const generation = ++localContextGeneration;
       targetContextRequest++; serviceStatusRequest++;
+      store.openingPrNumber = null;
       store.view = null;
       store.selectedPrNumber = null;
       if (!store.localView) store.selectedPath = null;
@@ -326,6 +334,7 @@ export function createStore(api: GanderApi): Store {
     },
     async refresh() {
       await withBusy(() => guard(async () => {
+        if (store.openingPrNumber !== null) return;
         if (store.localView) {
           const worktreePath = store.localView.worktree.path;
           const generation = localContextGeneration;
@@ -370,19 +379,19 @@ export function createStore(api: GanderApi): Store {
     },
     async setChecked(path: string, checked: boolean) {
       await guard(async () => {
-        const result = await currentReview((context) => api.setChecked(context.repoId, context.prNumber, path, checked, context.reviewSessionId));
+        const result = await writeReview((context) => api.setChecked(context.repoId, context.prNumber, path, checked, context.reviewSessionId));
         if (!result) return;
         store.view = result.view;
-        store.error = result.githubError;
+        if (result.githubError !== null) store.error = result.githubError;
         syncCurrentProgress();
       });
     },
     async setCheckedMany(paths: string[], checked: boolean) {
       await guard(async () => {
-        const result = await currentReview((context) => api.setCheckedMany(context.repoId, context.prNumber, paths, checked, context.reviewSessionId));
+        const result = await writeReview((context) => api.setCheckedMany(context.repoId, context.prNumber, paths, checked, context.reviewSessionId));
         if (!result) return;
         store.view = result.view;
-        store.error = result.githubError;
+        if (result.githubError !== null) store.error = result.githubError;
         syncCurrentProgress();
       });
     },
@@ -395,21 +404,39 @@ export function createStore(api: GanderApi): Store {
       if (!store.currentRepoId || !store.view) return null;
       return (await currentReview((context) => api.imagePreview(context.repoId, context.prNumber, path, context.reviewSessionId))) ?? null;
     },
-    async addNote(text: string, path: string | null, line: number | null) {
+    async captureNoteDraft(target) {
+      let id: string | null = null;
       await guard(async () => {
-        const view = await currentReview((context) => api.addNote(context.repoId, context.prNumber, { path, line, text }, context.reviewSessionId));
+        const headSha = store.view?.reviewHeadSha;
+        if (!headSha) return;
+        await writeReview(async (context) => {
+          id = await api.captureNoteDraft(context.repoId, context.prNumber, target, headSha, context.reviewSessionId);
+        });
+      });
+      return id;
+    },
+    async saveNoteDraft(id, text) {
+      let saved = false;
+      await guard(async () => {
+        const view = await writeReview(async (context) => {
+          const result = await api.saveNoteDraft(id, text, context.reviewSessionId);
+          // An acknowledged save still belongs to the original draft after navigation.
+          saved = true;
+          return result;
+        });
         if (view) store.view = view;
       });
+      return saved;
     },
     async deleteNote(id: number) {
       await guard(async () => {
-        const view = await currentReview((context) => api.deleteNote(context.repoId, context.prNumber, id, context.reviewSessionId));
+        const view = await writeReview((context) => api.deleteNote(context.repoId, context.prNumber, id, context.reviewSessionId));
         if (view) store.view = view;
       });
     },
     async updateNote(id, input) {
       await guard(async () => {
-        const view = await currentReview((context) => api.updateNote(context.repoId, context.prNumber, id, input, context.reviewSessionId));
+        const view = await writeReview((context) => api.updateNote(context.repoId, context.prNumber, id, input, context.reviewSessionId));
         if (view) store.view = view;
       });
     },
@@ -544,6 +571,14 @@ export function createStore(api: GanderApi): Store {
     }
   }
 
+  function writeReview<T>(action: (context: ReturnType<typeof requireOpenPr>) => Promise<T>): Promise<T | undefined> {
+    if (store.view?.serviceStateFresh === false) throw new Error(STALE_SERVICE_DATA_WRITE_ERROR);
+    if (store.openingPrNumber !== null) {
+      throw new Error(`Wait for the pull request to finish opening. ${UNSAVED_CHANGE}`);
+    }
+    return currentReview(action);
+  }
+
   /** Makes a repository the target and loads its pull requests and worktrees. */
   async function activateRepo(repoId: string): Promise<void> {
     await prepareTargetRepo(repoId);
@@ -558,16 +593,43 @@ export function createStore(api: GanderApi): Store {
 
   /** Opens a pull request and lands the view on it, unless a later open superseded this one. */
   async function applyOpenedPr(repoId: string, prNumber: number, generation: number): Promise<void> {
-    const view = await api.openPr(repoId, prNumber);
-    if (generation !== localContextGeneration) return;
-    store.view = view;
-    store.currentRepoId = repoId;
-    store.localView = null;
     store.selectedPrNumber = prNumber;
-    syncCurrentProgress();
-    await store.checkService();
-    store.selectedPath = view.files[0]?.path ?? null;
-    store.lastFetchAt = new Date().toISOString();
+    store.openingPrNumber = prNumber;
+    let freshArrived = false;
+
+    function show(view: PrView): void {
+      const previousPath = store.currentRepoId === repoId && store.view?.pr.number === prNumber
+        ? store.selectedPath : null;
+      store.view = view;
+      store.currentRepoId = repoId;
+      store.localView = null;
+      store.selectedPath = view.files.find((file) => file.path === previousPath)?.path ?? view.files[0]?.path ?? null;
+    }
+
+    // The main process owns the cache and ties it to the current service connection.
+    // A cached view is readable immediately. Writes wait for the authoritative open.
+    const cached = api.cachedPr(repoId, prNumber);
+    void cached.then((view) => {
+      if (view && generation === localContextGeneration && !freshArrived) show(view);
+    }, () => { /* The authoritative open reports errors. */ });
+
+    try {
+      const view = await api.openPr(repoId, prNumber);
+      if (generation !== localContextGeneration) return;
+      freshArrived = true;
+      show(view);
+      syncCurrentProgress();
+      if (view.serviceStateFresh !== false) store.lastFetchAt = new Date().toISOString();
+      store.openingPrNumber = null;
+      await store.checkService();
+    } catch (error) {
+      if (generation !== localContextGeneration) return;
+      freshArrived = true;
+      store.selectedPrNumber = store.view?.pr.number ?? null;
+      throw error;
+    } finally {
+      if (generation === localContextGeneration) store.openingPrNumber = null;
+    }
   }
 
   async function prepareTargetRepo(repoId: string): Promise<void> {
@@ -580,6 +642,7 @@ export function createStore(api: GanderApi): Store {
 
   async function clearLoadedView(): Promise<void> {
     localContextGeneration++;
+    store.openingPrNumber = null;
     localFileRequest++;
     await api.closeLocal();
     store.currentRepoId = null;
@@ -613,11 +676,11 @@ export function createStore(api: GanderApi): Store {
   }
 
   async function withBusy(fn: () => Promise<void>): Promise<void> {
-    store.busy = true;
+    busyActions.value++;
     try {
       await fn();
     } finally {
-      store.busy = false;
+      busyActions.value--;
     }
   }
 

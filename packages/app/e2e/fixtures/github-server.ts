@@ -25,6 +25,7 @@ export interface PullRequestFixture {
   headSha: string;
   baseRef?: string;
   headRef?: string;
+  closedAs?: "merged" | "closed";
   user?: GithubActorFixture;
   assignees?: GithubActorFixture[];
   stack?: { id: number; size: number; position: number };
@@ -37,14 +38,16 @@ interface RepositoryResponse {
   viewedFiles: Set<string>;
   onList?: ListHook;
   requestCount: number;
+  detailsCount: Map<number, number>;
 }
 
-/** A real HTTP boundary with only GitHub's open-pull-request response in scope. */
+/** Local HTTP boundary for the GitHub endpoints Gander uses in these scenarios. */
 export class GithubServer {
   readonly token = "e2e-github-token";
   readonly server: FastifyInstance;
   url = "";
   private readonly repositories = new Map<string, RepositoryResponse>();
+  beforeDetails?: (repoId: string, number: number) => void | Promise<void>;
   private viewedMutationGate: Promise<void> | null = null;
   private releaseViewedMutation: (() => void) | null = null;
   private viewedMutationEntered: (() => void) | null = null;
@@ -100,18 +103,29 @@ export class GithubServer {
         repository.requestCount += 1;
         await repository.onList?.(repository.requestCount);
         if (request.query.page && request.query.page !== "1") return [];
-        return repository.pullRequests.map((pullRequest) => ({
-          node_id: github.pullRequestId(repoId, pullRequest.number),
-          number: pullRequest.number,
-          title: pullRequest.title,
-          body: "",
-          draft: false,
-          user: restActor(pullRequest.user ?? defaultAuthor),
-          assignees: (pullRequest.assignees ?? []).map(restActor),
-          stack: pullRequest.stack,
-          base: { ref: pullRequest.baseRef ?? "main", sha: pullRequest.baseSha },
-          head: { ref: pullRequest.headRef ?? "feature", sha: pullRequest.headSha },
-        }));
+        return repository.pullRequests.filter((pullRequest) => !pullRequest.closedAs)
+          .map((pullRequest) => github.restPullRequest(repoId, pullRequest));
+      },
+    );
+    github.server.get<{ Params: { owner: string; repo: string; number: string } }>(
+      "/repos/:owner/:repo/pulls/:number",
+      async (request, reply) => {
+        if (request.headers.authorization !== `Bearer ${github.token}`) {
+          return reply.code(401).send({ message: "Bad credentials" });
+        }
+        const repoId = `${request.params.owner}/${request.params.repo}`;
+        const number = Number(request.params.number);
+        const repository = github.repositories.get(repoId);
+        if (!repository) return reply.code(404).send({ message: "Not Found" });
+        repository.detailsCount.set(number, (repository.detailsCount.get(number) ?? 0) + 1);
+        await github.beforeDetails?.(repoId, number);
+        const pullRequest = repository.pullRequests.find((candidate) => candidate.number === number);
+        if (!pullRequest) return reply.code(404).send({ message: "Not Found" });
+        return {
+          ...github.restPullRequest(repoId, pullRequest),
+          state: pullRequest.closedAs ? "closed" : "open",
+          merged: pullRequest.closedAs === "merged",
+        };
       },
     );
     github.url = await github.server.listen({ host: "127.0.0.1", port: 0 });
@@ -119,7 +133,17 @@ export class GithubServer {
   }
 
   register(repoId: string, pullRequests: PullRequestFixture[], onList?: ListHook): void {
-    this.repositories.set(repoId, { pullRequests, viewedFiles: new Set(), onList, requestCount: 0 });
+    this.repositories.set(repoId, { pullRequests, viewedFiles: new Set(), onList, requestCount: 0, detailsCount: new Map() });
+  }
+
+  addPullRequest(repoId: string, pullRequest: PullRequestFixture): void {
+    const repository = this.repositories.get(repoId);
+    if (!repository) throw new Error(`${repoId} is not registered with the GitHub fixture`);
+    repository.pullRequests.unshift(pullRequest);
+  }
+
+  detailRequestsFor(repoId: string, number: number): number {
+    return this.repositories.get(repoId)?.detailsCount.get(number) ?? 0;
   }
 
   updatePullRequest(repoId: string, pullRequest: PullRequestFixture): void {
@@ -153,6 +177,21 @@ export class GithubServer {
         this.releaseViewedMutation = null;
         this.viewedMutationEntered = null;
       },
+    };
+  }
+
+  private restPullRequest(repoId: string, pullRequest: PullRequestFixture) {
+    return {
+      node_id: this.pullRequestId(repoId, pullRequest.number),
+      number: pullRequest.number,
+      title: pullRequest.title,
+      body: "",
+      draft: false,
+      user: restActor(pullRequest.user ?? defaultAuthor),
+      assignees: (pullRequest.assignees ?? []).map(restActor),
+      stack: pullRequest.stack,
+      base: { ref: pullRequest.baseRef ?? "main", sha: pullRequest.baseSha },
+      head: { ref: pullRequest.headRef ?? "feature", sha: pullRequest.headSha },
     };
   }
 
