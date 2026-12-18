@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { getGithubAccount, isPullRequestOpen, isRetryableGithubError, listOpenPrs, resolveGithubToken, setFileViewed } from "./github.js";
@@ -6,8 +6,15 @@ import { getGithubAccount, isPullRequestOpen, isRetryableGithubError, listOpenPr
 const ghPr = {
   node_id: "PR_kwDOExample",
   number: 987, title: "Late-fee automation", body: "Adds calculator", draft: true,
-  base: { ref: "main", sha: "aaa111" }, head: { sha: "bbb222" },
+  base: { ref: "main", sha: "aaa111" }, head: { ref: "feature", sha: "bbb222" },
 };
+
+const user = (login: string, type = "User") => ({
+  node_id: `account-${login}`,
+  login,
+  type,
+  avatar_url: `https://avatars.githubusercontent.com/${login}`,
+});
 
 describe("listOpenPrs", () => {
   const originalApiUrl = process.env.GANDER_GITHUB_API_URL;
@@ -25,7 +32,7 @@ describe("listOpenPrs", () => {
     }) as typeof fetch;
 
     const prs = await listOpenPrs("acme/atlas", "tok", fakeFetch);
-    expect(prs).toEqual([{ githubId: "PR_kwDOExample", number: 987, title: "Late-fee automation", body: "Adds calculator", draft: true, baseRef: "main", baseSha: "aaa111", headSha: "bbb222", stack: null }]);
+    expect(prs).toEqual([{ githubId: "PR_kwDOExample", number: 987, title: "Late-fee automation", body: "Adds calculator", draft: true, baseRef: "main", baseSha: "aaa111", headRef: "feature", headSha: "bbb222", owner: null, stack: null }]);
   });
 
   it("surfaces API errors loudly with status and body", async () => {
@@ -68,7 +75,79 @@ describe("listOpenPrs", () => {
     ]);
   });
 
-  it("issues exactly one request when the first page is already short", async () => {
+  it("uses the first assignee or the author and looks up distinct human owners together", async () => {
+    const author = user("paper-lantern");
+    const assignee = user("mara-vale");
+    const bot = user("build-owl[bot]", "Bot");
+    const authorOnly = { ...ghPr, user: author, assignees: [] };
+    const assigned = { ...ghPr, user: author, assignees: [assignee, user("second-assignee")] };
+    const fakeFetch = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (String(url).includes("/pulls?")) {
+        return Response.json([assigned, authorOnly, { ...ghPr, user: bot }, assigned]);
+      }
+      requests.push(JSON.parse(String(init?.body)));
+      return Response.json({ data: { nodes: [
+        { login: assignee.login, name: "Mara Vale" },
+        { login: author.login, name: null },
+      ] } });
+    }) as typeof fetch;
+    const requests: { query: string; variables: unknown }[] = [];
+
+    const result = await listOpenPrs("acme/atlas", "profile-cache-token", fakeFetch);
+    const mara = { name: "Mara Vale", login: assignee.login, avatarUrl: assignee.avatar_url, isBot: false };
+    expect(result.map((pr) => pr.owner)).toEqual([
+      mara,
+      { name: "paper-lantern", login: author.login, avatarUrl: author.avatar_url, isBot: false },
+      { name: "build-owl[bot]", login: bot.login, avatarUrl: bot.avatar_url, isBot: true },
+      mara,
+    ]);
+    expect(requests).toEqual([{
+      query: expect.stringContaining("nodes(ids: $ids)"),
+      variables: { ids: [assignee.node_id, author.node_id] },
+    }]);
+
+    const cached = await listOpenPrs("acme/other", "profile-cache-token", fakeFetch);
+    expect(cached).toEqual(result);
+    expect(requests).toHaveLength(1);
+  });
+
+  it("keeps the list readable and pauses name lookups after a GitHub error", async () => {
+    const author = user("paper-lantern");
+    let lookups = 0;
+    const fakeFetch = (async (url: RequestInfo | URL) => {
+      if (String(url).includes("/pulls?")) return Response.json([{ ...ghPr, user: author }]);
+      lookups += 1;
+      if (lookups === 1) return Response.json({ errors: [{ message: "Profile access denied" }] });
+      return Response.json({ data: { nodes: [{ name: "Linden Park" }] } });
+    }) as typeof fetch;
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    try {
+      const [pr] = await listOpenPrs("acme/atlas", "profile-backoff-token", fakeFetch);
+      expect(pr?.owner).toEqual({
+        name: author.login, login: author.login, avatarUrl: author.avatar_url, isBot: false,
+      });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("acme/atlas"), expect.objectContaining({
+        message: expect.stringContaining("Profile access denied"),
+      }));
+
+      clock.mockReturnValue(1_000 + 2 * 60_000);
+      const [duringBackoff] = await listOpenPrs("acme/other", "profile-backoff-token", fakeFetch);
+      expect(duringBackoff?.owner).toEqual(pr?.owner);
+      expect(lookups).toBe(1);
+
+      clock.mockReturnValue(1_000 + 3 * 60_000);
+      const [afterBackoff] = await listOpenPrs("acme/other", "profile-backoff-token", fakeFetch);
+      expect(afterBackoff?.owner?.name).toBe("Linden Park");
+      expect(lookups).toBe(2);
+    } finally {
+      clock.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it("issues exactly one request when the first page is already short and there are no profiles to look up", async () => {
     let calls = 0;
     const fakeFetch = (async () => {
       calls += 1;
