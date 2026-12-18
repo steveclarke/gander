@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -134,33 +135,58 @@ export async function isPullRequestOpen(pullRequestId: string, token: string, fe
 }
 
 const ownerNamesResponse = z.object({
-  nodes: z.array(z.object({ login: z.string().optional(), name: z.string().nullish() }).nullable()),
+  nodes: z.array(z.object({ name: z.string().nullish() }).nullable()),
 });
 const OWNER_LOOKUP_LIMIT = 100;
+const OWNER_LOOKUP_COOLDOWN_MS = 3 * 60_000;
 
-async function lookupOwnerNames(
-  owners: (GhActor | null)[], repoId: string, token: string, fetchImpl: typeof fetch,
-): Promise<Map<string, string>> {
-  const ids = [...new Set(owners.flatMap((owner) => owner?.type === "User" ? [owner.node_id] : []))];
-  const names = new Map<string, string>();
+interface OwnerNameCache {
+  names: Map<string, string | null>;
+  pending?: Promise<void>;
+  retryAfter: number;
+}
+
+// Keep profiles and backoff scoped to the API and credential that can see them.
+const ownerNameCaches = new Map<string, OwnerNameCache>();
+
+async function fetchOwnerNames(
+  ids: string[], cache: OwnerNameCache, repoId: string, token: string, fetchImpl: typeof fetch,
+): Promise<void> {
   const signal = AbortSignal.timeout(5_000);
   try {
     for (let start = 0; start < ids.length; start += OWNER_LOOKUP_LIMIT) {
+      const batch = ids.slice(start, start + OWNER_LOOKUP_LIMIT);
       const data = await graphql<unknown>(
-        "query PullRequestOwnerNames($ids: [ID!]!) { nodes(ids: $ids) { ... on User { login name } } }",
-        { ids: ids.slice(start, start + OWNER_LOOKUP_LIMIT) },
+        "query PullRequestOwnerNames($ids: [ID!]!) { nodes(ids: $ids) { ... on User { name } } }",
+        { ids: batch },
         token, fetchImpl, signal,
       );
-      for (const node of ownerNamesResponse.parse(data).nodes) {
-        const name = node?.name?.trim();
-        if (node?.login && name) names.set(node.login.toLowerCase(), name);
-      }
+      const { nodes } = ownerNamesResponse.parse(data);
+      if (nodes.length !== batch.length) throw new Error("GitHub returned an incomplete owner name response");
+      // GitHub returns a node or null for each requested ID, in request order.
+      batch.forEach((id, index) => cache.names.set(id, nodes[index]?.name?.trim() || null));
     }
   } catch (error) {
-    // The REST list already has usable identities. Preserve them and record the GitHub error.
+    cache.retryAfter = Date.now() + OWNER_LOOKUP_COOLDOWN_MS;
     console.warn(`Could not look up GitHub owner names for ${repoId}. Showing logins where names are unavailable.`, error);
   }
-  return names;
+}
+
+async function lookupOwnerNames(
+  owners: (GhActor | null)[], repoId: string, apiUrl: string, token: string, fetchImpl: typeof fetch,
+): Promise<OwnerNameCache["names"]> {
+  const key = `${apiUrl}|${createHash("sha256").update(token).digest("hex")}`;
+  const cache: OwnerNameCache = ownerNameCaches.get(key) ?? { names: new Map(), retryAfter: 0 };
+  ownerNameCaches.set(key, cache);
+  const ids = [...new Set(owners.flatMap((owner) => owner?.type === "User" && owner.node_id ? [owner.node_id] : []))];
+  for (;;) {
+    const missing = ids.filter((id) => !cache.names.has(id));
+    if (missing.length === 0 || Date.now() < cache.retryAfter) return cache.names;
+    cache.pending ??= fetchOwnerNames(missing, cache, repoId, token, fetchImpl).finally(() => {
+      cache.pending = undefined;
+    });
+    await cache.pending;
+  }
 }
 
 export async function listOpenPrs(repoId: string, token: string, fetchImpl: typeof fetch = fetch): Promise<PrSummary[]> {
@@ -177,7 +203,7 @@ export async function listOpenPrs(repoId: string, token: string, fetchImpl: type
     page += 1;
   }
   const owners = all.map((pr) => pr.assignees?.[0] ?? pr.user ?? null);
-  const names = await lookupOwnerNames(owners, repoId, token, fetchImpl);
+  const names = await lookupOwnerNames(owners, repoId, apiUrl, token, fetchImpl);
   return all.map((p, index) => {
     const owner = owners[index];
     return {
@@ -185,7 +211,8 @@ export async function listOpenPrs(repoId: string, token: string, fetchImpl: type
       baseRef: p.base.ref, baseSha: p.base.sha, headRef: p.head.ref, headSha: p.head.sha,
       stack: p.stack ?? null,
       owner: owner ? {
-        name: names.get(owner.login.toLowerCase()) ?? owner.login,
+        name: names.get(owner.node_id) ?? owner.login,
+        login: owner.login,
         avatarUrl: owner.avatar_url || null,
         isBot: owner.type === "Bot" || owner.login.endsWith("[bot]"),
       } : null,

@@ -52,6 +52,8 @@ test("shows owner identities on standalone and stacked pull requests at both sid
   const row = (title: string) => list.getByRole("option").filter({ hasText: title });
   const authorRow = row("Keep search results in order");
   await expect(authorRow.getByText("Mara Vale", { exact: true })).toBeVisible();
+  await expect(authorRow.locator(".pr-owner")).toHaveAttribute("title", "Owner: Mara Vale (@mara-vale)");
+  await expect(authorRow).toHaveAccessibleName(/Keep search results in order Owner: Mara Vale \(@mara-vale\)/);
   await expect(authorRow.locator("img.loaded")).toHaveJSProperty("naturalWidth", 40);
   const assignedRow = row("Add keyboard shortcuts");
   await expect(assignedRow.getByText("Devon Reed", { exact: true })).toBeVisible();
@@ -65,6 +67,8 @@ test("shows owner identities on standalone and stacked pull requests at both sid
   const stackedRow = stackGroup.getByRole("option").filter({ hasText: "Index recent files" });
   const stackedOwner = stackedRow.getByText("Devon Reed", { exact: true });
   await expect(stackedOwner).toBeVisible();
+  await expect(stackedRow.locator(".pr-owner")).toHaveAttribute("title", "Owner: Devon Reed (@devon-reed)");
+  await expect(stackedRow).toHaveAccessibleName(/Index recent files Owner: Devon Reed \(@devon-reed\)/);
   await expect(stackGroup.getByRole("option").filter({ hasText: "Show recent files in search" }))
     .toContainText("Mara Vale");
 

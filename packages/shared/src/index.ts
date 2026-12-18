@@ -141,6 +141,7 @@ export type MarkInProgress = z.infer<typeof MarkInProgressSchema>;
 /** Desktop list metadata. The service stores only the separate PrContext payload. */
 export interface PrOwner {
   name: string;
+  login: string;
   avatarUrl: string | null;
   isBot: boolean;
 }

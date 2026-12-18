@@ -93,34 +93,56 @@ describe("listOpenPrs", () => {
     }) as typeof fetch;
     const requests: { query: string; variables: unknown }[] = [];
 
-    const result = await listOpenPrs("acme/atlas", "tok", fakeFetch);
-    const mara = { name: "Mara Vale", avatarUrl: assignee.avatar_url, isBot: false };
+    const result = await listOpenPrs("acme/atlas", "profile-cache-token", fakeFetch);
+    const mara = { name: "Mara Vale", login: assignee.login, avatarUrl: assignee.avatar_url, isBot: false };
     expect(result.map((pr) => pr.owner)).toEqual([
       mara,
-      { name: "paper-lantern", avatarUrl: author.avatar_url, isBot: false },
-      { name: "build-owl[bot]", avatarUrl: bot.avatar_url, isBot: true },
+      { name: "paper-lantern", login: author.login, avatarUrl: author.avatar_url, isBot: false },
+      { name: "build-owl[bot]", login: bot.login, avatarUrl: bot.avatar_url, isBot: true },
       mara,
     ]);
     expect(requests).toEqual([{
       query: expect.stringContaining("nodes(ids: $ids)"),
       variables: { ids: [assignee.node_id, author.node_id] },
     }]);
+
+    const cached = await listOpenPrs("acme/other", "profile-cache-token", fakeFetch);
+    expect(cached).toEqual(result);
+    expect(requests).toHaveLength(1);
   });
 
-  it("keeps the list readable and logs the GitHub error when name lookup fails", async () => {
+  it("keeps the list readable and pauses name lookups after a GitHub error", async () => {
     const author = user("paper-lantern");
-    const fakeFetch = (async (url: RequestInfo | URL) => String(url).includes("/pulls?")
-      ? Response.json([{ ...ghPr, user: author }])
-      : Response.json({ errors: [{ message: "Profile access denied" }] })) as typeof fetch;
+    let lookups = 0;
+    const fakeFetch = (async (url: RequestInfo | URL) => {
+      if (String(url).includes("/pulls?")) return Response.json([{ ...ghPr, user: author }]);
+      lookups += 1;
+      if (lookups === 1) return Response.json({ errors: [{ message: "Profile access denied" }] });
+      return Response.json({ data: { nodes: [{ name: "Linden Park" }] } });
+    }) as typeof fetch;
 
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
     try {
-      const [pr] = await listOpenPrs("acme/atlas", "tok", fakeFetch);
-      expect(pr?.owner).toEqual({ name: author.login, avatarUrl: author.avatar_url, isBot: false });
+      const [pr] = await listOpenPrs("acme/atlas", "profile-backoff-token", fakeFetch);
+      expect(pr?.owner).toEqual({
+        name: author.login, login: author.login, avatarUrl: author.avatar_url, isBot: false,
+      });
       expect(warn).toHaveBeenCalledWith(expect.stringContaining("acme/atlas"), expect.objectContaining({
         message: expect.stringContaining("Profile access denied"),
       }));
+
+      clock.mockReturnValue(1_000 + 2 * 60_000);
+      const [duringBackoff] = await listOpenPrs("acme/other", "profile-backoff-token", fakeFetch);
+      expect(duringBackoff?.owner).toEqual(pr?.owner);
+      expect(lookups).toBe(1);
+
+      clock.mockReturnValue(1_000 + 3 * 60_000);
+      const [afterBackoff] = await listOpenPrs("acme/other", "profile-backoff-token", fakeFetch);
+      expect(afterBackoff?.owner?.name).toBe("Linden Park");
+      expect(lookups).toBe(2);
     } finally {
+      clock.mockRestore();
       warn.mockRestore();
     }
   });
