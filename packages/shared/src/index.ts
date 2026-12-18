@@ -138,7 +138,16 @@ export const MarkInProgressSchema = z.object({
 });
 export type MarkInProgress = z.infer<typeof MarkInProgressSchema>;
 
+/** Desktop list metadata. The service stores only the separate PrContext payload. */
+export interface PrOwner {
+  name: string;
+  login: string;
+  avatarUrl: string | null;
+  isBot: boolean;
+}
+
 export interface PrSummary {
+  owner: PrOwner | null;
   /** GitHub's global node ID, required by file-viewed GraphQL mutations. */
   githubId: string;
   number: number;

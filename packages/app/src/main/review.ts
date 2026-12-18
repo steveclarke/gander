@@ -179,35 +179,36 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
   async function loadPr(repoId: string, prNumber: number, probe: boolean): Promise<PrView> {
     const id = key(repoId, prNumber);
     const cached = cache.get(id);
-    const [details, state, notes] = await Promise.all([
-      deps.getPr(repoId, prNumber),
-      (async () => {
-        if (probe) await probeService();
-        return deps.service.getReview(repoId, prNumber);
-      })(),
-      deps.service.listNotes(repoId, prNumber),
-    ]);
-    const { pr, closedAs } = details;
+    const details = await deps.getPr(repoId, prNumber);
+    const { closedAs } = details;
     if (closedAs) {
       if (!cached) throw new Error(`PR #${prNumber} on ${repoId} was ${closedAs}`);
       // A merge can remove the branch and must not replace the diff with the
       // now-empty comparison against the updated base. Keep reading authored state.
-      return save({ ...cached, view: { ...cached.view, closedAs, notes, files: applyServiceState(cached.view.files, state) } });
+      const [state, notes] = await readAuthoredState();
+      const view = { ...cached.view, closedAs, notes, files: applyServiceState(cached.view.files, state) };
+      cache.set(id, { ...cached, view, serviceStateFresh: true });
+      return view;
     }
 
-    // Stack siblings already arrived with the repository list. Preserve their
-    // branch mapping without requesting that list again on every review open.
-    if (pr.stack === null) {
-      pr.stack = listedPrs.get(repoId)?.find((item) => item.number === prNumber)?.stack ?? null;
-    }
-    const [revision] = await Promise.all([resolveRevision(), recordContext(repoId, pr)]);
+    // The repository list already contains the stack siblings and expanded owner name.
+    const listed = listedPrs.get(repoId)?.find((item) => item.number === prNumber);
+    const pr = {
+      ...details.pr,
+      stack: details.pr.stack ?? listed?.stack ?? null,
+      owner: listed?.owner?.login === details.pr.owner?.login ? listed?.owner ?? null : details.pr.owner,
+    };
+    const [revision] = await Promise.all([resolveRevision(pr), recordContext(repoId, pr)]);
+    const [state, notes] = await readAuthoredState();
     const { clone, base, head, mergeBase } = revision;
     const files = cached?.headSha === head && cached.mergeBase === mergeBase
       ? applyServiceState(cached.view.files, state)
       : await computeFiles(repoId, pr, clone, base, head, mergeBase, state);
-    return save({ view: { pr, files, notes }, clone, headSha: head, mergeBase, serviceStateFresh: true });
+    const view = { pr, files, notes };
+    cache.set(id, { view, clone, headSha: head, mergeBase, serviceStateFresh: true });
+    return view;
 
-    async function resolveRevision() {
+    async function resolveRevision(pr: PrSummary) {
       const clone = await deps.git.ensureClone(repoId, deps.repoUrl(repoId));
       await deps.git.fetchPr(clone, prNumber, pr.baseRef, { headSha: pr.headSha, baseSha: pr.baseSha });
       const [base, head] = await Promise.all([
@@ -217,10 +218,12 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       return { clone, base, head, mergeBase: await deps.git.mergeBase(clone, base, head) };
     }
 
-    function save(entry: CacheEntry): PrView {
-      entry.serviceStateFresh = true;
-      cache.set(id, entry);
-      return entry.view;
+    async function readAuthoredState() {
+      if (probe) await probeService();
+      return Promise.all([
+        deps.service.getReview(repoId, prNumber),
+        deps.service.listNotes(repoId, prNumber),
+      ]);
     }
   }
 

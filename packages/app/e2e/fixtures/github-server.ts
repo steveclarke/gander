@@ -1,5 +1,23 @@
 import Fastify, { type FastifyInstance } from "fastify";
 
+export interface GithubActorFixture {
+  login: string;
+  name?: string;
+  avatarUrl?: string;
+  type?: "User" | "Bot";
+}
+
+const defaultAuthor: GithubActorFixture = { login: "maple-quill", name: "Mira Quill" };
+
+function restActor(actor: GithubActorFixture) {
+  return {
+    node_id: actor.login,
+    login: actor.login,
+    avatar_url: actor.avatarUrl ?? "",
+    type: actor.type ?? "User",
+  };
+}
+
 export interface PullRequestFixture {
   number: number;
   title: string;
@@ -8,6 +26,9 @@ export interface PullRequestFixture {
   baseRef?: string;
   headRef?: string;
   closedAs?: "merged" | "closed";
+  user?: GithubActorFixture;
+  assignees?: GithubActorFixture[];
+  stack?: { id: number; size: number; position: number };
 }
 
 type ListHook = (requestCount: number) => Promise<void> | void;
@@ -33,11 +54,19 @@ export class GithubServer {
 
   private constructor() {
     this.server = Fastify({ logger: false });
-    this.server.post<{ Body: { query?: string; variables?: { input?: { pullRequestId?: string; path?: string } } } }>(
+    this.server.post<{ Body: { query?: string; variables?: { ids?: string[]; input?: { pullRequestId?: string; path?: string } } } }>(
       "/graphql",
       async (request, reply) => {
         if (request.headers.authorization !== `Bearer ${this.token}`) {
           return reply.code(401).send({ message: "Bad credentials" });
+        }
+        if (request.body.query?.includes("query PullRequestOwnerNames")) {
+          const actors = [...this.repositories.values()].flatMap(({ pullRequests }) =>
+            pullRequests.flatMap((pr) => [pr.user ?? defaultAuthor, ...(pr.assignees ?? [])]));
+          return { data: { nodes: (request.body.variables?.ids ?? []).map((id) => {
+            const actor = actors.find(({ login }) => login === id);
+            return actor ? { login: actor.login, name: actor.name ?? null } : null;
+          }) } };
         }
         const input = request.body.variables?.input;
         const match = [...this.repositories.entries()].find(([repoId, repository]) =>
@@ -158,6 +187,9 @@ export class GithubServer {
       title: pullRequest.title,
       body: "",
       draft: false,
+      user: restActor(pullRequest.user ?? defaultAuthor),
+      assignees: (pullRequest.assignees ?? []).map(restActor),
+      stack: pullRequest.stack,
       base: { ref: pullRequest.baseRef ?? "main", sha: pullRequest.baseSha },
       head: { ref: pullRequest.headRef ?? "feature", sha: pullRequest.headSha },
     };

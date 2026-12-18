@@ -1,8 +1,10 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { PrSummary } from "@gander/shared";
+import { z } from "zod";
 import type { GithubAccount } from "./github-viewed-queue.js";
 import { windowsToolPaths } from "./windows-tools.js";
 
@@ -11,7 +13,16 @@ type ExecFileFn = (file: string, args: readonly string[]) => Promise<{ stdout: s
 const execFileAsync = promisify(execFile);
 const runGhAuthToken: ExecFileFn = (file, args) => execFileAsync(file, args, { windowsHide: true });
 
+interface GhActor {
+  node_id: string;
+  login: string;
+  avatar_url: string;
+  type: string;
+}
+
 interface GhPr {
+  user: GhActor | null;
+  assignees: GhActor[];
   node_id: string;
   number: number; title: string; body: string | null; draft: boolean;
   base: { ref: string; sha: string }; head: { ref: string; sha: string };
@@ -22,14 +33,6 @@ interface GhPr {
 export interface PullRequestDetails {
   pr: PrSummary;
   closedAs?: "merged" | "closed";
-}
-
-function summarize(p: GhPr): PrSummary {
-  return {
-    githubId: p.node_id, number: p.number, title: p.title, body: p.body ?? "", draft: p.draft,
-    baseRef: p.base.ref, baseSha: p.base.sha, headRef: p.head.ref, headSha: p.head.sha,
-    stack: p.stack ?? null,
-  };
 }
 
 const PER_PAGE = 100;
@@ -65,11 +68,12 @@ const retryableHttpError = (status: number, detail: string): boolean =>
 const retryableGraphqlError = (detail: string): boolean =>
   /something went wrong|internal|timeout|timed out|temporar|rate.?limit|try again/i.test(detail);
 
-async function graphql<T>(query: string, variables: Record<string, unknown>, token: string, fetchImpl: typeof fetch): Promise<T> {
+async function graphql<T>(query: string, variables: Record<string, unknown>, token: string, fetchImpl: typeof fetch, signal?: AbortSignal): Promise<T> {
   let res: Response;
   try {
     res = await fetchImpl(`${githubApiUrl()}/graphql`, {
       method: "POST",
+      signal,
       headers: { ...githubHeaders(token), "Content-Type": "application/json" },
       body: JSON.stringify({ query, variables }),
     });
@@ -135,6 +139,61 @@ export async function isPullRequestOpen(pullRequestId: string, token: string, fe
   return data.node?.state === "OPEN";
 }
 
+const ownerNamesResponse = z.object({
+  nodes: z.array(z.object({ name: z.string().nullish() }).nullable()),
+});
+const OWNER_LOOKUP_LIMIT = 100;
+const OWNER_LOOKUP_COOLDOWN_MS = 3 * 60_000;
+
+interface OwnerNameCache {
+  names: Map<string, string | null>;
+  pending?: Promise<void>;
+  retryAfter: number;
+}
+
+// Keep profiles and backoff scoped to the API and credential that can see them.
+const ownerNameCaches = new Map<string, OwnerNameCache>();
+
+async function fetchOwnerNames(
+  ids: string[], cache: OwnerNameCache, repoId: string, token: string, fetchImpl: typeof fetch,
+): Promise<void> {
+  const signal = AbortSignal.timeout(5_000);
+  try {
+    for (let start = 0; start < ids.length; start += OWNER_LOOKUP_LIMIT) {
+      const batch = ids.slice(start, start + OWNER_LOOKUP_LIMIT);
+      const data = await graphql<unknown>(
+        "query PullRequestOwnerNames($ids: [ID!]!) { nodes(ids: $ids) { ... on User { name } } }",
+        { ids: batch },
+        token, fetchImpl, signal,
+      );
+      const { nodes } = ownerNamesResponse.parse(data);
+      if (nodes.length !== batch.length) throw new Error("GitHub returned an incomplete owner name response");
+      // GitHub returns a node or null for each requested ID, in request order.
+      batch.forEach((id, index) => cache.names.set(id, nodes[index]?.name?.trim() || null));
+    }
+  } catch (error) {
+    cache.retryAfter = Date.now() + OWNER_LOOKUP_COOLDOWN_MS;
+    console.warn(`Could not look up GitHub owner names for ${repoId}. Showing logins where names are unavailable.`, error);
+  }
+}
+
+async function lookupOwnerNames(
+  owners: (GhActor | null)[], repoId: string, apiUrl: string, token: string, fetchImpl: typeof fetch,
+): Promise<OwnerNameCache["names"]> {
+  const key = `${apiUrl}|${createHash("sha256").update(token).digest("hex")}`;
+  const cache: OwnerNameCache = ownerNameCaches.get(key) ?? { names: new Map(), retryAfter: 0 };
+  ownerNameCaches.set(key, cache);
+  const ids = [...new Set(owners.flatMap((owner) => owner?.type === "User" && owner.node_id ? [owner.node_id] : []))];
+  for (;;) {
+    const missing = ids.filter((id) => !cache.names.has(id));
+    if (missing.length === 0 || Date.now() < cache.retryAfter) return cache.names;
+    cache.pending ??= fetchOwnerNames(missing, cache, repoId, token, fetchImpl).finally(() => {
+      cache.pending = undefined;
+    });
+    await cache.pending;
+  }
+}
+
 export async function listOpenPrs(repoId: string, token: string, fetchImpl: typeof fetch = fetch): Promise<PrSummary[]> {
   const headers = githubHeaders(token);
   const apiUrl = githubApiUrl();
@@ -148,14 +207,41 @@ export async function listOpenPrs(repoId: string, token: string, fetchImpl: type
     if (prs.length < PER_PAGE) break;
     page += 1;
   }
-  return all.map(summarize);
+  const owners = all.map((pr) => pr.assignees?.[0] ?? pr.user ?? null);
+  const names = await lookupOwnerNames(owners, repoId, apiUrl, token, fetchImpl);
+  return all.map((p, index) => {
+    const owner = owners[index];
+    return {
+      githubId: p.node_id, number: p.number, title: p.title, body: p.body ?? "", draft: p.draft,
+      baseRef: p.base.ref, baseSha: p.base.sha, headRef: p.head.ref, headSha: p.head.sha,
+      stack: p.stack ?? null,
+      owner: owner ? {
+        name: names.get(owner.node_id) ?? owner.login,
+        login: owner.login,
+        avatarUrl: owner.avatar_url || null,
+        isBot: owner.type === "Bot" || owner.login.endsWith("[bot]"),
+      } : null,
+    };
+  });
+
 }
 
 export async function getPullRequest(repoId: string, number: number, token: string, fetchImpl: typeof fetch = fetch): Promise<PullRequestDetails> {
   const res = await fetchImpl(`${githubApiUrl()}/repos/${repoId}/pulls/${number}`, { headers: githubHeaders(token) });
   if (!res.ok) throw new Error(`GitHub API ${res.status} for ${repoId}#${number}: ${await res.text()}`);
   const body = (await res.json()) as GhPr & { state: "open" | "closed"; merged: boolean };
-  const pr = summarize(body);
+  const { node_id, title, draft, base, head, stack } = body;
+  const actor = body.assignees?.[0] ?? body.user;
+  const pr: PrSummary = {
+    githubId: node_id, number, title, body: body.body ?? "", draft,
+    baseRef: base.ref, baseSha: base.sha, headRef: head.ref, headSha: head.sha, stack: stack ?? null,
+    owner: actor ? {
+      name: actor.login,
+      login: actor.login,
+      avatarUrl: actor.avatar_url || null,
+      isBot: actor.type === "Bot" || actor.login.endsWith("[bot]"),
+    } : null,
+  };
   return body.state === "closed" ? { pr, closedAs: body.merged ? "merged" : "closed" } : { pr };
 }
 
