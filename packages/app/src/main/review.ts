@@ -326,7 +326,11 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       const entry = cache.get(key(repoId, prNumber));
       return entry ? { ...entry.view, serviceStateFresh: false } : null;
     },
-    openPr: (repoId, prNumber) => openReview(repoId, prNumber, false),
+    openPr(repoId, prNumber) {
+      const entry = cache.get(key(repoId, prNumber));
+      if (entry) entry.serviceStateFresh = false;
+      return openReview(repoId, prNumber, false);
+    },
     refreshPr: (repoId, prNumber) => openReview(repoId, prNumber, true),
     async addNote(repoId, prNumber, input) {
       const entry = requireWritable(repoId, prNumber);

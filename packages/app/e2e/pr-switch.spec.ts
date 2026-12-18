@@ -87,6 +87,7 @@ test("a banner and a focus refresh leave the PR under the pointer", async ({ wor
   await page.mouse.up();
   await expect(page.locator(".context-title")).toContainText(first.title);
   await expect(row).toHaveAttribute("aria-selected", "true");
+  expect(await layout(page)).toEqual(initial);
   await page.mouse.move(box.x + box.width + 30, box.y);
   await expect(review.pullRequest("Newly opened review")).toBeVisible();
 });
@@ -110,6 +111,7 @@ test("selects immediately, shows cached files while refreshing, and keeps the la
     await expect.poll(() => world.github.detailRequestsFor(first.repoId, first.number)).toBe(1);
     await secondRow.click();
     await expect(review.file("second.txt")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Fetch origin" })).toBeEnabled();
     firstGate.release();
     // The superseded request has finished in main, but must never replace the visible review.
     await expect.poll(() => page.evaluate(async ({ repoId, number }) => {

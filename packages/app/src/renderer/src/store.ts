@@ -1,4 +1,4 @@
-import { reactive } from "vue";
+import { reactive, ref } from "vue";
 import { isUnreachableReason } from "@gander/shared";
 import { isReviewConnectionError, STALE_SERVICE_DATA_WRITE_ERROR, UNSAVED_CHANGE } from "../../service-errors.js";
 import type { ChangedFile, LocalFile, LocalFileEntry, LocalView, LocalWorktree, NoteState, OpenTarget, PrListItem, PrView, RepoEntry } from "@gander/shared";
@@ -105,7 +105,7 @@ export function createStore(api: GanderApi): Store {
   let localContextGeneration = 0;
   let targetContextRequest = 0;
   let serviceStatusRequest = 0;
-  let busyActions = 0;
+  const busyActions = ref(0);
   let explorerMutation = Promise.resolve();
 
   // The queue republishes its status whenever it does anything, so the same failure
@@ -156,7 +156,7 @@ export function createStore(api: GanderApi): Store {
     serviceStatus: { state: "unreachable", reason: "Checking the Gander service…" },
     githubViewedSync: { pending: 0, failed: 0, message: null },
     lastFetchAt: null,
-    busy: false,
+    get busy() { return busyActions.value > 0 || this.openingPrNumber !== null; },
 
     async loadRepos() {
       await guard(async () => {
@@ -258,11 +258,11 @@ export function createStore(api: GanderApi): Store {
       await userAction(() => withBusy(() => guard(() => activateRepo(repoId))));
     },
     async openPr(prNumber: number) {
-      await withBusy(() => guard(async () => {
+      await guard(async () => {
         const repoId = store.targetRepoId;
         if (!repoId) throw new Error("no repo selected");
         await applyOpenedPr(repoId, prNumber, ++localContextGeneration);
-      }));
+      });
     },
     async openLocal(path: string) {
       await userAction(() => withBusy(() => guard(async () => {
@@ -552,10 +552,10 @@ export function createStore(api: GanderApi): Store {
   }
 
   function writeReview<T>(action: (context: ReturnType<typeof requireOpenPr>) => Promise<T>): Promise<T | undefined> {
-    if (store.openingPrNumber !== null && store.view?.serviceStateFresh !== false) {
+    if (store.view?.serviceStateFresh === false) throw new Error(STALE_SERVICE_DATA_WRITE_ERROR);
+    if (store.openingPrNumber !== null) {
       throw new Error(`Wait for the pull request to finish opening. ${UNSAVED_CHANGE}`);
     }
-    if (store.view?.serviceStateFresh === false) throw new Error(STALE_SERVICE_DATA_WRITE_ERROR);
     return currentReview(action);
   }
 
@@ -656,12 +656,11 @@ export function createStore(api: GanderApi): Store {
   }
 
   async function withBusy(fn: () => Promise<void>): Promise<void> {
-    busyActions++;
-    store.busy = true;
+    busyActions.value++;
     try {
       await fn();
     } finally {
-      store.busy = --busyActions > 0;
+      busyActions.value--;
     }
   }
 
