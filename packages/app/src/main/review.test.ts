@@ -19,7 +19,7 @@ let storage: Storage; let server: FastifyInstance; let reviewer: Reviewer; let p
 async function currentPr(fx: FixtureRepo): Promise<PrSummary> {
   const headSha = await fx.git(["rev-parse", "refs/pull/1/head"]);
   const baseSha = await fx.git(["rev-parse", "main"]);
-  return { githubId: "PR_test_1", number: 1, title: "Feature", body: "", draft: false, baseRef: "main", baseSha, headRef: "feature", stack: null, headSha };
+  return { githubId: "PR_test_1", number: 1, title: "Feature", body: "", draft: false, baseRef: "main", baseSha, headRef: "feature", owner: null, stack: null, headSha };
 }
 
 beforeEach(async () => {

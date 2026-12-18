@@ -3,7 +3,7 @@ import { computed } from "vue";
 import type { PrListItem } from "@gander/shared";
 import { Layers3 } from "@lucide/vue";
 import StackPosition from "./StackPosition.vue";
-import ReviewProgress from "./ReviewProgress.vue";
+import PullRequestRowDetails from "./PullRequestRowDetails.vue";
 
 const props = defineProps<{ prs: PrListItem[]; selectedPrNumber?: number | null }>();
 const emit = defineEmits<{ select: [prNumber: number] }>();
@@ -74,8 +74,7 @@ function select(prNumber: number): void {
           />
           <span class="dot" :class="pr.draft ? 'draft' : 'open'" />
           <span class="num">#{{ pr.number }}</span>
-          <span class="nm">{{ pr.title }}</span>
-          <ReviewProgress v-if="pr.reviewProgress" :progress="pr.reviewProgress" />
+          <PullRequestRowDetails :pr="pr" />
         </div>
       </div>
       <div
@@ -89,8 +88,7 @@ function select(prNumber: number): void {
       >
         <span class="dot" :class="group.pr.draft ? 'draft' : 'open'" />
         <span class="num">#{{ group.pr.number }}</span>
-        <span class="nm">{{ group.pr.title }}</span>
-        <ReviewProgress v-if="group.pr.reviewProgress" :progress="group.pr.reviewProgress" />
+        <PullRequestRowDetails :pr="group.pr" />
       </div>
     </template>
   </div>
@@ -133,8 +131,7 @@ function select(prNumber: number): void {
 .sw-item:hover { background: var(--hover-background); }
 .sw-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .sw-item .num { font: 12px var(--mono); color: var(--muted-foreground); }
-.sw-item .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.member-stack-position { width: 35px; }
+.member-stack-position { flex: none; width: 35px; }
 .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
 .dot.draft { background: var(--warning); }
 .dot.open { background: var(--success); }

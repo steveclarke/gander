@@ -7,7 +7,7 @@ import { DEFAULT_APP_SETTINGS } from "../../settings.js";
 import { STALE_SERVICE_DATA_WRITE_ERROR } from "../../service-errors.js";
 
 const prView = (checkedPaths: string[] = []): PrView => ({
-  pr: { githubId: "PR_test_1", number: 1, title: "T", body: "", draft: false, baseRef: "main", baseSha: "a", headRef: "feature", stack: null, headSha: "b" },
+  pr: { githubId: "PR_test_1", number: 1, title: "T", body: "", draft: false, baseRef: "main", baseSha: "a", headRef: "feature", owner: null, stack: null, headSha: "b" },
   files: [
     { path: "a.rb", status: "M", baseContent: "o", headContent: "n", baseHash: "b1", headHash: "h1", checked: checkedPaths.includes("a.rb"), changedSince: false },
     { path: "b.rb", status: "A", baseContent: null, headContent: "x", baseHash: null, headHash: "h2", checked: checkedPaths.includes("b.rb"), changedSince: false },
@@ -36,7 +36,7 @@ function fakeApi(overrides: Partial<GanderApi> = {}): GanderApi {
     chooseLocalRepo: async () => null,
     removeRepo: async () => {},
     listWorktrees: async () => [],
-    listPrs: async () => [{ githubId: "PR_test_1", number: 1, title: "T", body: "", draft: false, baseRef: "main", baseSha: "a", headRef: "feature", stack: null, headSha: "b", reviewProgress: null }],
+    listPrs: async () => [{ githubId: "PR_test_1", number: 1, title: "T", body: "", draft: false, baseRef: "main", baseSha: "a", headRef: "feature", owner: null, stack: null, headSha: "b", reviewProgress: null }],
     openPr: async () => prView(),
     setChecked: async (_r, _n, path, checked) => ({ view: prView(checked ? [path] : []), githubError: null }),
     setCheckedMany: async (_r, _n, paths) => ({ view: prView(paths), githubError: null }),

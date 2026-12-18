@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { getGithubAccount, isPullRequestOpen, isRetryableGithubError, listOpenPrs, resolveGithubToken, setFileViewed } from "./github.js";
@@ -6,8 +6,15 @@ import { getGithubAccount, isPullRequestOpen, isRetryableGithubError, listOpenPr
 const ghPr = {
   node_id: "PR_kwDOExample",
   number: 987, title: "Late-fee automation", body: "Adds calculator", draft: true,
-  base: { ref: "main", sha: "aaa111" }, head: { sha: "bbb222" },
+  base: { ref: "main", sha: "aaa111" }, head: { ref: "feature", sha: "bbb222" },
 };
+
+const user = (login: string, type = "User") => ({
+  node_id: `account-${login}`,
+  login,
+  type,
+  avatar_url: `https://avatars.githubusercontent.com/${login}`,
+});
 
 describe("listOpenPrs", () => {
   const originalApiUrl = process.env.GANDER_GITHUB_API_URL;
@@ -25,7 +32,7 @@ describe("listOpenPrs", () => {
     }) as typeof fetch;
 
     const prs = await listOpenPrs("acme/atlas", "tok", fakeFetch);
-    expect(prs).toEqual([{ githubId: "PR_kwDOExample", number: 987, title: "Late-fee automation", body: "Adds calculator", draft: true, baseRef: "main", baseSha: "aaa111", headSha: "bbb222", stack: null }]);
+    expect(prs).toEqual([{ githubId: "PR_kwDOExample", number: 987, title: "Late-fee automation", body: "Adds calculator", draft: true, baseRef: "main", baseSha: "aaa111", headRef: "feature", headSha: "bbb222", owner: null, stack: null }]);
   });
 
   it("surfaces API errors loudly with status and body", async () => {
@@ -68,7 +75,57 @@ describe("listOpenPrs", () => {
     ]);
   });
 
-  it("issues exactly one request when the first page is already short", async () => {
+  it("uses the first assignee or the author and looks up distinct human owners together", async () => {
+    const author = user("paper-lantern");
+    const assignee = user("mara-vale");
+    const bot = user("build-owl[bot]", "Bot");
+    const authorOnly = { ...ghPr, user: author, assignees: [] };
+    const assigned = { ...ghPr, user: author, assignees: [assignee, user("second-assignee")] };
+    const fakeFetch = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (String(url).includes("/pulls?")) {
+        return Response.json([assigned, authorOnly, { ...ghPr, user: bot }, assigned]);
+      }
+      requests.push(JSON.parse(String(init?.body)));
+      return Response.json({ data: { nodes: [
+        { login: assignee.login, name: "Mara Vale" },
+        { login: author.login, name: null },
+      ] } });
+    }) as typeof fetch;
+    const requests: { query: string; variables: unknown }[] = [];
+
+    const result = await listOpenPrs("acme/atlas", "tok", fakeFetch);
+    const mara = { name: "Mara Vale", avatarUrl: assignee.avatar_url, isBot: false };
+    expect(result.map((pr) => pr.owner)).toEqual([
+      mara,
+      { name: "paper-lantern", avatarUrl: author.avatar_url, isBot: false },
+      { name: "build-owl[bot]", avatarUrl: bot.avatar_url, isBot: true },
+      mara,
+    ]);
+    expect(requests).toEqual([{
+      query: expect.stringContaining("nodes(ids: $ids)"),
+      variables: { ids: [assignee.node_id, author.node_id] },
+    }]);
+  });
+
+  it("keeps the list readable and logs the GitHub error when name lookup fails", async () => {
+    const author = user("paper-lantern");
+    const fakeFetch = (async (url: RequestInfo | URL) => String(url).includes("/pulls?")
+      ? Response.json([{ ...ghPr, user: author }])
+      : Response.json({ errors: [{ message: "Profile access denied" }] })) as typeof fetch;
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const [pr] = await listOpenPrs("acme/atlas", "tok", fakeFetch);
+      expect(pr?.owner).toEqual({ name: author.login, avatarUrl: author.avatar_url, isBot: false });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("acme/atlas"), expect.objectContaining({
+        message: expect.stringContaining("Profile access denied"),
+      }));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("issues exactly one request when the first page is already short and there are no profiles to look up", async () => {
     let calls = 0;
     const fakeFetch = (async () => {
       calls += 1;

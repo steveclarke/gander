@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { PrSummary } from "@gander/shared";
+import { z } from "zod";
 import type { GithubAccount } from "./github-viewed-queue.js";
 import { windowsToolPaths } from "./windows-tools.js";
 
@@ -11,7 +12,16 @@ type ExecFileFn = (file: string, args: readonly string[]) => Promise<{ stdout: s
 const execFileAsync = promisify(execFile);
 const runGhAuthToken: ExecFileFn = (file, args) => execFileAsync(file, args, { windowsHide: true });
 
+interface GhActor {
+  node_id: string;
+  login: string;
+  avatar_url: string;
+  type: string;
+}
+
 interface GhPr {
+  user: GhActor | null;
+  assignees: GhActor[];
   node_id: string;
   number: number; title: string; body: string | null; draft: boolean;
   base: { ref: string; sha: string }; head: { ref: string; sha: string };
@@ -52,11 +62,12 @@ const retryableHttpError = (status: number, detail: string): boolean =>
 const retryableGraphqlError = (detail: string): boolean =>
   /something went wrong|internal|timeout|timed out|temporar|rate.?limit|try again/i.test(detail);
 
-async function graphql<T>(query: string, variables: Record<string, unknown>, token: string, fetchImpl: typeof fetch): Promise<T> {
+async function graphql<T>(query: string, variables: Record<string, unknown>, token: string, fetchImpl: typeof fetch, signal?: AbortSignal): Promise<T> {
   let res: Response;
   try {
     res = await fetchImpl(`${githubApiUrl()}/graphql`, {
       method: "POST",
+      signal,
       headers: { ...githubHeaders(token), "Content-Type": "application/json" },
       body: JSON.stringify({ query, variables }),
     });
@@ -122,6 +133,36 @@ export async function isPullRequestOpen(pullRequestId: string, token: string, fe
   return data.node?.state === "OPEN";
 }
 
+const ownerNamesResponse = z.object({
+  nodes: z.array(z.object({ login: z.string().optional(), name: z.string().nullish() }).nullable()),
+});
+const OWNER_LOOKUP_LIMIT = 100;
+
+async function lookupOwnerNames(
+  owners: (GhActor | null)[], repoId: string, token: string, fetchImpl: typeof fetch,
+): Promise<Map<string, string>> {
+  const ids = [...new Set(owners.flatMap((owner) => owner?.type === "User" ? [owner.node_id] : []))];
+  const names = new Map<string, string>();
+  const signal = AbortSignal.timeout(5_000);
+  try {
+    for (let start = 0; start < ids.length; start += OWNER_LOOKUP_LIMIT) {
+      const data = await graphql<unknown>(
+        "query PullRequestOwnerNames($ids: [ID!]!) { nodes(ids: $ids) { ... on User { login name } } }",
+        { ids: ids.slice(start, start + OWNER_LOOKUP_LIMIT) },
+        token, fetchImpl, signal,
+      );
+      for (const node of ownerNamesResponse.parse(data).nodes) {
+        const name = node?.name?.trim();
+        if (node?.login && name) names.set(node.login.toLowerCase(), name);
+      }
+    }
+  } catch (error) {
+    // The REST list already has usable identities. Preserve them and record the GitHub error.
+    console.warn(`Could not look up GitHub owner names for ${repoId}. Showing logins where names are unavailable.`, error);
+  }
+  return names;
+}
+
 export async function listOpenPrs(repoId: string, token: string, fetchImpl: typeof fetch = fetch): Promise<PrSummary[]> {
   const headers = githubHeaders(token);
   const apiUrl = githubApiUrl();
@@ -135,11 +176,21 @@ export async function listOpenPrs(repoId: string, token: string, fetchImpl: type
     if (prs.length < PER_PAGE) break;
     page += 1;
   }
-  return all.map((p) => ({
-    githubId: p.node_id, number: p.number, title: p.title, body: p.body ?? "", draft: p.draft,
-    baseRef: p.base.ref, baseSha: p.base.sha, headRef: p.head.ref, headSha: p.head.sha,
-    stack: p.stack ?? null,
-  }));
+  const owners = all.map((pr) => pr.assignees?.[0] ?? pr.user ?? null);
+  const names = await lookupOwnerNames(owners, repoId, token, fetchImpl);
+  return all.map((p, index) => {
+    const owner = owners[index];
+    return {
+      githubId: p.node_id, number: p.number, title: p.title, body: p.body ?? "", draft: p.draft,
+      baseRef: p.base.ref, baseSha: p.base.sha, headRef: p.head.ref, headSha: p.head.sha,
+      stack: p.stack ?? null,
+      owner: owner ? {
+        name: names.get(owner.login.toLowerCase()) ?? owner.login,
+        avatarUrl: owner.avatar_url || null,
+        isBot: owner.type === "Bot" || owner.login.endsWith("[bot]"),
+      } : null,
+    };
+  });
 }
 
 /**
