@@ -17,7 +17,8 @@ const emit = defineEmits<{ close: []; navigate: [target: NoteTarget] }>();
 const text = defineModel<string>({ default: "" });
 
 const saving = shallowRef(false);
-const canSave = computed(() => text.value.trim().length > 0 && !saving.value);
+const canSave = computed(() => text.value.trim().length > 0 && !saving.value
+  && props.store.openingPrNumber === null && !props.store.view?.diffOutdated);
 const targetName = computed(() => props.target.path === null ? "This pull request" : basename(props.target.path));
 const targetLocation = computed(() => props.target.line === null ? targetName.value : `${targetName.value}:${props.target.line}`);
 const targetDetail = computed(() => props.target.path ?? "Applies to the entire pull request");

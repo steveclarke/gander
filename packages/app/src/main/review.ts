@@ -2,7 +2,7 @@ import type { FileCheckoff, NewNote, PrFile, PrListItem, PrSummary, PrView, Revi
 import type { PullRequestDetails } from "./github.js";
 import type { GitEngine } from "./git.js";
 import { ServiceConnectionError, type ServiceClient } from "./service-client.js";
-import { STALE_SERVICE_DATA_WRITE_ERROR } from "../service-errors.js";
+import { OUTDATED_TERMINAL_DIFF, STALE_SERVICE_DATA_WRITE_ERROR } from "../service-errors.js";
 import type { ImagePreview, ImageSide } from "../image-preview.js";
 
 export interface ReviewerDeps {
@@ -171,7 +171,9 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     // stands on one branch of a stack and asks about it; if only the reviewed pull
     // request were known, that lookup would come back empty and the agent would be left
     // guessing pull request numbers to find the notes.
-    const siblings = pr.stack === null ? [] : (listedPrs.get(repoId) ?? [])
+    // The remembered list is for display. Another machine may already have
+    // recorded a newer sibling head since that list was loaded.
+    const siblings = pr.stack === null ? [] : (await deps.listPrs(repoId))
       .filter((p) => p.stack?.id === pr.stack?.id && p.number !== pr.number);
     await Promise.all([write(pr), ...siblings.map(write)]);
   }
@@ -185,13 +187,16 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       if (!cached) throw new Error(`PR #${prNumber} on ${repoId} was ${closedAs}`);
       // A merge can remove the branch and must not replace the diff with the
       // now-empty comparison against the updated base. Keep reading authored state.
+      // Compare against the SHA that supplied the displayed blobs. The earlier
+      // GitHub response may have been behind the Git ref we actually fetched.
+      cached.view = { ...cached.view, closedAs, diffOutdated: cached.headSha !== details.pr.headSha };
       const [state, notes] = await readAuthoredState();
-      const view = { ...cached.view, closedAs, notes, files: applyServiceState(cached.view.files, state) };
+      const view = { ...cached.view, notes, files: applyServiceState(cached.view.files, state) };
       cache.set(id, { ...cached, view, serviceStateFresh: true });
       return view;
     }
 
-    // The repository list already contains the stack siblings and expanded owner name.
+    // Reuse display metadata from the list when the detail response omits it.
     const listed = listedPrs.get(repoId)?.find((item) => item.number === prNumber);
     const pr = {
       ...details.pr,
@@ -241,7 +246,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
   }
 
   async function applyChecked(repoId: string, prNumber: number, paths: string[], checked: boolean): Promise<CheckoffResult> {
-    const entry = requireWritable(repoId, prNumber);
+    const entry = requireWritable(repoId, prNumber, { usesDiff: true });
     const { view } = entry;
     const files = paths.map((path) => {
       const file = view.files.find((candidate) => candidate.path === path);
@@ -273,9 +278,10 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     return { view, githubError };
   }
 
-  function requireWritable(repoId: string, prNumber: number): CacheEntry {
+  function requireWritable(repoId: string, prNumber: number, { usesDiff = false } = {}): CacheEntry {
     const entry = cache.get(key(repoId, prNumber));
     if (!entry) throw new Error(`PR #${prNumber} on ${repoId} must be opened first`);
+    if (usesDiff && entry.view.diffOutdated) throw new Error(OUTDATED_TERMINAL_DIFF);
     if (!entry.serviceStateFresh) {
       throw new ServiceConnectionError(STALE_SERVICE_DATA_WRITE_ERROR);
     }
@@ -336,7 +342,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     },
     refreshPr: (repoId, prNumber) => openReview(repoId, prNumber, true),
     async addNote(repoId, prNumber, input) {
-      const entry = requireWritable(repoId, prNumber);
+      const entry = requireWritable(repoId, prNumber, { usesDiff: true });
       const { view } = entry;
       const file = input.path === null ? undefined : view.files.find((candidate) => candidate.path === input.path);
       const lines = file?.headContent?.split("\n") ?? [];
@@ -348,7 +354,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
           };
       const note = await writeServiceState(entry, () => deps.service.addNote(repoId, prNumber, {
         ...input,
-        headSha: view.pr.headSha,
+        headSha: entry.headSha,
         sourceContext,
       }));
       view.notes = [...view.notes, note];

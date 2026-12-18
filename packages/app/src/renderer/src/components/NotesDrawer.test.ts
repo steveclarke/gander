@@ -29,6 +29,7 @@ const view = (notes: PrView["notes"]): PrView => ({
 function store(notes: PrView["notes"], overrides: Partial<Store> = {}): Store {
   return {
     view: view(notes),
+    openingPrNumber: null,
     selectedPath: null,
     async deleteNote() {},
     async updateNote() {},

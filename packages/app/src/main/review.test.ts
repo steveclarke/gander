@@ -67,6 +67,71 @@ async function advanceReviewedFile(): Promise<void> {
 }
 
 describe("review pipeline", () => {
+  it("records stack siblings from a fresh GitHub list even after a different client advanced the sibling", async () => {
+    const repo = "acme/atlas";
+    const pr = { ...await currentPr(fixture), stack: { id: 9, size: 2, position: 1 } };
+    const sibling = {
+      ...pr, number: 2, headRef: "second", stack: { ...pr.stack, position: 2 },
+    };
+    let listedSibling = sibling;
+    const service = createServiceClient(() => ({ url: `http://127.0.0.1:${port}`, token: "t" }));
+    const stacked = createRealReviewer({
+      git: createGitEngine(clonesRoot), service,
+      listPrs: async () => [pr, listedSibling],
+      getPr: async () => ({ pr }),
+      enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "first-machine",
+    });
+    await stacked.listPrsWithProgress(repo);
+    await advanceReviewedFile();
+    listedSibling = { ...sibling, headSha: (await currentPr(fixture)).headSha };
+    await service.setPrContext(repo, sibling.number, {
+      headRef: sibling.headRef, title: sibling.title, headSha: listedSibling.headSha,
+      stackId: sibling.stack.id, stackSize: sibling.stack.size, stackPosition: sibling.stack.position,
+    });
+
+    await stacked.openPr(repo, pr.number);
+    expect(storage.getPrContext(repo, sibling.number)?.headSha).toBe(listedSibling.headSha);
+    expect(storage.getPrContext(repo, pr.number)?.headRef).toBe(pr.headRef);
+  });
+
+  it.each(["merged", "closed"] as const)("keeps the latest snapshot when an older review is %s", async (closedAs) => {
+    const repo = "acme/atlas";
+    let terminal: typeof closedAs | undefined;
+    const firstMachine = createRealReviewer({
+      git: createGitEngine(clonesRoot),
+      service: createServiceClient(() => ({ url: `http://127.0.0.1:${port}`, token: "t" })),
+      listPrs: async () => [],
+      getPr: async () => ({ pr: await currentPr(fixture), ...(terminal ? { closedAs: terminal } : {}) }),
+      enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "first-machine",
+    });
+    const original = await firstMachine.openPr(repo, 1);
+    const draft = { path: "a.rb", line: 1, text: "A note from the earlier revision" };
+    const noted = await firstMachine.addNote(repo, 1, draft);
+    const noteId = noted.notes[0]!.id;
+
+    await advanceReviewedFile();
+    await reviewer.openPr(repo, 1);
+    await reviewer.setChecked(repo, 1, "a.rb", true);
+    const newer = storage.getSnapshot(repo, 1, "a.rb");
+    expect(newer?.headContent).toContain("new_head");
+    terminal = closedAs;
+    const displayed = await firstMachine.refreshPr(repo, 1);
+    expect(displayed.closedAs).toBe(closedAs);
+    expect(displayed.files[0]?.headContent).toBe(original.files[0]?.headContent);
+    expect(displayed.serviceStateFresh).not.toBe(false);
+
+    const reason = /final commit differs from the displayed diff/i;
+    await expect(firstMachine.setChecked(repo, 1, "a.rb", true)).rejects.toThrow(reason);
+    await expect(firstMachine.setChecked(repo, 1, "a.rb", false)).rejects.toThrow(reason);
+    await expect(firstMachine.setCheckedMany(repo, 1, ["a.rb", "b.rb"], true)).rejects.toThrow(reason);
+    await expect(firstMachine.addNote(repo, 1, draft)).rejects.toThrow(reason);
+    expect(storage.getSnapshot(repo, 1, "a.rb")).toEqual(newer);
+    expect(storage.getReview(repo, 1).files[0]?.checked).toBe(true);
+    expect(storage.listNotes(repo, 1)).toHaveLength(1);
+    await firstMachine.updateNote(repo, 1, noteId, { text: "Edited without using the diff" });
+    expect(storage.listNotes(repo, 1)[0]?.text).toBe("Edited without using the diff");
+  });
+
   it("opens the review and lists progress when remote ref verification fails", async () => {
     const repo = "acme/atlas";
     await reviewer.openPr(repo, 1);

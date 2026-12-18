@@ -36,6 +36,9 @@ const { level: zoomLevel, change: changeZoom } = useWindowZoom(api);
 const integratedTitleBar = api.initialWindowState.windowStyle === "integrated-titlebar";
 
 const noteTarget = shallowRef<NoteTarget | null>(null);
+// Highlighting a row or showing its cached files can precede a completed switch.
+const settledPrNumber = computed<number | null>((previous) =>
+  store.openingPrNumber === null ? store.view?.pr.number ?? null : previous ?? null);
 const noteDraft = shallowRef("");
 const noteFocusRequest = shallowRef(0);
 const drawerOpen = ref(false);
@@ -74,7 +77,7 @@ watch(activeMode, (mode) => {
   closeNote();
 });
 
-watch(() => [store.targetRepoId, store.selectedPrNumber] as const, ([repoId, prNumber], previous) => {
+watch(() => [store.targetRepoId, settledPrNumber.value] as const, ([repoId, prNumber], previous) => {
   if (repoId === previous[0] && prNumber === previous[1]) return;
   // A draft belongs to the review where it began. The pane no longer blocks navigation,
   // so switching reviews must not carry that target into a different pull request.
@@ -84,7 +87,7 @@ watch(() => [store.targetRepoId, store.selectedPrNumber] as const, ([repoId, prN
 
 /** Opens the note editor. Without a target, the note lands on wherever the reviewer is. */
 function openNote(target?: NoteTarget): void {
-  if (!store.view || activeMode.value !== "pulls" || store.openingPrNumber !== null || store.view.serviceStateFresh === false) return;
+  if (!store.view || activeMode.value !== "pulls" || store.openingPrNumber !== null || store.view.serviceStateFresh === false || store.view.diffOutdated) return;
   drawerOpen.value = true;
   noteFocusRequest.value += 1;
   // One draft has one stable target. Repeating the shortcut focuses it instead of
@@ -185,7 +188,7 @@ async function confirmRemoveRepo(): Promise<void> {
           :store="store"
           :editor-settings="editorSettings.settings.editor"
           :repo-name="repoName"
-          :note-target="noteTarget"
+          :note-target="store.view?.pr.number === settledPrNumber ? noteTarget : null"
           :note-focus-request="noteFocusRequest"
           @choose-repo="chooseRepo()"
           @add-note="openNote"

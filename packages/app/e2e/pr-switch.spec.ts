@@ -151,6 +151,58 @@ test("selects immediately, shows cached files while refreshing, and keeps the la
   }
 });
 
+test("keeps a draft until the requested pull request opens successfully", async ({ world }) => {
+  const { first, second } = await twoPullRequests(world);
+  const { page } = await world.launch();
+  const review = new ReviewDriver(page);
+  const addNote = page.locator(".context-toolbar").getByRole("button", { name: "Add note (N)" });
+  await review.open(first.title);
+  await review.selectFile("a.rb");
+  await addNote.click();
+  const composer = page.getByRole("form", { name: "New note" });
+  const draft = composer.getByRole("textbox", { name: "Note text" });
+  const text = "A draft on the first review";
+  await draft.fill(text);
+
+  const failing = deferred();
+  const opening = deferred();
+  world.github.beforeDetails = async (_repo, number) => {
+    if (number !== second.number) return;
+    await failing.wait;
+    throw new Error("Fixture failed to open the second review");
+  };
+  const row = review.pullRequest(second.title);
+  const title = page.locator(".context-title");
+  try {
+    await row.click();
+    await expect(row).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByText("Opening #2…")).toBeVisible();
+    await expect(title).toContainText(first.title);
+    await expect(draft).toHaveValue(text);
+    await expect(composer).toContainText("a.rb:1");
+    await expect(composer.getByRole("button", { name: "Save" })).toBeDisabled();
+
+    failing.release();
+    await expect(page.locator(".error-banner")).toContainText("Fixture failed to open");
+    await expect(title).toContainText(first.title);
+    await expect(draft).toHaveValue(text);
+    await expect(composer).toContainText("a.rb:1");
+
+    world.github.beforeDetails = (_repo, number) => number === second.number ? opening.wait : undefined;
+    await row.click();
+    await expect(draft).toHaveValue(text);
+    opening.release();
+    await expect(title).toContainText(second.title);
+    await expect(composer).toHaveCount(0);
+    await addNote.click();
+    await expect(draft).toHaveValue("");
+    await expect(composer).toContainText("second.txt:1");
+  } finally {
+    failing.release();
+    opening.release();
+  }
+});
+
 for (const closedAs of ["merged", "closed"] as const) {
   test(`keeps a ${closedAs} review readable through two polls`, async ({ world }) => {
     const pr = await world.addRepository({ repoId: "acme/terminal-review" });
@@ -171,7 +223,10 @@ for (const closedAs of ["merged", "closed"] as const) {
     await review.open(pr.title);
     await expect(page.getByText("Opening #1…")).toHaveCount(0);
     const count = world.github.detailRequestsFor(pr.repoId, pr.number);
-    if (closedAs === "merged") await pr.checkout.git(["merge", "--ff-only", "feature"]);
+    if (closedAs === "merged") {
+      await world.rewritePullRequest(pr, { "a.rb": "class A\n  def final_revision; end\nend\n" });
+      await pr.checkout.git(["merge", "--ff-only", "feature"]);
+    }
     await pr.checkout.git(["update-ref", "-d", "refs/pull/1/head"]);
     world.github.updatePullRequest(pr.repoId, {
       number: pr.number, title: pr.title, baseSha: await pr.checkout.git(["rev-parse", "main"]), headSha: pr.headSha, closedAs,
@@ -184,6 +239,18 @@ for (const closedAs of ["merged", "closed"] as const) {
       await expect(page.locator(".monaco-diff-editor")).toBeVisible();
       await expect(page.locator(".error-banner")).toHaveCount(0);
       await expect(page.getByRole("button", { name: "Fetch origin" })).toBeEnabled();
+    }
+    if (closedAs === "merged") {
+      const reason = "The final commit differs from the displayed diff.";
+      await expect(page.locator("footer")).toContainText(reason);
+      await expect(page.getByRole("button", { name: "Add note (N)" })).toBeDisabled();
+      const checkbox = review.file("a.rb").getByRole("checkbox");
+      await checkbox.click();
+      await expect(page.locator(".error-banner")).toContainText(reason);
+      await expect(checkbox).toHaveAttribute("aria-checked", "false");
+    } else {
+      // A terminal review of the final commit can still record a local checkoff.
+      await review.checkFile("a.rb");
     }
   });
 }

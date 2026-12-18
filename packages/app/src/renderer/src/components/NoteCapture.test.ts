@@ -7,6 +7,7 @@ import NoteCapture from "./NoteCapture.vue";
 describe("NoteCapture", () => {
   it("opens as a compact, non-modal writing surface with a visible target", () => {
     const store = {
+      openingPrNumber: null,
       selectedPath: "src/review.ts",
       addNote: vi.fn(),
     } as unknown as Store;
@@ -29,6 +30,7 @@ describe("NoteCapture", () => {
   it("submits the explicit file and line even if the store selection moves", async () => {
     const addNote = vi.fn(async () => {});
     const store = {
+      openingPrNumber: null,
       selectedPath: "new-selection.ts",
       addNote,
     } as unknown as Store;
@@ -49,7 +51,7 @@ describe("NoteCapture", () => {
 
   it("offers mouse controls for saving and cancelling", async () => {
     const addNote = vi.fn(async () => {});
-    const store = { addNote } as unknown as Store;
+    const store = { addNote, openingPrNumber: null } as unknown as Store;
     const wrapper = mount(NoteCapture, {
       props: { store, target: { path: "src/review.ts", line: 12 } },
       attachTo: document.body,
@@ -79,7 +81,7 @@ describe("NoteCapture", () => {
 
   it("supports a pull-request-level target", async () => {
     const addNote = vi.fn(async () => {});
-    const store = { addNote } as unknown as Store;
+    const store = { addNote, openingPrNumber: null } as unknown as Store;
     const wrapper = mount(NoteCapture, {
       props: { store, target: { path: null, line: null } },
     });
@@ -91,7 +93,7 @@ describe("NoteCapture", () => {
   });
 
   it("returns to its frozen file and line without changing the draft", async () => {
-    const store = { addNote: vi.fn() } as unknown as Store;
+    const store = { addNote: vi.fn(), openingPrNumber: null } as unknown as Store;
     const target = { path: "src/review.ts", line: 12 };
     const wrapper = mount(NoteCapture, { props: { store, target } });
 

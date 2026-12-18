@@ -59,7 +59,7 @@ defineExpose({
       <StackPosition v-if="store.view.pr.stack" class="header-stack-position" :position="store.view.pr.stack.position" :size="store.view.pr.stack.size" /> #{{ store.view.pr.number }} {{ store.view.pr.title }}
     </template>
     <span v-if="store.view.closedAs" class="pr-status" role="status">{{ store.view.closedAs === "merged" ? "Merged" : "Closed" }}</span>
-    <button :disabled="store.openingPrNumber !== null || store.view.serviceStateFresh === false" aria-label="Add note (N)" title="Add note (N)" @click="emit('addNote')"><Plus :size="14" /> Note</button>
+    <button :disabled="store.openingPrNumber !== null || store.view.serviceStateFresh === false || store.view.diffOutdated" aria-label="Add note (N)" title="Add note (N)" @click="emit('addNote')"><Plus :size="14" /> Note</button>
     <button aria-label="Notes" :title="`Notes (${noteCount})`" @click="emit('update:drawerOpen', !drawerOpen)"><MessageSquare :size="15" /><span v-if="noteCount">{{ noteCount }}</span></button>
   </ContextToolbar>
   <section class="work-surface">
