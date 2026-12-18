@@ -84,7 +84,7 @@ watch(() => [store.targetRepoId, store.selectedPrNumber] as const, ([repoId, prN
 
 /** Opens the note editor. Without a target, the note lands on wherever the reviewer is. */
 function openNote(target?: NoteTarget): void {
-  if (!store.view || activeMode.value !== "pulls") return;
+  if (!store.view || activeMode.value !== "pulls" || store.openingPrNumber !== null || store.view.serviceStateFresh === false) return;
   drawerOpen.value = true;
   noteFocusRequest.value += 1;
   // One draft has one stable target. Repeating the shortcut focuses it instead of
@@ -139,10 +139,6 @@ async function confirmRemoveRepo(): Promise<void> {
         @locate-repo="chooseRepo($event)"
         @remove-repo="repoPendingRemoval = $event"
       />
-      <div v-if="store.error" class="error-banner">
-        <span>{{ store.error }}</span>
-        <button aria-label="Dismiss" title="Dismiss" @click="store.dismissError()"><X :size="14" /></button>
-      </div>
     </div>
 
     <main class="body">
@@ -195,6 +191,10 @@ async function confirmRemoveRepo(): Promise<void> {
           @add-note="openNote"
           @close-note="closeNote"
         />
+        <div v-if="store.error" class="error-banner" role="alert">
+          <span>{{ store.error }}</span>
+          <button aria-label="Dismiss" title="Dismiss" @click="store.dismissError()"><X :size="14" /></button>
+        </div>
       </div>
     </main>
 
@@ -233,8 +233,8 @@ async function confirmRemoveRepo(): Promise<void> {
 <style scoped>
 .app { display: grid; grid-template-rows: auto 1fr auto; height: 100%; }
 .top-stack { min-width: 0; }
-.error-banner { display: flex; align-items: center; gap: 10px; background: var(--danger-background); color: var(--danger); padding: 8px 14px; font-size: 12px; border-bottom: 1px solid var(--workbench-border); }
-.error-banner span { flex: 1; }
+.error-banner { position: absolute; z-index: 6; inset: auto 12px 12px auto; box-sizing: border-box; max-width: calc(100% - 24px); display: flex; align-items: start; gap: 10px; background: var(--panel-background); color: var(--danger); padding: 8px 14px; font-size: 12px; border: 1px solid var(--danger); border-radius: var(--radius-md); }
+.error-banner span { max-height: 25vh; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 .error-banner button { flex: none; display: flex; border: 0; background: none; color: inherit; cursor: pointer; }
 .body { display: flex; min-height: 0; }
 .content { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }

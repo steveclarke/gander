@@ -72,6 +72,7 @@ export function createGanderApi(
     initialTarget: () => call("initialTarget"),
     onOpenTarget: (listener) => subscribe("gander:openTarget", (target: OpenTarget) => listener(target)),
     serviceStatus: (repoId) => call("serviceStatus", repoId),
+    cachedPr: (repoId, prNumber) => call("cachedPr", repoId, prNumber),
     openPr: (repoId, prNumber) => call("openPr", repoId, prNumber),
     setChecked: (repoId, prNumber, path, checked, reviewSessionId) => call("setChecked", repoId, prNumber, path, checked, reviewSessionId),
     setCheckedMany: (repoId, prNumber, paths, checked, reviewSessionId) => call("setCheckedMany", repoId, prNumber, paths, checked, reviewSessionId),

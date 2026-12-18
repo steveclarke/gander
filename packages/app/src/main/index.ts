@@ -6,7 +6,7 @@ import { type LocalView, type OpenTarget, type RepoEntry, type PrView, type Upda
 import { connectionIsFromEnvironment, loadConfig, saveConfig, type GanderConfig } from "./config.js";
 import { parseOpenTarget } from "./cli.js";
 import { createGitEngine, type GitEngine } from "./git.js";
-import { checkGithubToken, getGithubAccount, githubApiUrl, isPullRequestOpen, isRetryableGithubError, listOpenPrs, resolveGithubToken, setFileViewed } from "./github.js";
+import { checkGithubToken, getGithubAccount, getPullRequest, githubApiUrl, isPullRequestOpen, isRetryableGithubError, listOpenPrs, resolveGithubToken, setFileViewed } from "./github.js";
 import { createGithubViewedQueue, type GithubAccount, type GithubViewedQueue } from "./github-viewed-queue.js";
 import { startOpenServer } from "./open-socket.js";
 import { openEndpoint } from "./open-endpoint.mjs";
@@ -118,6 +118,15 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
       ]);
       activeAccount = account;
       return prs;
+    },
+    getPr: async (repoId, number) => {
+      const token = await githubToken();
+      const [account, details] = await Promise.all([
+        accountForToken(token),
+        getPullRequest(repoId, number, token),
+      ]);
+      activeAccount = account;
+      return details;
     },
     enqueueFilesViewed: (pullRequestId, paths, viewed) => {
       if (!activeAccount) throw new Error("GitHub account is not known; refresh the pull request and try again");
@@ -241,6 +250,11 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
   ipcMain.handle("gander:dismissGithubViewedSync", async () => githubViewedQueue.dismissFailed());
   ipcMain.handle("gander:lastReview", async () => cfg.lastReview ?? null);
   ipcMain.handle("gander:initialTarget", async () => launchTarget);
+  ipcMain.handle("gander:cachedPr", (_event, repoId: string, n: number): PrView | null => {
+    const { reviewer, sessionId } = routing(repoId);
+    const view = reviewer.cachedPr(repoId, n);
+    return view && { ...view, reviewSessionId: sessionId };
+  });
   ipcMain.handle("gander:openPr", async (event, repoId: string, n: number) => {
     const senderId = event.sender.id;
     const generation = nextLocalOpenGeneration(senderId);

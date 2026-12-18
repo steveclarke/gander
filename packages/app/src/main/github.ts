@@ -19,6 +19,19 @@ interface GhPr {
   stack?: { id: number; size: number; position: number } | null;
 }
 
+export interface PullRequestDetails {
+  pr: PrSummary;
+  closedAs?: "merged" | "closed";
+}
+
+function summarize(p: GhPr): PrSummary {
+  return {
+    githubId: p.node_id, number: p.number, title: p.title, body: p.body ?? "", draft: p.draft,
+    baseRef: p.base.ref, baseSha: p.base.sha, headRef: p.head.ref, headSha: p.head.sha,
+    stack: p.stack ?? null,
+  };
+}
+
 const PER_PAGE = 100;
 const DEFAULT_API_URL = "https://api.github.com";
 
@@ -135,11 +148,15 @@ export async function listOpenPrs(repoId: string, token: string, fetchImpl: type
     if (prs.length < PER_PAGE) break;
     page += 1;
   }
-  return all.map((p) => ({
-    githubId: p.node_id, number: p.number, title: p.title, body: p.body ?? "", draft: p.draft,
-    baseRef: p.base.ref, baseSha: p.base.sha, headRef: p.head.ref, headSha: p.head.sha,
-    stack: p.stack ?? null,
-  }));
+  return all.map(summarize);
+}
+
+export async function getPullRequest(repoId: string, number: number, token: string, fetchImpl: typeof fetch = fetch): Promise<PullRequestDetails> {
+  const res = await fetchImpl(`${githubApiUrl()}/repos/${repoId}/pulls/${number}`, { headers: githubHeaders(token) });
+  if (!res.ok) throw new Error(`GitHub API ${res.status} for ${repoId}#${number}: ${await res.text()}`);
+  const body = (await res.json()) as GhPr & { state: "open" | "closed"; merged: boolean };
+  const pr = summarize(body);
+  return body.state === "closed" ? { pr, closedAs: body.merged ? "merged" : "closed" } : { pr };
 }
 
 /**

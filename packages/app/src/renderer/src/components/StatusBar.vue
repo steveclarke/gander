@@ -103,8 +103,9 @@ const lastFetch = computed(() => {
       @click="$emit('changeServer', repoId)"
     >Change</button>
 
-    <span v-if="store.view || store.localView" class="sep">·</span>
-    <span v-if="store.view || store.localView" class="fetch">{{ lastFetch }}</span>
+    <span v-if="store.openingPrNumber !== null || store.view || store.localView" class="sep">·</span>
+    <span v-if="store.openingPrNumber !== null" class="fetch" role="status">Opening #{{ store.openingPrNumber }}…</span>
+    <span v-else-if="store.view || store.localView" class="fetch">{{ lastFetch }}</span>
     <template v-if="store.githubViewedSync.failed > 0">
       <button
         class="github-sync failed"

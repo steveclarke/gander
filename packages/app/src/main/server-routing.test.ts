@@ -27,7 +27,7 @@ it("routes simultaneous repositories, all authored state and failures to their o
   const [one, two] = servers;
   const cfg = { ...unconfigured(), servers: servers.map((entry) => entry.connection), repos: servers.map((entry) => ({ repoId: `${entry.connection.id}/atlas`, url: fixture.dir, localPath: fixture.dir, serverId: entry.connection.id })) };
   const pr: PrSummary = { githubId: "PR_fixture", number: 1, title: "Example", body: "", draft: false, baseRef: "main", baseSha: await fixture.git(["rev-parse", "main"]), headRef: "feature", headSha: await fixture.git(["rev-parse", "refs/pull/1/head"]), stack: null };
-  const route = createServerRouting(cfg, { git: createGitEngine(join(dir, "clones")), listPrs: async () => [pr], enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "test" });
+  const route = createServerRouting(cfg, { git: createGitEngine(join(dir, "clones")), listPrs: async () => [pr], getPr: async () => ({ pr }), enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "test" });
   await Promise.all(cfg.repos.map((repo) => route(repo.repoId).reviewer.openPr(repo.repoId, 1)));
   await Promise.all(cfg.repos.map((repo) => route(repo.repoId).reviewer.setCheckedMany(repo.repoId, 1, ["a.rb", "b.rb"], true)));
   const noted = await route("team/atlas").reviewer.addNote("team/atlas", 1, { path: "a.rb", line: null, text: "Team note" });

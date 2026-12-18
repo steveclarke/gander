@@ -35,6 +35,7 @@ function fakeStore(view: PrView): { store: Store; calls: Calls } {
     targetRepoId: "acme/atlas",
     targetWorktreePath: null,
     selectedPrNumber: 1,
+    openingPrNumber: null,
     view,
     localView: null,
     selectedPath: view.files[0]!.path,

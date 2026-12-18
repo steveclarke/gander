@@ -195,6 +195,8 @@ export interface PrView {
   /** Desktop IPC marks a cached fallback so a healthy probe cannot pass it off as a fresh read. */
   serviceStateFresh?: false;
   pr: PrSummary;
+  /** GitHub lifecycle of a review whose diff is still available in this session. */
+  closedAs?: "merged" | "closed";
   files: PrFile[];
   notes: Note[];
 }

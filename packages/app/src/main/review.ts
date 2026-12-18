@@ -1,4 +1,5 @@
 import type { FileCheckoff, NewNote, PrFile, PrListItem, PrSummary, PrView, ReviewState, UpdateNote, PutFileState } from "@gander/shared";
+import type { PullRequestDetails } from "./github.js";
 import type { GitEngine } from "./git.js";
 import { ServiceConnectionError, type ServiceClient } from "./service-client.js";
 import { STALE_SERVICE_DATA_WRITE_ERROR } from "../service-errors.js";
@@ -8,12 +9,14 @@ export interface ReviewerDeps {
   git: GitEngine;
   service: ServiceClient;
   listPrs(repoId: string): Promise<PrSummary[]>;
+  getPr(repoId: string, prNumber: number): Promise<PullRequestDetails>;
   enqueueFilesViewed(pullRequestId: string, paths: string[], viewed: boolean): void;
   repoUrl(repoId: string): string;
   machine: string;
 }
 export interface Reviewer {
   listPrsWithProgress(repoId: string): Promise<PrListItem[]>;
+  cachedPr(repoId: string, prNumber: number): PrView | null;
   openPr(repoId: string, prNumber: number): Promise<PrView>;
   refreshPr(repoId: string, prNumber: number): Promise<PrView>;
   setChecked(repoId: string, prNumber: number, path: string, checked: boolean): Promise<CheckoffResult>;
@@ -47,6 +50,8 @@ function pullRequestRefs(pr: PrSummary): [head: string, base: string] {
 
 export function createReviewer(deps: ReviewerDeps): Reviewer {
   const cache = new Map<string, CacheEntry>();
+  const listedPrs = new Map<string, PrSummary[]>();
+  const loading = new Map<string, Promise<PrView>>();
   const key = (repoId: string, prNumber: number): string => `${repoId}#${prNumber}`;
 
   async function probeService(): Promise<void> {
@@ -120,8 +125,10 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       // A rename's base side exists only under its old path. Reading the new path at the
       // merge base comes back "absent", which showFile reports as null content — and the
       // whole file then reads as newly added instead of as the change actually made.
-      const baseFile = await deps.git.showFile(clone, mergeBase, basePath);
-      const headFile = await deps.git.showFile(clone, head, path);
+      const [baseFile, headFile] = await Promise.all([
+        deps.git.showFile(clone, mergeBase, basePath),
+        deps.git.showFile(clone, head, path),
+      ]);
       raw.push({
         path, status,
         ...(basePath === path ? {} : { basePath }),
@@ -150,7 +157,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     return applyServiceState(raw, { files: [...current.values()] });
   }
 
-  async function recordContext(repoId: string, prNumber: number, pr: PrSummary, all: PrSummary[]): Promise<void> {
+  async function recordContext(repoId: string, pr: PrSummary): Promise<void> {
     const write = (p: PrSummary): Promise<void> => deps.service.setPrContext(repoId, p.number, {
       headRef: p.headRef,
       title: p.title,
@@ -164,76 +171,67 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     // stands on one branch of a stack and asks about it; if only the reviewed pull
     // request were known, that lookup would come back empty and the agent would be left
     // guessing pull request numbers to find the notes.
-    const siblings = pr.stack === null ? [] : all.filter((p) => p.stack?.id === pr.stack?.id && p.number !== pr.number);
+    const siblings = pr.stack === null ? [] : (listedPrs.get(repoId) ?? [])
+      .filter((p) => p.stack?.id === pr.stack?.id && p.number !== pr.number);
     await Promise.all([write(pr), ...siblings.map(write)]);
   }
 
-  /**
-   * Fetches the branch and records its context, up to the point where the head sha is known.
-   *
-   * Recorded here so an agent working in a checkout of this branch can ask the service for
-   * its notes by branch name, without the service needing GitHub credentials — and so
-   * the answer can name which pull request, and which member of a stack, it is. Kept current
-   * on every refresh too: it is what tells an agent that a note's line number predates
-   * the commits now on the branch.
-   */
-  async function fetchHead(repoId: string, prNumber: number): Promise<{ pr: PrSummary; clone: string; head: string }> {
-    const all = await deps.listPrs(repoId);
-    const pr = all.find((p) => p.number === prNumber);
-    if (!pr) throw new Error(`PR #${prNumber} not open on ${repoId}`);
-
-    const clone = await deps.git.ensureClone(repoId, deps.repoUrl(repoId));
-    await deps.git.fetchPr(clone, prNumber, pr.baseRef, { headSha: pr.headSha, baseSha: pr.baseSha });
-    await recordContext(repoId, prNumber, pr, all);
-    const head = await deps.git.resolveRef(clone, `refs/gander/pr/${prNumber}`);
-    return { pr, clone, head };
-  }
-
-  /** Reads every blob afresh and caches the result: the path taken whenever the head moved. */
-  async function recomputeView(repoId: string, prNumber: number, pr: PrSummary, clone: string, head: string): Promise<PrView> {
-    const base = await deps.git.resolveRef(clone, `refs/gander/base/${pr.baseRef}`);
-    const mergeBase = await deps.git.mergeBase(clone, base, head);
-    const files = await computeFiles(repoId, pr, clone, base, head, mergeBase);
-    const notes = await deps.service.listNotes(repoId, prNumber);
-    const view: PrView = { pr, files, notes };
-    cache.set(key(repoId, prNumber), { view, headSha: head, clone, mergeBase, serviceStateFresh: true });
-    return view;
-  }
-
-  async function loadPr(repoId: string, prNumber: number): Promise<PrView> {
-    const { pr, clone, head } = await fetchHead(repoId, prNumber);
-    return recomputeView(repoId, prNumber, pr, clone, head);
-  }
-
-  async function openPr(repoId: string, prNumber: number): Promise<PrView> {
-    return useCachedViewOnConnectionFailure(repoId, prNumber, () => loadPr(repoId, prNumber));
-  }
-
-  async function loadRefresh(repoId: string, prNumber: number): Promise<PrView> {
-    const { pr, clone, head } = await fetchHead(repoId, prNumber);
-
-    const cached = cache.get(key(repoId, prNumber));
-    if (cached && cached.headSha === head) {
-      // Head hasn't moved: no need to re-read a single blob. Still hit the service —
-      // that's how a checkoff made on another machine shows up here — and re-derive
-      // checked/changedSince against the blob content and hashes we already have cached.
-      const state = await deps.service.getReview(repoId, prNumber);
-      const files = applyServiceState(cached.view.files, state);
-      const notes = await deps.service.listNotes(repoId, prNumber);
-      const view: PrView = { pr, files, notes };
-      cache.set(key(repoId, prNumber), { ...cached, view, serviceStateFresh: true });
-      return view;
+  async function loadPr(repoId: string, prNumber: number, probe: boolean): Promise<PrView> {
+    const id = key(repoId, prNumber);
+    const cached = cache.get(id);
+    const [details, state, notes] = await Promise.all([
+      deps.getPr(repoId, prNumber),
+      (async () => {
+        if (probe) await probeService();
+        return deps.service.getReview(repoId, prNumber);
+      })(),
+      deps.service.listNotes(repoId, prNumber),
+    ]);
+    const { pr, closedAs } = details;
+    if (closedAs) {
+      if (!cached) throw new Error(`PR #${prNumber} on ${repoId} was ${closedAs}`);
+      // A merge can remove the branch and must not replace the diff with the
+      // now-empty comparison against the updated base. Keep reading authored state.
+      return save({ ...cached, view: { ...cached.view, closedAs, notes, files: applyServiceState(cached.view.files, state) } });
     }
 
-    // Head moved (or nothing was cached yet): fall back to a full recompute, same as openPr.
-    return recomputeView(repoId, prNumber, pr, clone, head);
+    // Stack siblings already arrived with the repository list. Preserve their
+    // branch mapping without requesting that list again on every review open.
+    if (pr.stack === null) {
+      pr.stack = listedPrs.get(repoId)?.find((item) => item.number === prNumber)?.stack ?? null;
+    }
+    const [revision] = await Promise.all([resolveRevision(), recordContext(repoId, pr)]);
+    const { clone, base, head, mergeBase } = revision;
+    const files = cached?.headSha === head && cached.mergeBase === mergeBase
+      ? applyServiceState(cached.view.files, state)
+      : await computeFiles(repoId, pr, clone, base, head, mergeBase, state);
+    return save({ view: { pr, files, notes }, clone, headSha: head, mergeBase, serviceStateFresh: true });
+
+    async function resolveRevision() {
+      const clone = await deps.git.ensureClone(repoId, deps.repoUrl(repoId));
+      await deps.git.fetchPr(clone, prNumber, pr.baseRef, { headSha: pr.headSha, baseSha: pr.baseSha });
+      const [base, head] = await Promise.all([
+        deps.git.resolveRef(clone, `refs/gander/base/${pr.baseRef}`),
+        deps.git.resolveRef(clone, `refs/gander/pr/${prNumber}`),
+      ]);
+      return { clone, base, head, mergeBase: await deps.git.mergeBase(clone, base, head) };
+    }
+
+    function save(entry: CacheEntry): PrView {
+      entry.serviceStateFresh = true;
+      cache.set(id, entry);
+      return entry.view;
+    }
   }
 
-  async function refreshPr(repoId: string, prNumber: number): Promise<PrView> {
-    return useCachedViewOnConnectionFailure(repoId, prNumber, async () => {
-      await probeService();
-      return loadRefresh(repoId, prNumber);
-    });
+  function openReview(repoId: string, prNumber: number, probe: boolean): Promise<PrView> {
+    const id = key(repoId, prNumber);
+    const pending = loading.get(id);
+    if (pending) return pending;
+    const request = useCachedViewOnConnectionFailure(repoId, prNumber, () => loadPr(repoId, prNumber, probe))
+      .finally(() => { loading.delete(id); });
+    loading.set(id, request);
+    return request;
   }
 
   async function applyChecked(repoId: string, prNumber: number, paths: string[], checked: boolean): Promise<CheckoffResult> {
@@ -256,6 +254,8 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
         if (state.checked) file.changedSince = false;
       }
     }));
+
+    if (view.closedAs) return { view, githubError: null };
 
     let githubError: string | null = null;
     try {
@@ -292,6 +292,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
         deps.listPrs(repoId),
         deps.service.listReviews(repoId),
       ]);
+      listedPrs.set(repoId, prs);
       const states = new Map(reviews.map((review) => [review.prNumber, review]));
       const started = prs.filter((pr) => states.get(pr.number)?.files.some(
         (file) => file.baseHash !== null || file.headHash !== null,
@@ -318,8 +319,12 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
 
       return prs.map((pr) => ({ ...pr, reviewProgress: progress.get(pr.number) ?? null }));
     },
-    openPr,
-    refreshPr,
+    cachedPr(repoId, prNumber) {
+      const entry = cache.get(key(repoId, prNumber));
+      return entry ? { ...entry.view, serviceStateFresh: false } : null;
+    },
+    openPr: (repoId, prNumber) => openReview(repoId, prNumber, false),
+    refreshPr: (repoId, prNumber) => openReview(repoId, prNumber, true),
     async addNote(repoId, prNumber, input) {
       const entry = requireWritable(repoId, prNumber);
       const { view } = entry;

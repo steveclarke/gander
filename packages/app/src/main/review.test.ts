@@ -11,7 +11,7 @@ import { makeFixtureRepo, type FixtureRepo } from "./fixtures.js";
 import { createGitEngine, type GitEngine } from "./git.js";
 import { createServiceClient, ServiceConnectionError } from "./service-client.js";
 import { STALE_SERVICE_DATA_WRITE_ERROR } from "../service-errors.js";
-import { createReviewer, type Reviewer } from "./review.js";
+import { createReviewer as createRealReviewer, type Reviewer, type ReviewerDeps } from "./review.js";
 
 let fixture: FixtureRepo; let clonesRoot: string; let dbDir: string;
 let storage: Storage; let server: FastifyInstance; let reviewer: Reviewer; let port: number;
@@ -20,6 +20,17 @@ async function currentPr(fx: FixtureRepo): Promise<PrSummary> {
   const headSha = await fx.git(["rev-parse", "refs/pull/1/head"]);
   const baseSha = await fx.git(["rev-parse", "main"]);
   return { githubId: "PR_test_1", number: 1, title: "Feature", body: "", draft: false, baseRef: "main", baseSha, headRef: "feature", stack: null, headSha };
+}
+
+function createReviewer(deps: Omit<ReviewerDeps, "getPr">): Reviewer {
+  return createRealReviewer({
+    ...deps,
+    async getPr(repoId, prNumber) {
+      const pr = (await deps.listPrs(repoId)).find((item) => item.number === prNumber);
+      if (!pr) throw new Error(`Missing fixture PR #${prNumber}`);
+      return { pr };
+    },
+  });
 }
 
 beforeEach(async () => {
