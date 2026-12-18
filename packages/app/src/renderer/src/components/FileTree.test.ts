@@ -69,7 +69,7 @@ function fakeStore(view: PrView): { store: Store; calls: Calls } {
     async refreshPrs() {},
     async reviewedSnapshot() { return null; },
     async imagePreview() { return null; },
-    async addNote() {},
+    async addNote() { return false; },
     async updateNote() {},
     async deleteNote() {},
     async setChecked(path: string, checked: boolean) {

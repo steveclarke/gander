@@ -206,7 +206,7 @@ export interface PrView {
   pr: PrSummary;
   /** GitHub lifecycle of a review whose diff is still available in this session. */
   closedAs?: "merged" | "closed";
-  /** The retained diff of a terminal PR is from a different commit than its final head. */
+  /** The retained diff of a terminal PR differs from its final head or base branch. */
   diffOutdated?: boolean;
   files: PrFile[];
   notes: Note[];

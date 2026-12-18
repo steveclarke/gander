@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef, watch } from "vue";
+import { computed, onMounted, reactive, ref, shallowReactive, shallowRef, watch } from "vue";
 import { X } from "@lucide/vue";
 import { api } from "./api.js";
 import { createStore, readable } from "./store.js";
@@ -7,7 +7,7 @@ import { createEditorSettingsStore } from "./editor-settings-store.js";
 import { effectiveTreeTypography } from "../../settings.js";
 import { basename } from "./paths.js";
 import { currentLine } from "./selection.js";
-import type { NoteTarget } from "./selection.js";
+import type { NoteDraft, NoteTarget } from "./selection.js";
 import { useWorkbench } from "./composables/use-workbench.js";
 import { useReviewKeyboard } from "./composables/use-review-keyboard.js";
 import { useWindowZoom } from "./composables/use-window-zoom.js";
@@ -35,11 +35,12 @@ const {
 const { level: zoomLevel, change: changeZoom } = useWindowZoom(api);
 const integratedTitleBar = api.initialWindowState.windowStyle === "integrated-titlebar";
 
-const noteTarget = shallowRef<NoteTarget | null>(null);
-// Highlighting a row or showing its cached files can precede a completed switch.
-const settledPrNumber = computed<number | null>((previous) =>
-  store.openingPrNumber === null ? store.view?.pr.number ?? null : previous ?? null);
-const noteDraft = shallowRef("");
+const drafts = shallowReactive(new Map<string, NoteDraft>());
+const reviewKey = computed(() => {
+  if (!store.view || !store.currentRepoId || store.currentRepoId !== store.targetRepoId) return null;
+  return JSON.stringify([store.currentRepoId, store.view.pr.number]);
+});
+const noteDraft = computed(() => reviewKey.value === null ? null : drafts.get(reviewKey.value) ?? null);
 const noteFocusRequest = shallowRef(0);
 const drawerOpen = ref(false);
 const treeVisible = ref(true);
@@ -74,34 +75,43 @@ watch(activeMode, (mode) => {
   if (mode === "pulls") return;
   drawerOpen.value = false;
   quickFileOpen.value = false;
-  closeNote();
 });
 
-watch(() => [store.targetRepoId, settledPrNumber.value] as const, ([repoId, prNumber], previous) => {
-  if (repoId === previous[0] && prNumber === previous[1]) return;
-  // A draft belongs to the review where it began. The pane no longer blocks navigation,
-  // so switching reviews must not carry that target into a different pull request.
-  quickFileOpen.value = false;
-  closeNote();
+watch(reviewKey, () => { quickFileOpen.value = false; });
+watch([noteDraft, activeMode], ([draft, mode]) => {
+  if (draft && mode === "pulls") drawerOpen.value = true;
 });
 
 /** Opens the note editor. Without a target, the note lands on wherever the reviewer is. */
 function openNote(target?: NoteTarget): void {
-  if (!store.view || activeMode.value !== "pulls" || store.openingPrNumber !== null || store.view.serviceStateFresh === false || store.view.diffOutdated) return;
+  const key = reviewKey.value;
+  if (!key || !store.view || activeMode.value !== "pulls" || store.openingPrNumber !== null
+    || store.view.serviceStateFresh === false || store.view.diffOutdated) return;
   drawerOpen.value = true;
   noteFocusRequest.value += 1;
-  // One draft has one stable target. Repeating the shortcut focuses it instead of
-  // silently moving an unfinished note to whichever file the reviewer visits next.
-  if (noteTarget.value !== null) return;
-  noteTarget.value = target ?? {
-    path: store.selectedPath,
-    line: store.selectedPath === null ? null : currentLine.value,
-  };
-}
-
-function closeNote(): void {
-  noteTarget.value = null;
-  noteDraft.value = "";
+  if (noteDraft.value) return;
+  const draft = reactive<NoteDraft>({
+    reviewKey: key,
+    target: target ?? { path: store.selectedPath, line: store.selectedPath === null ? null : currentLine.value },
+    text: "",
+    saving: false,
+    async save() {
+      // Capture the store's live review before awaiting the write. A late save
+      // completion can only remove the draft that sent it.
+      const text = draft.text.trim();
+      if (!text || draft.saving || draft !== noteDraft.value) return;
+      draft.saving = true;
+      try {
+        if (await store.addNote(text, draft.target.path, draft.target.line)) draft.discard();
+      } finally {
+        draft.saving = false;
+      }
+    },
+    discard() {
+      if (drafts.get(key) === draft) drafts.delete(key);
+    },
+  });
+  drafts.set(key, draft);
 }
 
 function openQuickFile(): void {
@@ -184,15 +194,13 @@ async function confirmRemoveRepo(): Promise<void> {
           v-else
           ref="reviewSurface"
           v-model:drawer-open="drawerOpen"
-          v-model:note-draft="noteDraft"
           :store="store"
           :editor-settings="editorSettings.settings.editor"
           :repo-name="repoName"
-          :note-target="store.view?.pr.number === settledPrNumber ? noteTarget : null"
+          :note-draft="noteDraft"
           :note-focus-request="noteFocusRequest"
           @choose-repo="chooseRepo()"
           @add-note="openNote"
-          @close-note="closeNote"
         />
         <div v-if="store.error" class="error-banner" role="alert">
           <span>{{ store.error }}</span>

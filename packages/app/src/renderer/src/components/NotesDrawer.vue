@@ -3,7 +3,7 @@ import { computed, reactive, shallowRef, watch } from "vue";
 import type { Note, NoteState } from "@gander/shared";
 import { MessageSquare, PanelBottom, PanelRight, Plus, X } from "@lucide/vue";
 import type { Store } from "../store.js";
-import type { NoteTarget } from "../selection.js";
+import type { NoteDraft, NoteTarget } from "../selection.js";
 import { revealLine } from "../selection.js";
 import { revealReviewFile } from "../tree-nav.js";
 import NoteCapture from "./NoteCapture.vue";
@@ -13,14 +13,13 @@ import NotesToolbar, { type NoteStatusFilter } from "./NotesToolbar.vue";
 const props = withDefaults(defineProps<{
   store: Store;
   dock: "right" | "bottom";
-  noteTarget?: NoteTarget | null;
+  noteDraft?: NoteDraft | null;
   noteFocusRequest?: number;
 }>(), {
-  noteTarget: null,
+  noteDraft: null,
   noteFocusRequest: 0,
 });
-const noteDraft = defineModel<string>("noteDraft", { default: "" });
-const emit = defineEmits<{ close: []; dock: ["right" | "bottom"]; addNote: []; closeNote: [] }>();
+const emit = defineEmits<{ close: []; dock: ["right" | "bottom"]; addNote: [] }>();
 
 const notes = computed(() => props.store.view?.notes ?? []);
 // Disclosure belongs to the drawer so bulk actions include notes hidden by a filter.
@@ -146,14 +145,13 @@ async function copyAll(): Promise<void> {
     </header>
 
     <NoteCapture
-      v-if="noteTarget"
-      v-model="noteDraft"
+      v-if="noteDraft"
+      :key="noteDraft.reviewKey"
       :store="store"
-      :target="noteTarget"
+      :draft="noteDraft"
       :dock="dock"
       :focus-request="noteFocusRequest"
       @navigate="goTo"
-      @close="emit('closeNote')"
     />
 
     <NotesToolbar
@@ -166,7 +164,7 @@ async function copyAll(): Promise<void> {
       @add-note="emit('addNote')"
     />
 
-    <div v-if="notes.length === 0 && !noteTarget" class="empty">
+    <div v-if="notes.length === 0 && !noteDraft" class="empty">
       <p>Capture a note about the selected file or line.</p>
       <button type="button" @click="emit('addNote')">
         <Plus :size="14" aria-hidden="true" />

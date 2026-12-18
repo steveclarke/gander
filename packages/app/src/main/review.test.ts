@@ -120,7 +120,7 @@ describe("review pipeline", () => {
     expect(displayed.files[0]?.headContent).toBe(original.files[0]?.headContent);
     expect(displayed.serviceStateFresh).not.toBe(false);
 
-    const reason = /final commit differs from the displayed diff/i;
+    const reason = /final head or base branch differs from the displayed diff/i;
     await expect(firstMachine.setChecked(repo, 1, "a.rb", true)).rejects.toThrow(reason);
     await expect(firstMachine.setChecked(repo, 1, "a.rb", false)).rejects.toThrow(reason);
     await expect(firstMachine.setCheckedMany(repo, 1, ["a.rb", "b.rb"], true)).rejects.toThrow(reason);
@@ -130,6 +130,33 @@ describe("review pipeline", () => {
     expect(storage.listNotes(repo, 1)).toHaveLength(1);
     await firstMachine.updateNote(repo, 1, noteId, { text: "Edited without using the diff" });
     expect(storage.listNotes(repo, 1)[0]?.text).toBe("Edited without using the diff");
+  });
+
+  it("blocks checkoffs and new notes when a pull request closes after retargeting at the same head", async () => {
+    const repo = "acme/atlas";
+    const original = await currentPr(fixture);
+    let details: { pr: PrSummary; closedAs?: "closed" } = { pr: original };
+    const firstMachine = createRealReviewer({
+      git: createGitEngine(clonesRoot),
+      service: createServiceClient(() => ({ url: `http://127.0.0.1:${port}`, token: "t" })),
+      listPrs: async () => [],
+      getPr: async () => details,
+      enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "first-machine",
+    });
+    const displayed = await firstMachine.openPr(repo, 1);
+    await fixture.git(["branch", "integration", "main"]);
+    details = { pr: { ...original, baseRef: "integration" }, closedAs: "closed" };
+
+    const closed = await firstMachine.refreshPr(repo, 1);
+    expect(closed.closedAs).toBe("closed");
+    expect(closed.pr.headSha).toBe(details.pr.headSha);
+    expect(closed.pr.baseRef).toBe("main");
+    expect(closed.files).toEqual(displayed.files);
+    await expect(firstMachine.setChecked(repo, 1, "a.rb", true)).rejects.toThrow(/base branch differs/i);
+    await expect(firstMachine.addNote(repo, 1, { path: "a.rb", line: 1, text: "Uses the old base" }))
+      .rejects.toThrow(/base branch differs/i);
+    expect(storage.getSnapshot(repo, 1, "a.rb")).toBeNull();
+    expect(storage.listNotes(repo, 1)).toEqual([]);
   });
 
   it("opens the review and lists progress when remote ref verification fails", async () => {

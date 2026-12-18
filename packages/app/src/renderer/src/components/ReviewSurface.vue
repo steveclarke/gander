@@ -3,7 +3,7 @@ import { computed, ref } from "vue";
 import { MessageSquare, Plus } from "@lucide/vue";
 import type { Store } from "../store.js";
 import type { EditorSettings } from "../../../settings.js";
-import type { NoteTarget } from "../selection.js";
+import type { NoteDraft, NoteTarget } from "../selection.js";
 import { notesDock, notesHeight, notesWidth } from "../layout.js";
 import ContextToolbar from "./ContextToolbar.vue";
 import DiffPane from "./DiffPane.vue";
@@ -17,14 +17,12 @@ const props = defineProps<{
   editorSettings: EditorSettings;
   repoName: string;
   drawerOpen: boolean;
-  noteTarget: NoteTarget | null;
+  noteDraft: NoteDraft | null;
   noteFocusRequest: number;
 }>();
-const noteDraft = defineModel<string>("noteDraft", { required: true });
 const emit = defineEmits<{
   chooseRepo: [];
   addNote: [target?: NoteTarget];
-  closeNote: [];
   "update:drawerOpen": [open: boolean];
 }>();
 
@@ -81,17 +79,15 @@ defineExpose({
       <template v-if="drawerOpen">
         <Splitter v-model="notesSize" :orientation="notesDock === 'right' ? 'vertical' : 'horizontal'" :min="notesDock === 'right' ? 220 : 120" :max="700" inverted />
         <NotesDrawer
-          v-model:note-draft="noteDraft"
           :store="store"
           class="drawer"
           :dock="notesDock"
-          :note-target="noteTarget"
+          :note-draft="noteDraft"
           :note-focus-request="noteFocusRequest"
           :style="notesDock === 'right' ? { width: `${notesWidth}px` } : { height: `${notesHeight}px` }"
           @dock="notesDock = $event"
           @close="emit('update:drawerOpen', false)"
           @add-note="emit('addNote')"
-          @close-note="emit('closeNote')"
         />
       </template>
     </div>

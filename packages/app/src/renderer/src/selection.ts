@@ -17,6 +17,15 @@ export interface NoteTarget {
 /** 1-based line in the head revision, or null when nothing is selected. */
 export const currentLine = ref<number | null>(null);
 
+export interface NoteDraft {
+  reviewKey: string;
+  target: NoteTarget;
+  text: string;
+  saving: boolean;
+  save(): Promise<void>;
+  discard(): void;
+}
+
 /** A line the reader asked to jump to, consumed and cleared by DiffPane. */
 export const pendingReveal = ref<number | null>(null);
 

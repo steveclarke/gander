@@ -113,14 +113,20 @@ describe("NotesDrawer", () => {
   });
 
   it("embeds the active composer above the note controls", async () => {
-    const addNote = vi.fn(async () => {});
+    const save = vi.fn(async () => {});
     const wrapper = mount(NotesDrawer, {
       props: {
-        store: store([], { addNote }),
+        store: store([]),
         dock: "right",
-        noteTarget: { path: "src/review.ts", line: 12 },
         noteFocusRequest: 1,
-        noteDraft: "Keep the code visible",
+        noteDraft: {
+          reviewKey: "acme/atlas#1",
+          target: { path: "src/review.ts", line: 12 },
+          text: "Keep the code visible",
+          saving: false,
+          save,
+          discard() {},
+        },
       },
     });
 
@@ -134,8 +140,7 @@ describe("NotesDrawer", () => {
     await composer.trigger("submit");
     await flushPromises();
 
-    expect(addNote).toHaveBeenCalledWith("Keep the code visible", "src/review.ts", 12);
-    expect(wrapper.emitted("closeNote")).toHaveLength(1);
+    expect(save).toHaveBeenCalledOnce();
   });
 
   it("keeps the header add action when notes are populated", async () => {

@@ -151,11 +151,14 @@ test("selects immediately, shows cached files while refreshing, and keeps the la
   }
 });
 
-test("keeps a draft until the requested pull request opens successfully", async ({ world }) => {
+test("keeps separate drafts across cached failures, modes, and command-line targets", async ({ world }) => {
   const { first, second } = await twoPullRequests(world);
+  const otherRepo = await world.addRepository({ repoId: "acme/other-draft", title: "Other repository review" });
   const { page } = await world.launch();
   const review = new ReviewDriver(page);
   const addNote = page.locator(".context-toolbar").getByRole("button", { name: "Add note (N)" });
+  await review.open(second.title);
+  await expect(addNote).toBeEnabled();
   await review.open(first.title);
   await review.selectFile("a.rb");
   await addNote.click();
@@ -165,41 +168,87 @@ test("keeps a draft until the requested pull request opens successfully", async 
   await draft.fill(text);
 
   const failing = deferred();
-  const opening = deferred();
   world.github.beforeDetails = async (_repo, number) => {
     if (number !== second.number) return;
     await failing.wait;
-    throw new Error("Fixture failed to open the second review");
+    throw new Error("Fixture failed after displaying the cached second review");
   };
   const row = review.pullRequest(second.title);
+  const firstRow = review.pullRequest(first.title);
   const title = page.locator(".context-title");
   try {
     await row.click();
     await expect(row).toHaveAttribute("aria-selected", "true");
     await expect(page.getByText("Opening #2…")).toBeVisible();
-    await expect(title).toContainText(first.title);
-    await expect(draft).toHaveValue(text);
-    await expect(composer).toContainText("a.rb:1");
-    await expect(composer.getByRole("button", { name: "Save" })).toBeDisabled();
-
-    failing.release();
-    await expect(page.locator(".error-banner")).toContainText("Fixture failed to open");
-    await expect(title).toContainText(first.title);
-    await expect(draft).toHaveValue(text);
-    await expect(composer).toContainText("a.rb:1");
-
-    world.github.beforeDetails = (_repo, number) => number === second.number ? opening.wait : undefined;
-    await row.click();
-    await expect(draft).toHaveValue(text);
-    opening.release();
     await expect(title).toContainText(second.title);
     await expect(composer).toHaveCount(0);
+
+    failing.release();
+    await expect(page.locator(".error-banner")).toContainText("failed after displaying");
+    await expect(title).toContainText(second.title);
+    await expect(composer).toHaveCount(0);
+
+    world.github.beforeDetails = undefined;
+    await firstRow.click();
+    await expect(title).toContainText(first.title);
+    await expect(draft).toHaveValue(text);
+    await expect(composer).toContainText("a.rb:1");
+
+    await row.click();
+    await expect(title).toContainText(second.title);
     await addNote.click();
     await expect(draft).toHaveValue("");
     await expect(composer).toContainText("second.txt:1");
+    const otherText = "An independent draft on the second review";
+    await draft.fill(otherText);
+
+    await firstRow.click();
+    await expect(title).toContainText(first.title);
+    await expect(draft).toHaveValue(text);
+
+    await world.runCli(otherRepo);
+    await expect(title).toContainText(otherRepo.title);
+    await expect(composer).toHaveCount(0);
+    await world.runCli(first, join(world.root, "cli-return"));
+    await expect(title).toContainText(first.title);
+    await expect(draft).toHaveValue(text);
+    await expect(composer).toContainText("a.rb:1");
+
+    await page.getByRole("button", { name: "Explorer", exact: true }).click();
+    await expect(composer).toHaveCount(0);
+    await review.workbench.openPullRequests();
+    await expect(title).toContainText(first.title);
+    await expect(draft).toHaveValue(text);
+
+    await expect(composer.getByRole("button", { name: "Save" })).toBeEnabled();
+    await world.stopService();
+    await composer.getByRole("button", { name: "Save" }).click();
+    await expect(page.locator(".error-banner")).toContainText("not saved");
+    await expect(draft).toHaveValue(text);
+    await world.startService();
+    await review.fetchOrigin();
+    await expect(composer.getByRole("button", { name: "Save" })).toBeEnabled();
+    await composer.getByRole("button", { name: "Save" }).click();
+    await expect(composer).toHaveCount(0);
+    await expect(page.getByRole("listitem").filter({ hasText: text })).toBeVisible();
+    const saved = await page.evaluate(async ({ repoId, number, text }) => {
+      const api = (window as unknown as { gander: GanderApi }).gander;
+      return (await api.cachedPr(repoId, number))?.notes.find((note) => note.text === text);
+    }, { repoId: first.repoId, number: first.number, text });
+    expect(saved).toMatchObject({ path: "a.rb", line: 1 });
+
+    await row.click();
+    await expect(draft).toHaveValue(otherText);
+    await composer.getByRole("button", { name: "Cancel" }).click();
+    await expect(composer).toHaveCount(0);
+    await firstRow.click();
+    await expect(title).toContainText(first.title);
+    await expect(composer).toHaveCount(0);
+    await row.click();
+    await expect(title).toContainText(second.title);
+    await expect(composer).toHaveCount(0);
   } finally {
     failing.release();
-    opening.release();
   }
 });
 
@@ -241,7 +290,7 @@ for (const closedAs of ["merged", "closed"] as const) {
       await expect(page.getByRole("button", { name: "Fetch origin" })).toBeEnabled();
     }
     if (closedAs === "merged") {
-      const reason = "The final commit differs from the displayed diff.";
+      const reason = "The final head or base branch differs from the displayed diff.";
       await expect(page.locator("footer")).toContainText(reason);
       await expect(page.getByRole("button", { name: "Add note (N)" })).toBeDisabled();
       const checkbox = review.file("a.rb").getByRole("checkbox");

@@ -78,7 +78,7 @@ export interface Store {
   setCheckedMany(paths: string[], checked: boolean): Promise<void>;
   reviewedSnapshot(path: string): Promise<string | null>;
   imagePreview(path: string): Promise<ImagePreview | null>;
-  addNote(text: string, path: string | null, line: number | null): Promise<void>;
+  addNote(text: string, path: string | null, line: number | null): Promise<boolean>;
   updateNote(id: number, input: { text?: string; state?: NoteState }): Promise<void>;
   deleteNote(id: number): Promise<void>;
   select(path: string): void;
@@ -403,10 +403,17 @@ export function createStore(api: GanderApi): Store {
       return (await currentReview((context) => api.imagePreview(context.repoId, context.prNumber, path, context.reviewSessionId))) ?? null;
     },
     async addNote(text: string, path: string | null, line: number | null) {
+      let saved = false;
       await guard(async () => {
-        const view = await writeReview((context) => api.addNote(context.repoId, context.prNumber, { path, line, text }, context.reviewSessionId));
+        const view = await writeReview(async (context) => {
+          const result = await api.addNote(context.repoId, context.prNumber, { path, line, text }, context.reviewSessionId);
+          // Navigation may suppress the reply in the workbench, but the original draft was saved.
+          saved = true;
+          return result;
+        });
         if (view) store.view = view;
       });
+      return saved;
     },
     async deleteNote(id: number) {
       await guard(async () => {

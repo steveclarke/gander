@@ -189,7 +189,8 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       // now-empty comparison against the updated base. Keep reading authored state.
       // Compare against the SHA that supplied the displayed blobs. The earlier
       // GitHub response may have been behind the Git ref we actually fetched.
-      cached.view = { ...cached.view, closedAs, diffOutdated: cached.headSha !== details.pr.headSha };
+      const diffOutdated = cached.headSha !== details.pr.headSha || cached.view.pr.baseRef !== details.pr.baseRef;
+      cached.view = { ...cached.view, closedAs, diffOutdated };
       const [state, notes] = await readAuthoredState();
       const view = { ...cached.view, notes, files: applyServiceState(cached.view.files, state) };
       cache.set(id, { ...cached, view, serviceStateFresh: true });
@@ -209,7 +210,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     if (context.status === "rejected") throw context.reason;
     const [state, notes] = await readAuthoredState();
     const { clone, base, head, mergeBase } = revision.value;
-    const files = cached?.headSha === head && cached.mergeBase === mergeBase
+    const files = cached?.headSha === head && cached.mergeBase === mergeBase && cached.view.pr.baseRef === pr.baseRef
       ? applyServiceState(cached.view.files, state)
       : await computeFiles(repoId, pr, clone, base, head, mergeBase, state);
     const view = { pr, files, notes };
