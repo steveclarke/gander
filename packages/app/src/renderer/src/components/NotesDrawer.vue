@@ -86,10 +86,6 @@ function lineMayHaveMoved(note: Note): boolean {
   return note.line !== null && note.headSha !== null && head !== undefined && note.headSha !== head;
 }
 
-function goToNote(note: Note): void {
-  goTo({ path: note.path, line: lineMayHaveMoved(note) ? null : note.line });
-}
-
 function noteMarkdown(note: Note): string {
   const location = note.path === null
     ? "Pull request"
@@ -198,7 +194,7 @@ async function copyAll(): Promise<void> {
           :copied="copiedNoteId === row.note.id"
           :update-note="store.updateNote"
           :line-may-have-moved="lineMayHaveMoved(row.note)"
-          @navigate="goToNote"
+          @navigate="goTo"
           @copy="copyNote"
           @delete="store.deleteNote"
         />
