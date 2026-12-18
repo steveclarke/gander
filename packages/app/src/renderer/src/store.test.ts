@@ -66,7 +66,9 @@ function fakeApi(overrides: Partial<GanderApi> = {}): GanderApi {
     localImagePreview: async () => ({ base: { kind: "absent" }, head: { kind: "absent" } }),
     closeLocal: async () => {},
     onLocalViewChanged: () => () => {},
-    addNote: async () => prView(),
+    captureNoteDraft: async () => "draft",
+    saveNoteDraft: async () => prView(),
+    discardNoteDraft: async () => {},
     updateNote: async () => prView(),
     deleteNote: async () => prView(),
     getSettings: async () => ({

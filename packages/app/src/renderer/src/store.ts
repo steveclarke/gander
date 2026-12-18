@@ -1,3 +1,4 @@
+import type { NoteTarget } from "./selection.js";
 import { reactive, ref } from "vue";
 import { isUnreachableReason } from "@gander/shared";
 import { isReviewConnectionError, STALE_SERVICE_DATA_WRITE_ERROR, UNSAVED_CHANGE } from "../../service-errors.js";
@@ -78,7 +79,8 @@ export interface Store {
   setCheckedMany(paths: string[], checked: boolean): Promise<void>;
   reviewedSnapshot(path: string): Promise<string | null>;
   imagePreview(path: string): Promise<ImagePreview | null>;
-  addNote(text: string, path: string | null, line: number | null): Promise<boolean>;
+  captureNoteDraft(target: NoteTarget): Promise<string | null>;
+  saveNoteDraft(id: string, text: string): Promise<boolean>;
   updateNote(id: number, input: { text?: string; state?: NoteState }): Promise<void>;
   deleteNote(id: number): Promise<void>;
   select(path: string): void;
@@ -402,12 +404,23 @@ export function createStore(api: GanderApi): Store {
       if (!store.currentRepoId || !store.view) return null;
       return (await currentReview((context) => api.imagePreview(context.repoId, context.prNumber, path, context.reviewSessionId))) ?? null;
     },
-    async addNote(text: string, path: string | null, line: number | null) {
+    async captureNoteDraft(target) {
+      let id: string | null = null;
+      await guard(async () => {
+        const headSha = store.view?.reviewHeadSha;
+        if (!headSha) return;
+        await writeReview(async (context) => {
+          id = await api.captureNoteDraft(context.repoId, context.prNumber, target, headSha, context.reviewSessionId);
+        });
+      });
+      return id;
+    },
+    async saveNoteDraft(id, text) {
       let saved = false;
       await guard(async () => {
         const view = await writeReview(async (context) => {
-          const result = await api.addNote(context.repoId, context.prNumber, { path, line, text }, context.reviewSessionId);
-          // Navigation may suppress the reply in the workbench, but the original draft was saved.
+          const result = await api.saveNoteDraft(id, text, context.reviewSessionId);
+          // An acknowledged save still belongs to the original draft after navigation.
           saved = true;
           return result;
         });

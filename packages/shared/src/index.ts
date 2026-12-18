@@ -201,6 +201,10 @@ export interface PrFile extends ChangedFile {
 export interface PrView {
   /** Desktop IPC identity; never sent to the review service. */
   reviewSessionId?: string;
+  /** Stable desktop identity for the server that owns the review and its drafts. */
+  reviewServerKey?: string;
+  /** The Git commit that supplied the displayed head-side blobs. */
+  reviewHeadSha?: string;
   /** Desktop IPC marks a cached fallback so a healthy probe cannot pass it off as a fresh read. */
   serviceStateFresh?: false;
   pr: PrSummary;

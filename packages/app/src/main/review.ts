@@ -21,7 +21,8 @@ export interface Reviewer {
   refreshPr(repoId: string, prNumber: number): Promise<PrView>;
   setChecked(repoId: string, prNumber: number, path: string, checked: boolean): Promise<CheckoffResult>;
   setCheckedMany(repoId: string, prNumber: number, paths: string[], checked: boolean): Promise<CheckoffResult>;
-  addNote(repoId: string, prNumber: number, input: Omit<NewNote, "headSha" | "sourceContext">): Promise<PrView>;
+  captureNote(repoId: string, prNumber: number, target: Pick<NewNote, "path" | "line">): Omit<NewNote, "text">;
+  addNote(repoId: string, prNumber: number, input: NewNote, beforeSend?: () => void): Promise<PrView>;
   updateNote(repoId: string, prNumber: number, id: number, input: UpdateNote): Promise<PrView>;
   deleteNote(repoId: string, prNumber: number, id: number): Promise<PrView>;
   /** The file as it stood when the reviewer last checked it — the base for the delta view. */
@@ -213,7 +214,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     const files = cached?.headSha === head && cached.mergeBase === mergeBase && cached.view.pr.baseRef === pr.baseRef
       ? applyServiceState(cached.view.files, state)
       : await computeFiles(repoId, pr, clone, base, head, mergeBase, state);
-    const view = { pr, files, notes };
+    const view = { pr, files, notes, reviewHeadSha: head };
     cache.set(id, { view, clone, headSha: head, mergeBase, serviceStateFresh: true });
     return view;
 
@@ -342,23 +343,25 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       return openReview(repoId, prNumber, false);
     },
     refreshPr: (repoId, prNumber) => openReview(repoId, prNumber, true),
-    async addNote(repoId, prNumber, input) {
+    captureNote(repoId, prNumber, target) {
       const entry = requireWritable(repoId, prNumber, { usesDiff: true });
       const { view } = entry;
-      const file = input.path === null ? undefined : view.files.find((candidate) => candidate.path === input.path);
+      const file = target.path === null ? undefined : view.files.find((candidate) => candidate.path === target.path);
       const lines = file?.headContent?.split("\n") ?? [];
-      const sourceContext = input.line === null || input.line > lines.length
+      const sourceContext = target.line === null || target.line > lines.length
         ? null
         : {
-            startLine: Math.max(1, input.line - 2),
-            lines: lines.slice(Math.max(0, input.line - 3), input.line + 2),
+            startLine: Math.max(1, target.line - 2),
+            lines: lines.slice(Math.max(0, target.line - 3), target.line + 2),
           };
-      const note = await writeServiceState(entry, () => deps.service.addNote(repoId, prNumber, {
-        ...input,
-        headSha: entry.headSha,
-        sourceContext,
-      }));
-      view.notes = [...view.notes, note];
+      return { ...target, headSha: entry.headSha, sourceContext };
+    },
+    async addNote(repoId, prNumber, input, beforeSend) {
+      const entry = requireWritable(repoId, prNumber, { usesDiff: true });
+      const note = await writeServiceState(entry, () => deps.service.addNote(repoId, prNumber, input, beforeSend));
+      // A refresh can replace the view while the note is being saved.
+      const { view } = cache.get(key(repoId, prNumber)) ?? entry;
+      if (!view.notes.some(({ id }) => id === note.id)) view.notes = [...view.notes, note];
       return view;
     },
     async reviewedSnapshot(repoId, prNumber, path) {

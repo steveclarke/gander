@@ -105,7 +105,7 @@ describe("review pipeline", () => {
       enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "first-machine",
     });
     const original = await firstMachine.openPr(repo, 1);
-    const draft = { path: "a.rb", line: 1, text: "A note from the earlier revision" };
+    const draft = { ...firstMachine.captureNote(repo, 1, { path: "a.rb", line: 1 }), text: "A note from the earlier revision" };
     const noted = await firstMachine.addNote(repo, 1, draft);
     const noteId = noted.notes[0]!.id;
 
@@ -153,7 +153,7 @@ describe("review pipeline", () => {
     expect(closed.pr.baseRef).toBe("main");
     expect(closed.files).toEqual(displayed.files);
     await expect(firstMachine.setChecked(repo, 1, "a.rb", true)).rejects.toThrow(/base branch differs/i);
-    await expect(firstMachine.addNote(repo, 1, { path: "a.rb", line: 1, text: "Uses the old base" }))
+    await expect(firstMachine.addNote(repo, 1, { path: "a.rb", line: 1, text: "Uses the old base", headSha: null, sourceContext: null }))
       .rejects.toThrow(/base branch differs/i);
     expect(storage.getSnapshot(repo, 1, "a.rb")).toBeNull();
     expect(storage.listNotes(repo, 1)).toEqual([]);
@@ -369,7 +369,7 @@ describe("review pipeline", () => {
   it("captures source around the selected line when a note is created", async () => {
     await reviewer.openPr("acme/atlas", 1);
 
-    const view = await reviewer.addNote("acme/atlas", 1, { path: "a.rb", line: 2, text: "Why this method?" });
+    const view = await reviewer.addNote("acme/atlas", 1, { ...reviewer.captureNote("acme/atlas", 1, { path: "a.rb", line: 2 }), text: "Why this method?" });
 
     expect(view.notes[0]).toMatchObject({
       path: "a.rb",
@@ -620,7 +620,7 @@ describe("review pipeline", () => {
     const offline = await reviewer.refreshPr("acme/atlas", 1);
     expect(offline).toEqual({ ...loaded, serviceStateFresh: false });
     expect(offline.files.map((file) => file.path)).toEqual(["a.rb", "b.rb"]);
-    await expect(reviewer.addNote("acme/atlas", 1, { path: "a.rb", line: 1, text: "Queued?" })).rejects.toThrow(
+    await expect(reviewer.addNote("acme/atlas", 1, { path: "a.rb", line: 1, text: "Queued?", headSha: null, sourceContext: null })).rejects.toThrow(
       /not saved and will not be retried/i,
     );
     expect(offline.notes).toEqual([]);

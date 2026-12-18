@@ -36,9 +36,10 @@ const { level: zoomLevel, change: changeZoom } = useWindowZoom(api);
 const integratedTitleBar = api.initialWindowState.windowStyle === "integrated-titlebar";
 
 const drafts = shallowReactive(new Map<string, NoteDraft>());
+const capturingDrafts = new Set<string>();
 const reviewKey = computed(() => {
-  if (!store.view || !store.currentRepoId || store.currentRepoId !== store.targetRepoId) return null;
-  return JSON.stringify([store.currentRepoId, store.view.pr.number]);
+  if (!store.view?.reviewServerKey || !store.currentRepoId || store.currentRepoId !== store.targetRepoId) return null;
+  return JSON.stringify([store.view.reviewServerKey, store.currentRepoId, store.view.pr.number]);
 });
 const noteDraft = computed(() => reviewKey.value === null ? null : drafts.get(reviewKey.value) ?? null);
 const noteFocusRequest = shallowRef(0);
@@ -83,16 +84,21 @@ watch([noteDraft, activeMode], ([draft, mode]) => {
 });
 
 /** Opens the note editor. Without a target, the note lands on wherever the reviewer is. */
-function openNote(target?: NoteTarget): void {
+async function openNote(target?: NoteTarget): Promise<void> {
   const key = reviewKey.value;
   if (!key || !store.view || activeMode.value !== "pulls" || store.openingPrNumber !== null
     || store.view.serviceStateFresh === false || store.view.diffOutdated) return;
   drawerOpen.value = true;
   noteFocusRequest.value += 1;
-  if (noteDraft.value) return;
+  if (noteDraft.value || capturingDrafts.has(key)) return;
+  const anchor = target ?? { path: store.selectedPath, line: store.selectedPath === null ? null : currentLine.value };
+  capturingDrafts.add(key);
+  const id = await store.captureNoteDraft(anchor).finally(() => capturingDrafts.delete(key));
+  if (!id) return;
+
   const draft = reactive<NoteDraft>({
     reviewKey: key,
-    target: target ?? { path: store.selectedPath, line: store.selectedPath === null ? null : currentLine.value },
+    target: anchor,
     text: "",
     saving: false,
     async save() {
@@ -102,13 +108,14 @@ function openNote(target?: NoteTarget): void {
       if (!text || draft.saving || draft !== noteDraft.value) return;
       draft.saving = true;
       try {
-        if (await store.addNote(text, draft.target.path, draft.target.line)) draft.discard();
+        if (await store.saveNoteDraft(id, text) && drafts.get(key) === draft) drafts.delete(key);
       } finally {
         draft.saving = false;
       }
     },
     discard() {
       if (drafts.get(key) === draft) drafts.delete(key);
+      void api.discardNoteDraft(id);
     },
   });
   drafts.set(key, draft);

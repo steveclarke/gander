@@ -1,4 +1,5 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell } from "electron";
+import { randomUUID } from "node:crypto";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, type WebContents } from "electron";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { existsSync } from "node:fs";
@@ -137,12 +138,12 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
   });
 
   const viewOnServer = async (repoId: string, action: (reviewer: Reviewer) => Promise<PrView>, expected?: string) => {
-    const { result, sessionId } = await withReviewSession(routing, repoId, action, expected);
-    return { ...result, reviewSessionId: sessionId };
+    const { result, sessionId, serverKey } = await withReviewSession(routing, repoId, action, expected);
+    return { ...result, reviewSessionId: sessionId, reviewServerKey: serverKey };
   };
   const checkOnServer = async (repoId: string, action: (reviewer: Reviewer) => Promise<CheckoffResult>, expected: string) => {
-    const { result, sessionId } = await withReviewSession(routing, repoId, action, expected);
-    return { ...result, view: { ...result.view, reviewSessionId: sessionId } };
+    const { result, sessionId, serverKey } = await withReviewSession(routing, repoId, action, expected);
+    return { ...result, view: { ...result.view, reviewSessionId: sessionId, reviewServerKey: serverKey } };
   };
   const requireSession = (sessionId: unknown): string => {
     if (typeof sessionId !== "string") throw new Error("Reopen the review before making changes.");
@@ -251,9 +252,9 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
   ipcMain.handle("gander:lastReview", async () => cfg.lastReview ?? null);
   ipcMain.handle("gander:initialTarget", async () => launchTarget);
   ipcMain.handle("gander:cachedPr", (_event, repoId: string, n: number): PrView | null => {
-    const { reviewer, sessionId } = routing(repoId);
+    const { reviewer, sessionId, serverKey } = routing(repoId);
     const view = reviewer.cachedPr(repoId, n);
-    return view && { ...view, reviewSessionId: sessionId };
+    return view && { ...view, reviewSessionId: sessionId, reviewServerKey: serverKey };
   });
   ipcMain.handle("gander:openPr", async (event, repoId: string, n: number) => {
     const senderId = event.sender.id;
@@ -273,7 +274,58 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
   ipcMain.handle("gander:setChecked", async (_e, repoId: string, n: number, path: string, checked: boolean, sessionId: string) => checkOnServer(repoId, (reviewer) => reviewer.setChecked(repoId, n, path, checked), requireSession(sessionId)));
   ipcMain.handle("gander:reviewedSnapshot", async (_e, repoId: string, n: number, path: string, sessionId: string) => (await withReviewSession(routing, repoId, (reviewer) => reviewer.reviewedSnapshot(repoId, n, path), requireSession(sessionId))).result);
   ipcMain.handle("gander:imagePreview", async (_e, repoId: string, n: number, path: string, sessionId: string) => (await withReviewSession(routing, repoId, (reviewer) => reviewer.imagePreview(repoId, n, path), requireSession(sessionId))).result);
-  ipcMain.handle("gander:addNote", async (_e, repoId: string, n: number, input: { path: string | null; line: number | null; text: string }, sessionId: string) => viewOnServer(repoId, (reviewer) => reviewer.addNote(repoId, n, input), requireSession(sessionId)));
+  type CapturedDraft = {
+    repoId: string;
+    prNumber: number;
+    serverKey: string;
+    anchor: ReturnType<Reviewer["captureNote"]>;
+    saving: boolean;
+  };
+  const draftsByWindow = new WeakMap<WebContents, Map<string, CapturedDraft>>();
+  const serverChanged = "This repository's review server changed. Return to the draft's server to save it.";
+  ipcMain.handle("gander:captureNoteDraft", (event, repoId: string, prNumber: number,
+    target: { path: string | null; line: number | null }, expectedHead: string, sessionId: string) => {
+    const session = routing(repoId);
+    if (session.sessionId !== requireSession(sessionId)) throw new Error(serverChanged);
+    if ((target.path !== null && typeof target.path !== "string")
+      || (target.line !== null && (!Number.isSafeInteger(target.line) || target.line < 1))) {
+      throw new Error("Invalid note target.");
+    }
+    const anchor = session.reviewer.captureNote(repoId, prNumber, { path: target.path, line: target.line });
+    if (anchor.headSha !== expectedHead) throw new Error("The displayed revision changed. Open the note again.");
+    const id = randomUUID();
+    let drafts = draftsByWindow.get(event.sender);
+    if (!drafts) draftsByWindow.set(event.sender, drafts = new Map());
+    drafts.set(id, { repoId, prNumber, serverKey: session.serverKey, anchor, saving: false });
+    return id;
+  });
+  ipcMain.handle("gander:discardNoteDraft", (event, id: string) => {
+    draftsByWindow.get(event.sender)?.delete(id);
+  });
+  ipcMain.handle("gander:saveNoteDraft", async (event, id: string, text: string, sessionId: string): Promise<PrView | null> => {
+    const drafts = draftsByWindow.get(event.sender);
+    const draft = drafts?.get(id);
+    if (!drafts || !draft || draft.saving) throw new Error("This note draft is unavailable.");
+    const { repoId, serverKey } = draft;
+    const expected = requireSession(sessionId);
+    function requireDestination() {
+      const current = routing(repoId);
+      if (current.serverKey !== serverKey || current.sessionId !== expected) throw new Error(serverChanged);
+      return current;
+    }
+    const { reviewer } = requireDestination();
+    draft.saving = true;
+    try {
+      const view = await reviewer.addNote(draft.repoId, draft.prNumber, { ...draft.anchor, text }, requireDestination);
+      drafts.delete(id);
+      // The original server has acknowledged the write. A reassignment during
+      // the request can suppress the view update without turning it into a retry.
+      if (!cfg.repos.some((repo) => repo.repoId === draft.repoId) || routing(draft.repoId).sessionId !== expected) return null;
+      return { ...view, reviewSessionId: expected, reviewServerKey: draft.serverKey };
+    } finally {
+      draft.saving = false;
+    }
+  });
   ipcMain.handle("gander:updateNote", async (_e, repoId: string, n: number, id: number, input: UpdateNote, sessionId: string) => viewOnServer(repoId, (reviewer) => reviewer.updateNote(repoId, n, id, input), requireSession(sessionId)));
   ipcMain.handle("gander:deleteNote", async (_e, repoId: string, n: number, id: number, sessionId: string) => viewOnServer(repoId, (reviewer) => reviewer.deleteNote(repoId, n, id), requireSession(sessionId)));
   ipcMain.handle("gander:setCheckedMany", async (_e, repoId: string, n: number, paths: string[], checked: boolean, sessionId: string) => checkOnServer(repoId, (reviewer) => reviewer.setCheckedMany(repoId, n, paths, checked), requireSession(sessionId)));

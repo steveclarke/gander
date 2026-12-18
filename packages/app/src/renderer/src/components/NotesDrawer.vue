@@ -81,6 +81,15 @@ function goTo(q: { path: string | null; line: number | null }): void {
   if (q.line !== null) revealLine(q.line);
 }
 
+function lineMayHaveMoved(note: Note): boolean {
+  const head = props.store.view?.reviewHeadSha ?? props.store.view?.pr.headSha;
+  return note.line !== null && note.headSha !== null && head !== undefined && note.headSha !== head;
+}
+
+function goToNote(note: Note): void {
+  goTo({ path: note.path, line: lineMayHaveMoved(note) ? null : note.line });
+}
+
 function noteMarkdown(note: Note): string {
   const location = note.path === null
     ? "Pull request"
@@ -188,7 +197,8 @@ async function copyAll(): Promise<void> {
           :current="row.note.path === store.selectedPath"
           :copied="copiedNoteId === row.note.id"
           :update-note="store.updateNote"
-          @navigate="goTo"
+          :line-may-have-moved="lineMayHaveMoved(row.note)"
+          @navigate="goToNote"
           @copy="copyNote"
           @delete="store.deleteNote"
         />

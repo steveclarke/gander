@@ -30,7 +30,7 @@ it("routes simultaneous repositories, all authored state and failures to their o
   const route = createServerRouting(cfg, { git: createGitEngine(join(dir, "clones")), listPrs: async () => [pr], getPr: async () => ({ pr }), enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "test" });
   await Promise.all(cfg.repos.map((repo) => route(repo.repoId).reviewer.openPr(repo.repoId, 1)));
   await Promise.all(cfg.repos.map((repo) => route(repo.repoId).reviewer.setCheckedMany(repo.repoId, 1, ["a.rb", "b.rb"], true)));
-  const noted = await route("team/atlas").reviewer.addNote("team/atlas", 1, { path: "a.rb", line: null, text: "Team note" });
+  const noted = await route("team/atlas").reviewer.addNote("team/atlas", 1, { path: "a.rb", line: null, text: "Team note", headSha: null, sourceContext: null });
   const noteId = noted.notes[0]!.id;
   await route("team/atlas").reviewer.updateNote("team/atlas", 1, noteId, { text: "Revised" });
   expect(two!.storage.listNotes("team/atlas", 1)[0]!.text).toBe("Revised");

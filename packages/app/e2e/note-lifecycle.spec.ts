@@ -200,3 +200,36 @@ test("keeps note controls fixed and reveals a note's reviewed file in the tree",
   await expect(revealed).toHaveClass(/sel/);
   await expect(revealed).toHaveClass(/cur/);
 });
+
+test("a draft keeps its captured line and source after the head advances", async ({ world }) => {
+  const repo = await world.addRepository({ repoId: "acme/draft-revision" });
+  const originalHead = repo.headSha;
+  const { page } = await world.launch();
+  const review = new ReviewDriver(page);
+  const agent = await new McpDriver(world.serviceUrl, world.serviceToken).connect();
+  try {
+    await review.open(repo.title);
+    await review.selectFile("a.rb");
+    await page.getByRole("button", { name: "Add note (N)" }).click();
+    const composer = page.getByRole("form", { name: "New note" });
+    const text = "Why does this class need this change?";
+    await composer.getByRole("textbox", { name: "Note text" }).fill(text);
+    await expect(composer).toContainText("a.rb:1");
+
+    await world.rewritePullRequest(repo, { "a.rb": "# inserted above\n# another line\nclass A\n  def go; end\nend\n" });
+    await review.fetchOrigin();
+    await expect(page.locator(".monaco-diff-editor")).toContainText("inserted above");
+    await composer.getByRole("button", { name: "Save" }).click();
+    const note = page.getByRole("listitem").filter({ hasText: text });
+    await expect(note.locator(".source-context .target")).toContainText("class A");
+    await expect(note).toContainText("Earlier revision");
+    await expect(note.getByRole("button", { name: "a.rb:1" })).toBeVisible();
+    const result = await agent.notes(repo.repoId, "feature");
+    expect(result.notes[0]).toMatchObject({
+      text, file: "a.rb", line: 1, capturedAtSha: originalHead, lineMayHaveMoved: true,
+      sourceContext: { startLine: 1, lines: ["class A", "  def go; end", "end"] },
+    });
+  } finally {
+    await agent.close();
+  }
+});

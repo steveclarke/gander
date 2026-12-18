@@ -18,6 +18,7 @@ const props = defineProps<{
   note: Note;
   current: boolean;
   copied: boolean;
+  lineMayHaveMoved?: boolean;
   updateNote: (id: number, input: { text?: string; state?: NoteState }) => Promise<void>;
 }>();
 const emit = defineEmits<{
@@ -119,6 +120,7 @@ async function changeStatus(event: Event): Promise<void> {
         >
           {{ location }}
         </button>
+        <span v-if="lineMayHaveMoved" class="earlier-revision" title="The captured line may have moved in the current diff.">Earlier revision</span>
         <label class="state" :class="note.state">
           <CircleHelp v-if="note.state === 'open'" :size="12" aria-hidden="true" />
           <CircleDot v-else-if="note.state === 'in_progress'" :size="12" aria-hidden="true" />
@@ -234,6 +236,7 @@ async function changeStatus(event: Event): Promise<void> {
 .note-item.state-open { border-left-color: var(--accent); }
 .note-item.current { background: var(--selection-background); }
 .note-header { display: flex; flex-direction: column; gap: 5px; padding: 9px 10px 8px; min-width: 0; }
+.earlier-revision { color: var(--muted-foreground); font-size: 11px; white-space: nowrap; }
 .identity { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .note-number {
   flex: none; border-radius: var(--radius-sm); padding: 1px 5px;

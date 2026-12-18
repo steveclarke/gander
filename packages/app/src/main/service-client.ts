@@ -15,7 +15,7 @@ export interface ServiceClient {
   uncheckChangedFile(repoId: string, prNumber: number, expected: ConditionalUncheck): Promise<FileCheckoff | null>;
   putFileStates(repoId: string, prNumber: number, inputs: PutFileState[], onSaved?: (files: FileCheckoff[]) => void): Promise<FileCheckoff[]>;
   listNotes(repoId: string, prNumber: number): Promise<Note[]>;
-  addNote(repoId: string, prNumber: number, input: NewNote): Promise<Note>;
+  addNote(repoId: string, prNumber: number, input: NewNote, beforeSend?: () => void): Promise<Note>;
   updateNote(repoId: string, prNumber: number, id: number, input: UpdateNote): Promise<Note>;
   deleteNote(repoId: string, prNumber: number, id: number): Promise<void>;
   setPrContext(repoId: string, prNumber: number, context: PrContext): Promise<void>;
@@ -117,6 +117,7 @@ export function createServiceClient(connection: Connection): ServiceClient {
     body?: unknown,
     options: {
       allowBeforeRecoveryRead?: boolean;
+      beforeSend?: () => void;
       reviewKey?: string;
       onConflict?: (body: unknown) => unknown;
       onNotFound?: () => unknown;
@@ -134,6 +135,7 @@ export function createServiceClient(connection: Connection): ServiceClient {
     // how every body-less DELETE failed.
     const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
     if (body !== undefined) headers["Content-Type"] = "application/json";
+    options.beforeSend?.();
     let res: Response;
     try {
       res = await fetch(`${baseUrl}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -240,9 +242,9 @@ export function createServiceClient(connection: Connection): ServiceClient {
       const path = `${reviewPath(repoId, prNumber)}/notes`;
       return validate(NoteSchema.array(), path, await req("GET", path));
     },
-    addNote: async (repoId, prNumber, input) => {
+    addNote: async (repoId, prNumber, input, beforeSend) => {
       const path = `${reviewPath(repoId, prNumber)}/notes`;
-      return validate(NoteSchema, path, await req("POST", path, input, { reviewKey: reviewKey(repoId, prNumber) }));
+      return validate(NoteSchema, path, await req("POST", path, input, { reviewKey: reviewKey(repoId, prNumber), beforeSend }));
     },
     updateNote: async (repoId, prNumber, id, input) => {
       const path = `${reviewPath(repoId, prNumber)}/notes/${id}`;
