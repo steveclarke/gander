@@ -1,6 +1,6 @@
 import { connect } from "node:net";
 import { execFile } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,9 +31,9 @@ beforeEach(async () => {
 afterEach(() => { stop(); rmSync(dir, { recursive: true, force: true }); });
 
 /** A real client over the real socket — the same round trip bin/gander makes. */
-function send(argv: string[]): Promise<unknown> {
+function send(argv: string[], endpoint = socketPath): Promise<unknown> {
   return new Promise((resolve, reject) => {
-    const socket = connect(socketPath, () => socket.write(`${JSON.stringify({ argv })}\n`));
+    const socket = connect(endpoint, () => socket.write(`${JSON.stringify({ argv })}\n`));
     let out = "";
     socket.setEncoding("utf8");
     socket.on("data", (chunk: string) => { out += chunk; });
@@ -102,9 +102,20 @@ describe("open server", () => {
   });
 
   it.skipIf(process.platform === "win32")("takes over a socket file a crashed run left behind", async () => {
-    const second = await startOpenServer({ socketPath, onTarget: (t) => { delivered.push(t); } });
+    const stale = join(dir, "stale.sock");
+    writeFileSync(stale, "");
+    const second = await startOpenServer({ socketPath: stale, onTarget: (t) => { delivered.push(t); } });
+    try {
+      await send(["--repo", "acme/atlas"], stale);
+      expect(delivered).toEqual([{ repoId: "acme/atlas", prNumber: null }]);
+    } finally {
+      second();
+    }
+  });
+
+  it("refuses to take the socket from a copy that is still running", async () => {
+    await expect(startOpenServer({ socketPath, onTarget: () => {} })).rejects.toThrow(/already listening/);
     await send(["--repo", "acme/atlas"]);
     expect(delivered).toHaveLength(1);
-    second();
   });
 });
