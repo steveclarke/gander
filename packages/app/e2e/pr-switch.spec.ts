@@ -215,6 +215,7 @@ test("keeps separate drafts across cached failures, modes, and command-line targ
     await expect(composer).toContainText("a.rb:1");
 
     await page.getByRole("button", { name: "Explorer", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Refresh local changes" })).toBeEnabled();
     await expect(composer).toHaveCount(0);
     await review.workbench.openPullRequests();
     await expect(title).toContainText(first.title);
