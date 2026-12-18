@@ -129,6 +129,7 @@ function select(prNumber: number): void {
 }
 .stack-group .sw-item { padding-inline: 10px; }
 .sw-item:hover { background: var(--hover-background); }
+.sw-item[aria-selected="true"] { background: var(--selection-background); }
 .sw-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .sw-item .num { font: 12px var(--mono); color: var(--muted-foreground); }
 .member-stack-position { flex: none; width: 35px; }

@@ -106,8 +106,10 @@ test("selects immediately, shows cached files while refreshing, and keeps the la
   world.github.beforeDetails = (_repo, number) => number === first.number ? gate.wait : undefined;
   const listCalls = world.github.requestsFor(first.repoId);
   try {
+    const unselectedBackground = await firstRow.evaluate((row) => getComputedStyle(row).backgroundColor);
     const selectedMs = await timeFromClick(firstRow, '.sw-item[aria-selected="true"]');
     expect(selectedMs).toBeLessThan(100);
+    expect(await firstRow.evaluate((row) => getComputedStyle(row).backgroundColor)).not.toBe(unselectedBackground);
     await expect.poll(() => world.github.detailRequestsFor(first.repoId, first.number)).toBe(1);
     await secondRow.click();
     await expect(review.file("second.txt")).toBeVisible();
