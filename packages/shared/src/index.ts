@@ -199,6 +199,8 @@ export interface ChangedFile {
 export interface PrFile extends ChangedFile {
   /** Service state the displayed checkoff was based on. */
   checkoff?: FileCheckoff | null;
+  /** A newer mismatched checkoff was observed without reloading the diff. */
+  checkoffStale?: boolean;
   checked: boolean;
   changedSince: boolean;
 }

@@ -752,3 +752,57 @@ it("keeps newer state when a stale displayed diff is checked in another client",
   expect(storage.getReview(repo, 1).files).toEqual([current]);
   expect(storage.getSnapshot(repo, 1, "a.rb")).toEqual(snapshot);
 });
+
+it("refuses a retained closed diff after the base moves without changing the PR head", async () => {
+  const repo = "acme/atlas";
+  await advanceReviewedFile();
+  let closed = false;
+  const old = createRealReviewer({
+    git: createGitEngine(clonesRoot),
+    service: createServiceClient(() => ({ url: `http://127.0.0.1:${port}`, token: "t" })),
+    listPrs: async () => [],
+    getPr: async () => ({ pr: await currentPr(fixture), ...(closed ? { closedAs: "closed" as const } : {}) }),
+    enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "old-machine",
+  });
+  const original = await old.openPr(repo, 1);
+  await fixture.git(["merge", "--ff-only", "feature~1"]);
+  const latest = await reviewer.openPr(repo, 1);
+  expect(latest.pr.headSha).toBe(original.pr.headSha);
+  expect(latest.files.find(file => file.path === "a.rb")?.baseHash).not.toBe(original.files.find(file => file.path === "a.rb")?.baseHash);
+  await reviewer.setChecked(repo, 1, "a.rb", true);
+  const current = storage.getReview(repo, 1).files;
+  closed = true;
+  await old.refreshPr(repo, 1);
+  await expect(old.setChecked(repo, 1, "a.rb", true)).rejects.toThrow(/displayed diff/);
+  expect(storage.getReview(repo, 1).files).toEqual(current);
+});
+
+it("refuses a second tick on an obsolete diff after a conflict until the diff reloads", async () => {
+  const repo = "acme/atlas";
+  let listed = await currentPr(fixture);
+  const old = createReviewer({
+    git: createGitEngine(join(clonesRoot, "old")),
+    service: createServiceClient(() => ({ url: `http://127.0.0.1:${port}`, token: "t" })),
+    listPrs: async () => [listed],
+    enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "old-machine",
+  });
+  await old.openPr(repo, 1);
+  await advanceReviewedFile();
+  await reviewer.openPr(repo, 1);
+  await reviewer.setChecked(repo, 1, "a.rb", true);
+  const current = storage.getReview(repo, 1).files;
+  const first = await old.setChecked(repo, 1, "a.rb", true);
+  expect(first.checkoffError).toContain("changed elsewhere");
+  await expect(old.setChecked(repo, 1, "a.rb", true)).rejects.toThrow(/refresh|reload/i);
+  expect(storage.getReview(repo, 1).files).toEqual(current);
+  // A refresh that still sees a lagging GitHub listing must not make the old
+  // diff writable either.
+  await old.refreshPr(repo, 1);
+  await expect(old.setChecked(repo, 1, "a.rb", true)).rejects.toThrow(/reload/i);
+  expect(storage.getReview(repo, 1).files).toEqual(current);
+  listed = await currentPr(fixture);
+  await old.refreshPr(repo, 1);
+  await old.setChecked(repo, 1, "a.rb", false);
+  expect((await old.setChecked(repo, 1, "a.rb", true)).view.files.find(file => file.path === "a.rb")?.checked).toBe(true);
+  expect((await old.setChecked(repo, 1, "b.rb", true)).view.files.find(file => file.path === "b.rb")?.checked).toBe(true);
+});

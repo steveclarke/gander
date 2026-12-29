@@ -133,7 +133,11 @@ refused with status 409 and a JSON body such as:
 `current` is the current stored checkoff, or null for a missing row. No
 snapshots, notes or checkoffs in the rejected request change. Earlier successful
 batches remain saved. The app displays the returned state, reports the conflict,
-and stops the action without retrying. Omission of `expected` preserves the
+and stops the action without retrying. A conflict against a different snapshot
+requires reloading the diff before another tick. When replacing a different
+snapshot, an open review verifies the displayed head and base against the Git
+remote. A closed review whose retained base or head is obsolete stays read-only.
+Omission of `expected` preserves the
 legacy unconditional write. Clients send it only to servers advertising 0.11.2
 or later in the 0.11 series. Older apps and older services therefore continue
 ordinary writes without stale-check protection.
