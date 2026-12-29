@@ -1,3 +1,4 @@
+import { createServiceClient } from "../src/main/service-client.js";
 import type { Page } from "@playwright/test";
 import type { GanderApi } from "../src/api.js";
 import { test, expect } from "./fixtures/test.js";
@@ -138,4 +139,28 @@ test("recovers a renderer that did not observe the shared client's outage", asyn
   await pollServiceHealth(app.page);
   await expect(check).toHaveAttribute("aria-checked", "false");
   await review.checkFile("b.rb");
+});
+
+test("a stale window shows a checkoff saved by another client without overwriting it", async ({ world }) => {
+  const repository = await world.addRepository({ repoId: "acme/conditional-check" });
+  const app = await world.launch();
+  await controlRecoveryPolls(app.page);
+  const review = new ReviewDriver(app.page);
+  await review.open(repository.title);
+  const displayed = await app.page.evaluate(
+    ({ repoId, number }) => (window as unknown as { gander: GanderApi }).gander.cachedPr(repoId, number),
+    { repoId: repository.repoId, number: repository.number },
+  );
+  const file = displayed!.files.find(file => file.path === "a.rb")!;
+  const other = createServiceClient(() => ({ url: world.serviceUrl, token: world.serviceToken }));
+  const saved = await other.putFileState(repository.repoId, repository.number, {
+    checked: true, path: file.path, baseHash: file.baseHash, headHash: file.headHash,
+    baseContent: file.baseContent, headContent: file.headContent, machine: "other-client", expected: null,
+  });
+  const checkbox = review.file("a.rb").getByRole("checkbox");
+  await expect(checkbox).toHaveAttribute("aria-checked", "false");
+  await checkbox.click();
+  await expect(app.page.locator(".error-banner")).toContainText("changed elsewhere");
+  await expect(checkbox).toHaveAttribute("aria-checked", "true");
+  expect((await other.getReview(repository.repoId, repository.number)).files).toEqual([saved]);
 });

@@ -1,7 +1,7 @@
 import type { FileCheckoff, NewNote, PrFile, PrListItem, PrSummary, PrView, ReviewState, UpdateNote, PutFileState } from "@gander/shared";
 import type { PullRequestDetails } from "./github.js";
 import type { GitEngine } from "./git.js";
-import { ServiceConnectionError, type ServiceClient } from "./service-client.js";
+import { CheckConflictError, ServiceConnectionError, type ServiceClient } from "./service-client.js";
 import { OUTDATED_TERMINAL_DIFF, STALE_SERVICE_DATA_WRITE_ERROR } from "../service-errors.js";
 import type { ImagePreview, ImageSide } from "../image-preview.js";
 
@@ -19,8 +19,8 @@ export interface Reviewer {
   cachedPr(repoId: string, prNumber: number): PrView | null;
   openPr(repoId: string, prNumber: number): Promise<PrView>;
   refreshPr(repoId: string, prNumber: number): Promise<PrView>;
-  setChecked(repoId: string, prNumber: number, path: string, checked: boolean): Promise<CheckoffResult>;
-  setCheckedMany(repoId: string, prNumber: number, paths: string[], checked: boolean): Promise<CheckoffResult>;
+  setChecked(repoId: string, prNumber: number, path: string, checked: boolean, displayed?: PrFile[]): Promise<CheckoffResult>;
+  setCheckedMany(repoId: string, prNumber: number, paths: string[], checked: boolean, displayed?: PrFile[]): Promise<CheckoffResult>;
   captureNote(repoId: string, prNumber: number, target: Pick<NewNote, "path" | "line">): Omit<NewNote, "text">;
   addNote(repoId: string, prNumber: number, input: NewNote, beforeSend?: () => void): Promise<PrView>;
   updateNote(repoId: string, prNumber: number, id: number, input: UpdateNote): Promise<PrView>;
@@ -34,6 +34,7 @@ export interface CheckoffResult {
   view: PrView;
   /** Gander is authoritative, so a GitHub failure is returned beside the saved view. */
   githubError: string | null;
+  checkoffError?: string;
 }
 
 interface CacheEntry {
@@ -52,6 +53,7 @@ function pullRequestRefs(pr: PrSummary): [head: string, base: string] {
 export function createReviewer(deps: ReviewerDeps): Reviewer {
   const cache = new Map<string, CacheEntry>();
   const listedPrs = new Map<string, PrSummary[]>();
+  const writeGenerations = new Map<string, number>();
   const loading = new Map<string, Promise<PrView>>();
   const key = (repoId: string, prNumber: number): string => `${repoId}#${prNumber}`;
 
@@ -94,7 +96,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       const hashesMatch = hasSnapshot && stored.baseHash === file.baseHash && stored.headHash === file.headHash;
       const changedSince = hasSnapshot && !hashesMatch;
       const checked = stored?.checked === true && hashesMatch;
-      return { ...file, checked, changedSince };
+      return { ...file, checked, changedSince, checkoff: stored ?? null };
     });
   }
 
@@ -182,6 +184,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
   async function loadPr(repoId: string, prNumber: number, probe: boolean): Promise<PrView> {
     const id = key(repoId, prNumber);
     const cached = cache.get(id);
+    const generation = writeGenerations.get(id) ?? 0;
     const details = await deps.getPr(repoId, prNumber);
     const { closedAs } = details;
     if (closedAs) {
@@ -194,6 +197,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       cached.view = { ...cached.view, closedAs, diffOutdated };
       const [state, notes] = await readAuthoredState();
       const view = { ...cached.view, notes, files: applyServiceState(cached.view.files, state) };
+      if (generation !== (writeGenerations.get(id) ?? 0)) return loadPr(repoId, prNumber, probe);
       cache.set(id, { ...cached, view, serviceStateFresh: true });
       return view;
     }
@@ -215,6 +219,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       ? applyServiceState(cached.view.files, state)
       : await computeFiles(repoId, pr, clone, base, head, mergeBase, state);
     const view = { pr, files, notes, reviewHeadSha: head };
+    if (generation !== (writeGenerations.get(id) ?? 0)) return loadPr(repoId, prNumber, probe);
     cache.set(id, { view, clone, headSha: head, mergeBase, serviceStateFresh: true });
     return view;
 
@@ -247,37 +252,52 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     return request;
   }
 
-  async function applyChecked(repoId: string, prNumber: number, paths: string[], checked: boolean): Promise<CheckoffResult> {
+  async function applyChecked(repoId: string, prNumber: number, paths: string[], checked: boolean, displayed?: PrFile[]): Promise<CheckoffResult> {
     const entry = requireWritable(repoId, prNumber, { usesDiff: true });
     const { view } = entry;
     const files = paths.map((path) => {
-      const file = view.files.find((candidate) => candidate.path === path);
+      const file = (displayed ?? view.files).find((candidate) => candidate.path === path);
       if (!file) throw new Error(`${path} is not part of PR #${prNumber}`);
       return file;
     });
     const inputs: PutFileState[] = files.map((file) => checked ? {
       checked: true, path: file.path,
       baseHash: file.baseHash, headHash: file.headHash,
-      baseContent: file.baseContent, headContent: file.headContent, machine: deps.machine,
+      baseContent: file.baseContent, headContent: file.headContent, machine: deps.machine, expected: file.checkoff ?? null,
     } : { checked: false, path: file.path });
-    await writeServiceState(entry, () => deps.service.putFileStates(repoId, prNumber, inputs, (saved) => {
-      for (const state of saved) {
-        const file = files.find((candidate) => candidate.path === state.path)!;
-        file.checked = state.checked;
-        if (state.checked) file.changedSince = false;
-      }
-    }));
-
-    if (view.closedAs) return { view, githubError: null };
+    const id = key(repoId, prNumber);
+    const savedPaths: string[] = [];
+    function applySaved(states: Map<string, FileCheckoff | null>) {
+      writeGenerations.set(id, (writeGenerations.get(id) ?? 0) + 1);
+      const latest = cache.get(id) ?? entry;
+      latest.view.files = latest.view.files.map(file => {
+        if (!states.has(file.path)) return file;
+        const state = states.get(file.path);
+        return applyServiceState([file], { files: state ? [state] : [] })[0]!;
+      });
+    }
+    let checkoffError: string | undefined;
+    try {
+      await writeServiceState(entry, () => deps.service.putFileStates(repoId, prNumber, inputs, (saved) => {
+        applySaved(new Map(saved.map(state => [state.path, state])));
+        savedPaths.push(...saved.map(state => state.path));
+      }));
+    } catch (error) {
+      if (!(error instanceof CheckConflictError)) throw error;
+      applySaved(new Map([[error.path, error.current]]));
+      checkoffError = error.message;
+    }
+    const latestView = (cache.get(id) ?? entry).view;
+    if (latestView.closedAs || savedPaths.length === 0) return { view: latestView, githubError: null, checkoffError };
 
     let githubError: string | null = null;
     try {
-      deps.enqueueFilesViewed(view.pr.githubId, files.map(({ path }) => path), checked);
+      deps.enqueueFilesViewed(latestView.pr.githubId, savedPaths, checked);
     } catch (error) {
-      const saved = files.length === 1 ? files[0]!.path : `${files.length} files`;
+      const saved = savedPaths.length === 1 ? savedPaths[0]! : `${savedPaths.length} files`;
       githubError = `${saved} saved as ${checked ? "reviewed" : "unreviewed"} in Gander, but its GitHub Viewed update could not be queued: ${(error as Error).message}`;
     }
-    return { view, githubError };
+    return { view: latestView, githubError, checkoffError };
   }
 
   function requireWritable(repoId: string, prNumber: number, { usesDiff = false } = {}): CacheEntry {
@@ -397,7 +417,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       view.notes = view.notes.filter((q) => q.id !== id);
       return view;
     },
-    setChecked: (repoId, prNumber, path, checked) => applyChecked(repoId, prNumber, [path], checked),
-    setCheckedMany: (repoId, prNumber, paths, checked) => applyChecked(repoId, prNumber, paths, checked),
+    setChecked: (repoId, prNumber, path, checked, displayed) => applyChecked(repoId, prNumber, [path], checked, displayed),
+    setCheckedMany: (repoId, prNumber, paths, checked, displayed) => applyChecked(repoId, prNumber, paths, checked, displayed),
   };
 }

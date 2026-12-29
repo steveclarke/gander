@@ -1,5 +1,5 @@
 {
-  "version": "0.11.1",
+  "version": "0.11.2",
   "routes": [
     "DELETE /api/reviews/:repoId/:prNumber/notes/:id",
     "DELETE /mcp",
@@ -24,6 +24,75 @@
     "TRACE /mcp"
   ],
   "schemas": {
+    "CheckConflictSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "error": {
+          "type": "string"
+        },
+        "current": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "checked": {
+                  "type": "boolean"
+                },
+                "baseHash": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "headHash": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "checkedAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "machine": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "path",
+                "checked",
+                "baseHash",
+                "headHash",
+                "checkedAt",
+                "machine"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "error",
+        "current",
+        "path"
+      ]
+    },
     "CheckoffConflictSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -596,6 +665,57 @@
             "machine": {
               "type": "string",
               "minLength": 1
+            },
+            "expected": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "checked": {
+                      "type": "boolean"
+                    },
+                    "baseHash": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "headHash": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "checkedAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "machine": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "checked",
+                    "baseHash",
+                    "headHash",
+                    "checkedAt",
+                    "machine"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -675,6 +795,57 @@
                   "machine": {
                     "type": "string",
                     "minLength": 1
+                  },
+                  "expected": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "path": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "checked": {
+                            "type": "boolean"
+                          },
+                          "baseHash": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "headHash": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "checkedAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "machine": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "path",
+                          "checked",
+                          "baseHash",
+                          "headHash",
+                          "checkedAt",
+                          "machine"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "required": [

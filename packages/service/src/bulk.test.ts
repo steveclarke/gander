@@ -80,3 +80,33 @@ it("conditionally unchecks a matching file and refuses an identical-content re-c
   expect(storage.getReview("acme/atlas", 1).files).toEqual([saved.json()]);
   expect(storage.getSnapshot("acme/atlas", 1, "a.ts")).toEqual({ baseContent: "before", headContent: "after" });
 });
+
+it.each([false, true])("refuses stale conditional checks (bulk=%s)", async (bulk) => {
+  const headers = { authorization: "Bearer test" };
+  const url = route.replace("/bulk", "");
+  const current = storage.putFileState("acme/atlas", 1, checked("a.ts"));
+  const stale = { ...checked("a.ts"), headHash: "old", expected: null };
+  const response = await server.inject({ method: "PUT", url: bulk ? route : url, headers,
+    payload: bulk ? { files: [{ ...checked("b.ts"), expected: null }, stale] } : stale });
+  expect(response.statusCode).toBe(409);
+  expect(response.json()).toMatchObject({ current });
+  expect(storage.getReview("acme/atlas", 1).files).toEqual([current]);
+});
+
+
+it("accepts matching conditional checks against missing, checked and unchecked rows", async () => {
+  const url = route.replace("/bulk", "");
+  const headers = { authorization: "Bearer test" };
+  const put = (expected: unknown) => server.inject({ method: "PUT", url, headers,
+    payload: { ...checked("a.ts"), expected } });
+  const first = await put(null);
+  expect(first.statusCode).toBe(200);
+  const second = await put(first.json());
+  expect(second.statusCode).toBe(200);
+  const unchecked = storage.putFileState("acme/atlas", 1, { path: "a.ts", checked: false });
+  const third = await put(unchecked);
+  expect(third.statusCode).toBe(200);
+  expect(third.json().checkedAt > second.json().checkedAt).toBe(true);
+  expect((await put(unchecked)).statusCode).toBe(409);
+  expect(storage.getReview("acme/atlas", 1).files).toEqual([third.json()]);
+});

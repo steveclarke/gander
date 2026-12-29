@@ -734,3 +734,21 @@ describe("review pipeline", () => {
     });
   });
 });
+
+
+it("keeps newer state when a stale displayed diff is checked in another client", async () => {
+  const repo = "acme/atlas";
+  const oldView = await reviewer.openPr(repo, 1);
+  await advanceReviewedFile();
+  const latestView = await reviewer.refreshPr(repo, 1);
+  await reviewer.setChecked(repo, 1, "a.rb", true, latestView.files);
+  const current = storage.getReview(repo, 1).files[0]!;
+  const snapshot = storage.getSnapshot(repo, 1, "a.rb");
+
+  const result = await reviewer.setCheckedMany(repo, 1, ["b.rb", "a.rb"], true, oldView.files);
+  expect(result.checkoffError).toContain("changed elsewhere");
+  expect(result.view.files.find(file => file.path === "a.rb")?.checked).toBe(true);
+  expect(result.view.files.find(file => file.path === "b.rb")?.checked).toBe(false);
+  expect(storage.getReview(repo, 1).files).toEqual([current]);
+  expect(storage.getSnapshot(repo, 1, "a.rb")).toEqual(snapshot);
+});

@@ -23,6 +23,15 @@ async function setup(version = SERVICE_VERSION, failBulk: boolean | number = fal
       req.raw.socket.destroy();
     }
   });
+  if (version === "0.11.1") {
+    server.addHook("preValidation", async (req, reply) => {
+      if (req.method !== "PUT") return;
+      const body = req.body as { files?: PutFileState[] };
+      if (body.files?.some(file => "expected" in file)) {
+        await reply.code(400).send({ error: "Unexpected conditional check field" });
+      }
+    });
+  }
   const url = await server.listen({ host: "127.0.0.1", port: 0 });
   cleanup.push(async () => { await server.close(); storage.close(); rmSync(dir, { recursive: true, force: true }); });
   return { client: createServiceClient(() => ({ url, token: "test" })), storage, requests };
@@ -70,4 +79,12 @@ it("reports earlier saved checkoffs when a later batch loses its connection", as
   expect(sizes).toEqual([500]);
   expect(requests).toHaveLength(2);
   expect(storage.getReview("acme/atlas", 1).files).toHaveLength(500);
+});
+
+it("omits conditional fields when writing to a 0.11.1 service", async () => {
+  const { client, storage } = await setup("0.11.1");
+  const input = { ...files[0]!, expected: null };
+  const current = storage.putFileState("acme/atlas", 1, files[0]!);
+  const [saved] = await client.putFileStates("acme/atlas", 1, [input]);
+  expect(saved!.checkedAt! > current.checkedAt!).toBe(true);
 });

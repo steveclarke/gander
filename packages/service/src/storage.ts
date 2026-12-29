@@ -47,6 +47,12 @@ CREATE INDEX IF NOT EXISTS notes_by_review ON notes(review_id);
 CREATE UNIQUE INDEX IF NOT EXISTS note_numbers_by_review ON notes(review_id, review_number);
 `;
 
+export class CheckConflict extends Error {
+  constructor(readonly path: string, readonly current: FileCheckoff | null) {
+    super("Checkoff no longer matches");
+  }
+}
+
 export interface Storage {
   getReview(repoId: string, prNumber: number): ReviewState;
   /** Reviews with file state, fetched together for repository-level progress summaries. */
@@ -112,6 +118,44 @@ export function openStorage(dbPath: string): Storage {
     return row.id;
   };
 
+  function readFileState(repoId: string, prNumber: number, path: string): FileCheckoff | null {
+    const row = db.prepare(`
+      SELECT ${FILE_STATE_COLUMNS} FROM file_states
+      WHERE review_id = (SELECT id FROM reviews WHERE repo_id = ? AND pr_number = ?) AND path = ?
+    `).get(repoId, prNumber, path) as FileStateRow | undefined;
+    return row === undefined ? null : rowToCheckoff(row);
+  }
+
+  function writeFileState(repoId: string, prNumber: number, input: PutFileState): FileCheckoff {
+    const rid = reviewId(repoId, prNumber);
+    if (input.checked) {
+      // checked_at identifies this checkoff even if the same machine saves identical
+      // content twice in one clock tick or the system clock moves backwards.
+      db.prepare(`
+        INSERT INTO file_states (review_id, path, checked, base_hash, head_hash, base_content, head_content, checked_at, machine)
+        VALUES (?, ?, 1, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'), ?)
+        ON CONFLICT(review_id, path) DO UPDATE SET
+          checked = 1, base_hash = excluded.base_hash, head_hash = excluded.head_hash,
+          base_content = excluded.base_content, head_content = excluded.head_content,
+          checked_at = CASE WHEN file_states.checked_at >= excluded.checked_at
+            THEN strftime('%Y-%m-%dT%H:%M:%fZ', file_states.checked_at, '+0.001 seconds')
+            ELSE excluded.checked_at END,
+          machine = excluded.machine
+      `).run(rid, input.path, input.baseHash, input.headHash, pack(input.baseContent), pack(input.headContent), input.machine);
+      // Re-checking a file is the reviewer confirming the agent's work: its addressed
+      // notes become resolved. Open notes survive — they were never answered.
+      db.prepare("UPDATE notes SET state = 'resolved' WHERE review_id = ? AND path = ? AND state = 'addressed'").run(rid, input.path);
+    } else {
+      // Bare un-check: snapshot and hashes are retained as the delta base.
+      db.prepare(`
+        INSERT INTO file_states (review_id, path, checked) VALUES (?, ?, 0)
+        ON CONFLICT(review_id, path) DO UPDATE SET checked = 0
+      `).run(rid, input.path);
+    }
+    const row = db.prepare(`SELECT ${FILE_STATE_COLUMNS} FROM file_states WHERE review_id = ? AND path = ?`).get(rid, input.path) as FileStateRow;
+    return rowToCheckoff(row);
+  }
+
   return {
     getReview(repoId, prNumber) {
       const rid = reviewId(repoId, prNumber);
@@ -137,51 +181,34 @@ export function openStorage(dbPath: string): Storage {
     },
 
     putFileState(repoId, prNumber, input) {
-      const rid = reviewId(repoId, prNumber);
-      if (input.checked) {
-        // checked_at identifies this checkoff even if the same machine saves identical
-        // content twice in one clock tick or the system clock moves backwards.
-        db.prepare(`
-          INSERT INTO file_states (review_id, path, checked, base_hash, head_hash, base_content, head_content, checked_at, machine)
-          VALUES (?, ?, 1, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'), ?)
-          ON CONFLICT(review_id, path) DO UPDATE SET
-            checked = 1, base_hash = excluded.base_hash, head_hash = excluded.head_hash,
-            base_content = excluded.base_content, head_content = excluded.head_content,
-            checked_at = CASE WHEN file_states.checked_at >= excluded.checked_at
-              THEN strftime('%Y-%m-%dT%H:%M:%fZ', file_states.checked_at, '+0.001 seconds')
-              ELSE excluded.checked_at END,
-            machine = excluded.machine
-        `).run(rid, input.path, input.baseHash, input.headHash, pack(input.baseContent), pack(input.headContent), input.machine);
-        // Re-checking a file is the reviewer confirming the agent's work: its addressed
-        // notes become resolved. Open notes survive — they were never answered.
-        db.prepare("UPDATE notes SET state = 'resolved' WHERE review_id = ? AND path = ? AND state = 'addressed'").run(rid, input.path);
-      } else {
-        // Bare un-check: snapshot and hashes are retained as the delta base.
-        db.prepare(`
-          INSERT INTO file_states (review_id, path, checked) VALUES (?, ?, 0)
-          ON CONFLICT(review_id, path) DO UPDATE SET checked = 0
-        `).run(rid, input.path);
-      }
-      const row = db.prepare(`SELECT ${FILE_STATE_COLUMNS} FROM file_states WHERE review_id = ? AND path = ?`).get(rid, input.path) as FileStateRow;
-      return rowToCheckoff(row);
+      return this.putFileStates(repoId, prNumber, [input])[0]!;
     },
 
     putFileStates(repoId, prNumber, inputs) {
-      return db.transaction(() => inputs.map((input) => this.putFileState(repoId, prNumber, input)))();
+      return db.transaction(() => {
+        for (const input of inputs) {
+          if (!input.checked || input.expected === undefined) continue;
+          const stored = readFileState(repoId, prNumber, input.path);
+          const expected = input.expected;
+          if (stored === null ? expected !== null : expected === null ||
+            stored.path !== expected.path || stored.checked !== expected.checked ||
+            stored.baseHash !== expected.baseHash || stored.headHash !== expected.headHash ||
+            stored.checkedAt !== expected.checkedAt || stored.machine !== expected.machine) {
+            throw new CheckConflict(input.path, stored);
+          }
+        }
+        return inputs.map((input) => writeFileState(repoId, prNumber, input));
+      }).immediate();
     },
 
     uncheckIfCurrent(repoId, prNumber, expected) {
       return db.transaction((): ReturnType<Storage["uncheckIfCurrent"]> => {
-        const row = db.prepare(`
-          SELECT ${FILE_STATE_COLUMNS} FROM file_states
-          WHERE review_id = (SELECT id FROM reviews WHERE repo_id = ? AND pr_number = ?) AND path = ?
-        `).get(repoId, prNumber, expected.path) as FileStateRow | undefined;
-        const current = row === undefined ? null : rowToCheckoff(row);
+        const current = readFileState(repoId, prNumber, expected.path);
         if (!current?.checked || current.baseHash !== expected.baseHash || current.headHash !== expected.headHash
           || current.checkedAt !== expected.checkedAt || current.machine !== expected.machine) {
           return { applied: false, current };
         }
-        return { applied: true, current: this.putFileState(repoId, prNumber, { path: expected.path, checked: false }) };
+        return { applied: true, current: writeFileState(repoId, prNumber, { path: expected.path, checked: false }) };
       }).immediate();
     },
 

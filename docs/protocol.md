@@ -2,7 +2,7 @@
 
 The Gander app talks to a review server over HTTP, and agents talk to the same
 server over MCP. This document describes both, for anyone writing a server or a
-client. It describes contract **0.11.1**.
+client. It describes contract **0.11.2**.
 
 The source of truth is the code:
 
@@ -40,7 +40,7 @@ the version it was built for, `SERVICE_VERSION`:
 
 | Server version | The app |
 |---|---|
-| The same, or an earlier patch of 0.11 | Connects. Automatic un-checks are persisted starting with 0.11.1 |
+| The same, or an earlier patch of 0.11 | Connects. Automatic un-checks are persisted starting with 0.11.1; conditional checks start with 0.11.2 |
 | Same major and minor, newer patch | Connects |
 | 0.9.x or 0.10.x | Connects, without the features added since: 0.9 servers get single-file writes instead of batches; servers before 0.11 claim no repositories |
 | Older otherwise | Refuses: "too old for this app" |
@@ -71,12 +71,12 @@ on) bumps the version in the same change, then `bin/contract-snapshot` records i
 
 | Method and path | Body | Answer |
 |---|---|---|
-| `GET /healthz` | | `{"ok": true, "version": "0.11.1"}`, without authentication |
+| `GET /healthz` | | `{"ok": true, "version": "0.11.2"}`, without authentication |
 | `GET /api/repositories/claim?remote=<git remote URL>` | | `{"claimed": true \| false}`; `400` when `remote` is missing |
 | `GET /api/reviews/:repoId` | | `ReviewState[]`: every pull request in the repository with checkoffs |
 | `GET /api/reviews/:repoId/:prNumber` | | `ReviewState` |
-| `PUT /api/reviews/:repoId/:prNumber/files` | `PutFileState` | `FileCheckoff` |
-| `PUT /api/reviews/:repoId/:prNumber/files/bulk` | `{"files": PutFileState[]}` | `FileCheckoff[]` |
+| `PUT /api/reviews/:repoId/:prNumber/files` | `PutFileState` | `FileCheckoff`, or `409 CheckConflict` |
+| `PUT /api/reviews/:repoId/:prNumber/files/bulk` | `{"files": PutFileState[]}` | `FileCheckoff[]`, or `409 CheckConflict` |
 | `PATCH /api/reviews/:repoId/:prNumber/files` | `ConditionalUncheck` | `FileCheckoff`, or `409 CheckoffConflict` |
 | `GET /api/reviews/:repoId/:prNumber/snapshot?path=<file path>` | | `{"baseContent", "headContent"}`, both `null` when the file was never reviewed |
 | `PUT /api/reviews/:repoId/:prNumber/context` | `PrContext` | `204` |
@@ -117,6 +117,26 @@ body first and writes nothing when any entry is invalid (`400`). Entries apply i
 order, so a repeated path takes its last entry. The answer has one `FileCheckoff`
 per entry, in input order. A client splits larger sets at 500 entries and before
 the body passes 16 MiB, and shows a file as saved only after its batch succeeds.
+
+From 0.11.2, a check (`checked: true`) may include `expected`, the exact
+`FileCheckoff` the displayed diff was based on, or `null` when there was no
+stored row. The server compares all six fields against the stored row, including
+the checked flag and exact serialized timestamp, before changing any state.
+Every supplied precondition in a bulk request compares against the state
+at the start of that transaction. If any differs, the entire request is
+refused with status 409 and a JSON body such as:
+
+```json
+{ "error": "Checkoff no longer matches", "path": "src/app.ts", "current": null }
+```
+
+`current` is the current stored checkoff, or null for a missing row. No
+snapshots, notes or checkoffs in the rejected request change. Earlier successful
+batches remain saved. The app displays the returned state, reports the conflict,
+and stops the action without retrying. Omission of `expected` preserves the
+legacy unconditional write. Clients send it only to servers advertising 0.11.2
+or later in the 0.11 series. Older apps and older services therefore continue
+ordinary writes without stale-check protection.
 
 ### Reconciling changed files
 

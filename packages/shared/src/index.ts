@@ -13,7 +13,7 @@ import { z } from "zod";
  *
  * Not the app's release version: releases happen far more often than the contract moves.
  */
-export const SERVICE_VERSION = "0.11.1";
+export const SERVICE_VERSION = "0.11.2";
 
 export const FileStatusSchema = z.enum(["A", "M", "D", "R"]);
 export type FileStatus = z.infer<typeof FileStatusSchema>;
@@ -38,6 +38,8 @@ export const CheckoffConflictSchema = z.object({
   current: FileCheckoffSchema.nullable(),
 });
 
+export const CheckConflictSchema = CheckoffConflictSchema.extend({ path: z.string().min(1) });
+
 export const ReviewStateSchema = z.object({
   repoId: z.string().regex(/^[^/]+\/[^/]+$/),
   prNumber: z.number().int().positive(),
@@ -54,6 +56,7 @@ export const PutFileStateSchema = z.discriminatedUnion("checked", [
     baseContent: z.string().nullable(),
     headContent: z.string().nullable(),
     machine: z.string().min(1),
+    expected: FileCheckoffSchema.nullable().optional(),
   }),
   z.object({ checked: z.literal(false), path: z.string().min(1) }),
 ]);
@@ -194,6 +197,8 @@ export interface ChangedFile {
 }
 
 export interface PrFile extends ChangedFile {
+  /** Service state the displayed checkoff was based on. */
+  checkoff?: FileCheckoff | null;
   checked: boolean;
   changedSince: boolean;
 }

@@ -1,3 +1,4 @@
+import { CheckConflict } from "./storage.js";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import type { ZodError } from "zod";
 import { type ClaimScope, claimsRemote, ConditionalUncheckSchema, NewNoteSchema, PrContextSchema, PutFileStateSchema, PutFileStatesSchema, UpdateNoteSchema } from "@gander/shared";
@@ -87,7 +88,12 @@ export function buildServer(opts: {
       if (prNumber === undefined) return;
       const parsed = PutFileStateSchema.safeParse(req.body);
       if (!parsed.success) return badRequest(reply, parsed.error);
-      return opts.storage.putFileState(req.params.repoId, prNumber, parsed.data);
+      try {
+        return opts.storage.putFileState(req.params.repoId, prNumber, parsed.data);
+      } catch (error) {
+        if (error instanceof CheckConflict) return reply.code(409).send({ error: error.message, path: error.path, current: error.current });
+        throw error;
+      }
     },
   );
 
@@ -99,7 +105,12 @@ export function buildServer(opts: {
       if (prNumber === undefined) return;
       const parsed = PutFileStatesSchema.safeParse(req.body);
       if (!parsed.success) return badRequest(reply, parsed.error);
-      return opts.storage.putFileStates(req.params.repoId, prNumber, parsed.data.files);
+      try {
+        return opts.storage.putFileStates(req.params.repoId, prNumber, parsed.data.files);
+      } catch (error) {
+        if (error instanceof CheckConflict) return reply.code(409).send({ error: error.message, path: error.path, current: error.current });
+        throw error;
+      }
     },
   );
 

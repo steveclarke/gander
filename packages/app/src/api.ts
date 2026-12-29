@@ -1,6 +1,6 @@
 import type { ReviewServer } from "./main/config.js";
 import type { ServerChoiceRequest } from "./main/server-choice.js";
-import type { LocalFile, LocalFileEntry, LocalView, LocalWorktree, NewNote, OpenTarget, PrListItem, PrView, RepoEntry, UpdateNote } from "@gander/shared";
+import type { LocalFile, LocalFileEntry, LocalView, LocalWorktree, NewNote, OpenTarget, PrListItem, PrFile, PrView, RepoEntry, UpdateNote } from "@gander/shared";
 import type { AppSettings } from "./settings.js";
 import type { ThemeId } from "./themes.js";
 import type { ConnectionCheck, ServiceStatus } from "./main/connection.js";
@@ -64,8 +64,8 @@ export interface GanderApi {
   serviceStatus(repoId?: string): Promise<ServiceStatus>;
   cachedPr(repoId: string, prNumber: number): Promise<PrView | null>;
   openPr(repoId: string, prNumber: number): Promise<PrView>;
-  setChecked(repoId: string, prNumber: number, path: string, checked: boolean, reviewSessionId?: string): Promise<CheckoffResult>;
-  setCheckedMany(repoId: string, prNumber: number, paths: string[], checked: boolean, reviewSessionId?: string): Promise<CheckoffResult>;
+  setChecked(repoId: string, prNumber: number, path: string, checked: boolean, reviewSessionId?: string, displayed?: PrFile[]): Promise<CheckoffResult>;
+  setCheckedMany(repoId: string, prNumber: number, paths: string[], checked: boolean, reviewSessionId?: string, displayed?: PrFile[]): Promise<CheckoffResult>;
   refreshPr(repoId: string, prNumber: number, reviewSessionId?: string): Promise<PrView>;
   reviewedSnapshot(repoId: string, prNumber: number, path: string, reviewSessionId?: string): Promise<string | null>;
   imagePreview(repoId: string, prNumber: number, path: string, reviewSessionId?: string): Promise<ImagePreview>;
