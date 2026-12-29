@@ -806,3 +806,118 @@ it("refuses a second tick on an obsolete diff after a conflict until the diff re
   expect((await old.setChecked(repo, 1, "a.rb", true)).view.files.find(file => file.path === "a.rb")?.checked).toBe(true);
   expect((await old.setChecked(repo, 1, "b.rb", true)).view.files.find(file => file.path === "b.rb")?.checked).toBe(true);
 });
+
+async function advanceUnrelatedBase(): Promise<void> {
+  await fixture.git(["checkout", "main"]);
+  writeFileSync(join(fixture.dir, "unchanged.txt"), "another PR changed this file\n");
+  await fixture.git(["commit", "-am", "unrelated base change"]);
+}
+
+it("keeps a closed review writable when the base tip moved but the merge base did not", async () => {
+  const repo = "acme/atlas";
+  let closed = false;
+  const old = createRealReviewer({
+    git: createGitEngine(clonesRoot),
+    service: createServiceClient(() => ({ url: `http://127.0.0.1:${port}`, token: "t" })),
+    listPrs: async () => [],
+    getPr: async () => ({ pr: await currentPr(fixture), ...(closed ? { closedAs: "merged" as const } : {}) }),
+    enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "old-machine",
+  });
+  const original = await old.openPr(repo, 1);
+  const before = await fixture.git(["merge-base", "main", "feature"]);
+  await advanceUnrelatedBase();
+  expect((await currentPr(fixture)).baseSha).not.toBe(original.pr.baseSha);
+  expect(await fixture.git(["merge-base", "main", "feature"])).toBe(before);
+  closed = true;
+  const retained = await old.refreshPr(repo, 1);
+  expect(retained.diffOutdated).toBe(false);
+  const { view } = await old.setChecked(repo, 1, "a.rb", true);
+  expect(view.files.find(file => file.path === "a.rb")?.checked).toBe(true);
+});
+
+it("rechecks a changed file in one click after an unrelated base tip advance", async () => {
+  const repo = "acme/atlas";
+  await reviewer.openPr(repo, 1);
+  await reviewer.setChecked(repo, 1, "a.rb", true);
+  await advanceReviewedFile();
+  const displayed = await reviewer.refreshPr(repo, 1);
+  const file = displayed.files.find(file => file.path === "a.rb")!;
+  expect(file.changedSince).toBe(true);
+  await advanceUnrelatedBase();
+  const { view } = await reviewer.setChecked(repo, 1, "a.rb", true, displayed.files);
+  expect(view.files.find(file => file.path === "a.rb")?.checked).toBe(true);
+  expect(storage.getReview(repo, 1).files[0]).toMatchObject({ checked: true, baseHash: file.baseHash, headHash: file.headHash });
+});
+
+
+it("keeps unrelated closed files writable when the recorded base cannot be fetched", async () => {
+  const repo = "acme/atlas";
+  let closed = false;
+  const old = createRealReviewer({
+    git: createGitEngine(join(clonesRoot, "old")),
+    service: createServiceClient(() => ({ url: `http://127.0.0.1:${port}`, token: "t" })),
+    listPrs: async () => [],
+    getPr: async () => {
+      const pr = await currentPr(fixture);
+      return closed ? { pr: { ...pr, baseSha: "0".repeat(40) }, closedAs: "closed" as const } : { pr };
+    },
+    enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "old-machine",
+  });
+  await advanceReviewedFile();
+  await old.openPr(repo, 1);
+  // Advance the base into the feature ancestry without changing the head.
+  await fixture.git(["merge", "--ff-only", "feature~1"]);
+  await reviewer.openPr(repo, 1);
+  await reviewer.setChecked(repo, 1, "a.rb", true);
+  const current = storage.getReview(repo, 1).files[0];
+  closed = true;
+  const retained = await old.refreshPr(repo, 1);
+  expect(retained.diffOutdated).toBe(false);
+  expect(retained.files.find(file => file.path === "a.rb")?.checkoffStale).toBe(true);
+  await expect(old.setChecked(repo, 1, "a.rb", true)).rejects.toThrow(/reload/i);
+  expect(storage.getReview(repo, 1).files[0]).toEqual(current);
+  // b.rb is no longer in the new diff, but nobody has reviewed it.
+  expect((await old.setChecked(repo, 1, "b.rb", true)).view.files.find(file => file.path === "b.rb")?.checked).toBe(true);
+});
+
+it("guards a mismatched newer snapshot when a lagging listing cannot be verified", async () => {
+  const repo = "acme/atlas";
+  const listed = await currentPr(fixture);
+  const git = createGitEngine(join(clonesRoot, "old"));
+  const old = createReviewer({
+    git: { ...git, remoteRefs: (clone, refs) => git.remoteRefs(join(clone, "missing"), refs) },
+    service: createServiceClient(() => ({ url: `http://127.0.0.1:${port}`, token: "t" })),
+    listPrs: async () => [listed],
+    enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "old-machine",
+  });
+  await old.openPr(repo, 1);
+  await advanceReviewedFile();
+  await reviewer.openPr(repo, 1);
+  await reviewer.setChecked(repo, 1, "a.rb", true);
+  const current = storage.getReview(repo, 1).files[0];
+  const retained = await old.refreshPr(repo, 1);
+  expect(retained.files.find(file => file.path === "a.rb")?.changedSince).toBe(true);
+  await expect(old.setChecked(repo, 1, "a.rb", true)).rejects.toThrow(/could not verify git refs/i);
+  expect(storage.getReview(repo, 1).files[0]).toEqual(current);
+  expect((await old.setChecked(repo, 1, "b.rb", true)).view.files.find(file => file.path === "b.rb")?.checked).toBe(true);
+});
+
+it("rechecks a previously verified changed diff when Git refs become unavailable", async () => {
+  const repo = "acme/atlas";
+  let remoteAvailable = true;
+  const git = createGitEngine(clonesRoot);
+  const client = createReviewer({
+    git: { ...git, remoteRefs: (clone, refs) => git.remoteRefs(remoteAvailable ? clone : join(clone, "missing"), refs) },
+    service: createServiceClient(() => ({ url: `http://127.0.0.1:${port}`, token: "t" })),
+    listPrs: async () => [await currentPr(fixture)],
+    enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "verified-machine",
+  });
+  await client.openPr(repo, 1);
+  await client.setChecked(repo, 1, "a.rb", true);
+  await advanceReviewedFile();
+  const displayed = await client.refreshPr(repo, 1);
+  expect(displayed.files.find(file => file.path === "a.rb")?.changedSince).toBe(true);
+  expect(storage.getReview(repo, 1).files[0]?.checked).toBe(false);
+  remoteAvailable = false;
+  expect((await client.setChecked(repo, 1, "a.rb", true, displayed.files)).view.files.find(file => file.path === "a.rb")?.checked).toBe(true);
+});

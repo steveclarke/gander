@@ -136,7 +136,14 @@ batches remain saved. The app displays the returned state, reports the conflict,
 and stops the action without retrying. A conflict against a different snapshot
 requires reloading the diff before another tick. When replacing a different
 snapshot, an open review verifies the displayed head and base against the Git
-remote. A closed review whose retained base or head is obsolete stays read-only.
+remote and refreshes if they move. If the selected file hashes still match, the
+check can proceed with its original precondition. If Git refs cannot be read,
+a previously verified snapshot can still be replaced conditionally. A
+mismatched snapshot whose relation to the displayed diff was never verified
+requires a refresh because a lagging listing may have shown an older diff.
+A closed review whose recorded
+head or merge base differs from the retained diff stays read-only. When its
+historical merge base cannot be determined, conflicting files remain guarded.
 Omission of `expected` preserves the
 legacy unconditional write. Clients send it only to servers advertising 0.11.2
 or later in the 0.11 series. Older apps and older services therefore continue

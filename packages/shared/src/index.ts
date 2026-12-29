@@ -201,6 +201,8 @@ export interface PrFile extends ChangedFile {
   checkoff?: FileCheckoff | null;
   /** A newer mismatched checkoff was observed without reloading the diff. */
   checkoffStale?: boolean;
+  /** This mismatched snapshot was read before the displayed Git revision was verified. */
+  checkoffBasisVerified?: boolean;
   checked: boolean;
   changedSince: boolean;
 }

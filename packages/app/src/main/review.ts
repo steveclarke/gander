@@ -82,6 +82,13 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     }
   }
 
+  function sameCheckoff(left: FileCheckoff | null | undefined, right: FileCheckoff | null | undefined): boolean {
+    if (!left || !right) return !left && !right;
+    return left.path === right.path && left.checked === right.checked &&
+      left.baseHash === right.baseHash && left.headHash === right.headHash &&
+      left.checkedAt === right.checkedAt && left.machine === right.machine;
+  }
+
   /** Re-derives checked/changedSince for the already-fetched `files` against the latest service state, without re-reading any blobs. */
   function applyServiceState(files: PrFile[], state: { files: FileCheckoff[] }, retainBasis = false): PrFile[] {
     const byPath = new Map<string, FileCheckoff>(state.files.map((f) => [f.path, f]));
@@ -98,13 +105,12 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       const changedSince = hasSnapshot && !hashesMatch;
       const checked = stored?.checked === true && hashesMatch;
       const prior = file.checkoff;
-      const basisChanged = stored !== undefined && (prior?.checkedAt !== stored.checkedAt ||
-        prior.checked !== stored.checked || prior.baseHash !== stored.baseHash ||
-        prior.headHash !== stored.headHash || prior.machine !== stored.machine);
+      const basisChanged = !sameCheckoff(prior, stored);
       // A retained or conflicted diff has not been recomputed against a newer
       // snapshot. Show the newer state, but do not grant permission to replace it.
       const checkoffStale = retainBasis && changedSince && (file.checkoffStale || basisChanged);
-      return { ...file, checked, changedSince, checkoffStale, checkoff: checkoffStale ? prior ?? null : stored ?? null };
+      const checkoffBasisVerified = changedSince && !basisChanged && !checkoffStale && file.checkoffBasisVerified;
+      return { ...file, checked, changedSince, checkoffStale, checkoffBasisVerified, checkoff: checkoffStale ? prior ?? null : stored ?? null };
     });
   }
 
@@ -165,7 +171,18 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       if (saved) current.set(expected.path, saved);
       else current.delete(expected.path);
     }
-    return applyServiceState(raw, { files: [...current.values()] });
+    const reconciled = applyServiceState(raw, { files: [...current.values()] });
+    const original = new Map(state.files.map(file => [file.path, file]));
+    return reconciled.map(file => {
+      const before = original.get(file.path);
+      const after = file.checkoff;
+      // The remote matched the displayed revision after we read the original
+      // row. A successful uncheck changes only its checked flag; a conflict
+      // that returns a newer snapshot cannot inherit that verification.
+      const verified = file.changedSince && before && after &&
+        sameCheckoff({ ...before, checked: after.checked }, after);
+      return { ...file, checkoffBasisVerified: Boolean(verified) };
+    });
   }
 
   async function recordContext(repoId: string, pr: PrSummary): Promise<void> {
@@ -189,6 +206,25 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     await Promise.all([write(pr), ...siblings.map(write)]);
   }
 
+  async function closedMergeBaseChanged(entry: CacheEntry, pr: PrSummary): Promise<boolean> {
+    if (entry.baseSha === pr.baseSha) return false;
+    try {
+      let mergeBase: string;
+      try {
+        mergeBase = await deps.git.mergeBase(entry.clone, pr.baseSha, pr.headSha);
+      } catch {
+        await deps.git.fetchCommit(entry.clone, pr.baseSha);
+        mergeBase = await deps.git.mergeBase(entry.clone, pr.baseSha, pr.headSha);
+      }
+      return mergeBase !== entry.mergeBase;
+    } catch (error) {
+      // A historical base commit may be unavailable after a PR closes. Keep
+      // the retained diff readable; a mismatched newer checkoff is guarded per file.
+      console.warn(`Could not determine the recorded merge base for PR #${pr.number}: ${(error as Error).message}`);
+      return false;
+    }
+  }
+
   async function loadPr(repoId: string, prNumber: number, probe: boolean): Promise<PrView> {
     const id = key(repoId, prNumber);
     const cached = cache.get(id);
@@ -202,7 +238,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       // Compare against the SHA that supplied the displayed blobs. The earlier
       // GitHub response may have been behind the Git ref we actually fetched.
       const diffOutdated = cached.headSha !== details.pr.headSha ||
-        cached.baseSha !== details.pr.baseSha || cached.view.pr.baseRef !== details.pr.baseRef;
+        cached.view.pr.baseRef !== details.pr.baseRef || await closedMergeBaseChanged(cached, details.pr);
       cached.view = { ...cached.view, closedAs, diffOutdated };
       const [state, notes] = await readAuthoredState();
       const view = { ...cached.view, notes, files: applyServiceState(cached.view.files, state, true) };
@@ -273,13 +309,28 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       throw new Error("The review changed elsewhere. Reload the diff before changing these checkoffs.");
     }
     if (checked && files.some(file => file.changedSince) && !view.closedAs) {
-      // A PR listing can lag the remote, even after a refresh. Before deliberately
-      // replacing a different snapshot, confirm the displayed diff's refs are current.
+      // The precondition protects the checkoff row, but a lagging listing can
+      // pair a newer snapshot with an obsolete diff. Verify before replacing it.
       const [headRef, baseRef] = pullRequestRefs(view.pr);
       const remote = await verifyRemoteRefs(repoId, entry.clone, [headRef, baseRef]);
-      const matchesDisplayed = files.every(file => view.files.some(current =>
-        current.path === file.path && current.baseHash === file.baseHash && current.headHash === file.headHash));
-      if (!matchesDisplayed || remote?.get(headRef) !== entry.headSha || remote?.get(baseRef) !== entry.baseSha) {
+      const refsKnown = remote?.has(headRef) && remote.has(baseRef);
+      if (!refsKnown && (remote !== null || files.some(file => file.changedSince && !file.checkoffBasisVerified))) {
+        throw new Error("Could not verify Git refs. Reload the diff before replacing a different review snapshot.");
+      }
+      let current = view;
+      if (remote && refsKnown && (remote.get(headRef) !== entry.headSha || remote.get(baseRef) !== entry.baseSha)) {
+        // Fetch the actual refs instead of trusting a possibly lagging GitHub
+        // listing. A new base tip often leaves the selected file's diff intact.
+        // Let an earlier refresh finish before fetching; an old in-flight
+        // answer must not be mistaken for the refresh of these newly read refs.
+        await loading.get(key(repoId, prNumber));
+        await deps.git.fetchPr(entry.clone, prNumber, view.pr.baseRef);
+        current = await openReview(repoId, prNumber, true);
+      }
+      const matchesDisplayed = files.every(file => current.files.some(candidate =>
+        candidate.path === file.path && candidate.baseHash === file.baseHash && candidate.headHash === file.headHash
+          && !candidate.checkoffStale));
+      if (current.diffOutdated || current.serviceStateFresh === false || !matchesDisplayed) {
         throw new Error("The displayed diff may be outdated. Reload the diff before checking these files.");
       }
     }
@@ -301,7 +352,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     }
     let checkoffError: string | undefined;
     try {
-      await writeServiceState(entry, () => deps.service.putFileStates(repoId, prNumber, inputs, (saved) => {
+      await writeServiceState(requireWritable(repoId, prNumber, { usesDiff: true }), () => deps.service.putFileStates(repoId, prNumber, inputs, (saved) => {
         applySaved(new Map(saved.map(state => [state.path, state])));
         savedPaths.push(...saved.map(state => state.path));
       }));
