@@ -849,6 +849,51 @@ it("discards an old server's delayed refresh after the server changes", async ()
   expect(store.view?.files[0]!.checked).toBe(false);
 });
 
+it("replaces the list source on a server change even when reopening the review fails", async () => {
+  const original = { ...prView().pr, reviewProgress: { done: 1, total: 2 } };
+  const replacement = { ...prView().pr, reviewProgress: null };
+  let delayed: Promise<PrListItem[]> | null = null;
+  let newServer = false;
+  let offline = false;
+  const store = createStore(fakeApi({
+    listPrs: async () => {
+      if (!newServer) return delayed ?? [original];
+      if (offline) throw new Error("Destination offline");
+      return [replacement];
+    },
+    openPr: async () => {
+      if (newServer) throw new Error("Cannot reopen review");
+      return prView(["a.rb"]);
+    },
+  }));
+  await store.selectRepo("acme/atlas");
+  await store.openPr(1);
+  expect(store.prs).toEqual([original]);
+  const source = store.prsSourceGeneration;
+  let resolve!: (prs: PrListItem[]) => void;
+  delayed = new Promise((done) => { resolve = done; });
+  const inFlight = store.refreshPrs();
+  expect(store.prsLoading).toBe(true);
+
+  newServer = offline = true;
+  await store.reloadReviewServer();
+  expect(store.prsSourceGeneration).toBeGreaterThan(source);
+  expect(store.prs).toEqual([]);
+  expect(store.prsError).toBe("Destination offline");
+  expect(store.prsLoading).toBe(false);
+  resolve([original]);
+  await inFlight;
+  expect(store.prs).toEqual([]);
+  expect(store.prsError).toBe("Destination offline");
+  expect(store.prsLoading).toBe(false);
+
+  offline = false;
+  await store.refreshPrs();
+  expect(store.prs).toEqual([replacement]);
+  expect(store.prsError).toBeNull();
+  expect(store.prsLoading).toBe(false);
+});
+
 it("does not let a refresh response overwrite a later checkoff", async () => {
   let release!: (view: PrView) => void;
   const store = createStore(fakeApi({

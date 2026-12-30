@@ -49,7 +49,7 @@ function releaseRows(): void {
   pointerInside.value = false;
   rowsUnderPointer.value = null;
 }
-watch(() => props.store.targetRepoId, () => { rowsUnderPointer.value = null; });
+watch(() => props.store.prsSourceGeneration, () => { rowsUnderPointer.value = null; });
 watch(() => props.store.prs, (prs) => {
   if (pointerInside.value && rowsUnderPointer.value === null && prs.length) rowsUnderPointer.value = prs;
 });

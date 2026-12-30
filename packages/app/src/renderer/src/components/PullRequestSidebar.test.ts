@@ -11,6 +11,7 @@ function fakeStore(prsError: string | null): Store {
   return reactive({
     prs: [],
     prsLoading: false,
+    prsSourceGeneration: 0,
     prsError,
     view: null,
     currentRepoId: "acme/atlas",

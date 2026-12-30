@@ -11,6 +11,8 @@ export interface Store {
   repos: RepoEntry[];
   prs: PrListItem[];
   prsLoading: boolean;
+  /** Changes when either the repository or its review server changes. */
+  prsSourceGeneration: number;
   /**
    * Why the latest pull request list request failed, even when the previous list is retained.
    *
@@ -143,6 +145,7 @@ export function createStore(api: GanderApi): Store {
     repos: [],
     prs: [],
     prsLoading: false,
+    prsSourceGeneration: 0,
     prsError: null,
     worktrees: [],
     currentRepoId: null,
@@ -232,10 +235,7 @@ export function createStore(api: GanderApi): Store {
           store.targetRepoId = null;
           store.targetWorktreePath = null;
           store.selectedPrNumber = null;
-          targetContextRequest++;
-          store.prs = [];
-          store.prsLoading = false;
-          store.prsError = null;
+          clearPrSource(false);
           store.worktrees = [];
         }
         store.repos = await api.listRepos();
@@ -327,14 +327,25 @@ export function createStore(api: GanderApi): Store {
       const repoId = store.currentRepoId;
       const prNumber = store.view?.pr.number;
       const generation = ++localContextGeneration;
-      targetContextRequest++; serviceStatusRequest++;
+      const targetRepoId = store.targetRepoId;
+      clearPrSource(targetRepoId !== null);
+      serviceStatusRequest++;
       store.openingPrNumber = null;
       store.view = null;
       store.selectedPrNumber = null;
       if (!store.localView) store.selectedPath = null;
       await withBusy(() => guard(async () => {
-        if (repoId && prNumber !== undefined) await applyOpenedPr(repoId, prNumber, generation);
-        if (generation === localContextGeneration && store.targetRepoId) await loadContexts(store.targetRepoId);
+        // Reopening a review and loading the repository list are independent. A failed
+        // reopen must still leave the new source's list with its own result or error.
+        const results = await Promise.allSettled([
+          repoId && prNumber !== undefined ? applyOpenedPr(repoId, prNumber, generation) : Promise.resolve(),
+          targetRepoId ? loadContexts(targetRepoId) : Promise.resolve(),
+        ]);
+        if (generation !== localContextGeneration) return;
+        const errors = results
+          .filter((result): result is PromiseRejectedResult => result.status === "rejected")
+          .map((result) => (result.reason as Error).message);
+        if (errors.length) throw new Error(errors.join("\n"));
       }));
     },
     async refresh() {
@@ -542,6 +553,14 @@ export function createStore(api: GanderApi): Store {
     return store.localFiles.find((entry) => entry.kind === "file")?.path ?? null;
   }
 
+  function clearPrSource(loading: boolean): void {
+    targetContextRequest++;
+    store.prsSourceGeneration++;
+    store.prs = [];
+    store.prsLoading = loading;
+    store.prsError = null;
+  }
+
   async function loadContexts(repoId: string): Promise<void> {
     if (store.targetRepoId !== repoId) return;
     const request = ++targetContextRequest;
@@ -654,10 +673,7 @@ export function createStore(api: GanderApi): Store {
   async function prepareTargetRepo(repoId: string): Promise<void> {
     if (store.targetRepoId === repoId) return;
     if (store.currentRepoId !== null || store.view !== null || store.localView !== null) await clearLoadedView();
-    targetContextRequest++;
-    store.prs = [];
-    store.prsLoading = true;
-    store.prsError = null;
+    clearPrSource(true);
     store.worktrees = [];
     store.targetRepoId = repoId;
     store.targetWorktreePath = null;
