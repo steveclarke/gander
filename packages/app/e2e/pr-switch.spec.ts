@@ -228,6 +228,7 @@ test("keeps separate drafts across cached failures, modes, and command-line targ
     await expect(draft).toHaveValue(text);
     await world.startService();
     await review.fetchOrigin();
+    await expect(page.getByRole("button", { name: "Fetch origin" })).toBeEnabled();
     await expect(composer.getByRole("button", { name: "Save" })).toBeEnabled();
     await composer.getByRole("button", { name: "Save" }).click();
     await expect(composer).toHaveCount(0);
