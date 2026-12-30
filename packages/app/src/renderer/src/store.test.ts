@@ -551,6 +551,39 @@ describe("store", () => {
     expect(store.prsError).toBeNull();
   });
 
+  it("keeps the target's last list on failure and ignores a late refresh after switching", async () => {
+    const first = { ...prView().pr, title: "First", reviewProgress: null };
+    let failure = false;
+    let late: Promise<PrListItem[]> | null = null;
+    const store = createStore(fakeApi({
+      listPrs: async (repoId) => {
+        if (repoId === "acme/first" && late) return late;
+        if (failure) throw new Error("Offline");
+        return [first];
+      },
+    }));
+    await store.selectRepo("acme/first");
+    failure = true;
+    await store.refreshPrs();
+    expect(store.prs).toEqual([first]);
+    expect(store.prsError).toBe("Offline");
+
+    let resolve!: (prs: PrListItem[]) => void;
+    late = new Promise((done) => { resolve = done; });
+    const pending = store.refreshPrs();
+    await store.selectRepo("acme/second");
+    expect(store.prs).toEqual([]);
+    expect(store.prsError).toBe("Offline");
+    resolve([first]);
+    await pending;
+    expect(store.prs).toEqual([]);
+    expect(store.prsError).toBe("Offline");
+
+    failure = false;
+    await store.refreshPrs();
+    expect(store.prsError).toBeNull();
+  });
+
   it("refreshPrs does nothing when no repository is targeted", async () => {
     let calls = 0;
     const store = createStore(fakeApi({ listPrs: async () => { calls += 1; return []; } }));
