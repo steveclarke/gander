@@ -11,7 +11,7 @@ export interface Store {
   repos: RepoEntry[];
   prs: PrListItem[];
   /**
-   * Why the pull request list is empty, when it is empty because the fetch failed.
+   * Why the latest pull request list request failed, even when the previous list is retained.
    *
    * An empty list is otherwise ambiguous: a repository with nothing open and a repository
    * GitHub would not answer for look identical, and the sidebar states the first as fact.
@@ -128,7 +128,7 @@ export function createStore(api: GanderApi): Store {
   }
 
   function syncCurrentProgress(): void {
-    if (!store.view) return;
+    if (!store.view || store.currentRepoId !== store.targetRepoId) return;
     const item = store.prs.find((pr) => pr.number === store.view?.pr.number);
     if (!item) return;
     const done = store.view.files.filter((file) => file.checked).length;
@@ -541,8 +541,8 @@ export function createStore(api: GanderApi): Store {
   async function loadContexts(repoId: string): Promise<void> {
     const request = ++targetContextRequest;
     const [prs, worktrees] = await Promise.allSettled([api.listPrs(repoId), api.listWorktrees(repoId)]);
-    if (request !== targetContextRequest) return;
-    store.prs = prs.status === "fulfilled" ? prs.value : [];
+    if (request !== targetContextRequest || store.targetRepoId !== repoId) return;
+    if (prs.status === "fulfilled") store.prs = prs.value;
     store.prsError = prs.status === "rejected" ? readable((prs.reason as Error).message) : null;
     store.worktrees = worktrees.status === "fulfilled" ? worktrees.value : [];
     const errors = [prs, worktrees]
@@ -647,6 +647,10 @@ export function createStore(api: GanderApi): Store {
   async function prepareTargetRepo(repoId: string): Promise<void> {
     if (store.targetRepoId === repoId) return;
     if (store.currentRepoId !== null || store.view !== null || store.localView !== null) await clearLoadedView();
+    targetContextRequest++;
+    store.prs = [];
+    store.prsError = null;
+    store.worktrees = [];
     store.targetRepoId = repoId;
     store.targetWorktreePath = null;
     store.selectedPrNumber = null;

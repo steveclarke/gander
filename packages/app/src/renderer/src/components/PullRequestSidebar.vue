@@ -27,14 +27,25 @@ const props = defineProps<{
 defineEmits<{ selectPr: [prNumber: number]; scroll: [] }>();
 
 const reloading = ref(false);
+const pointerInside = ref(false);
 const rowsUnderPointer = shallowRef<PrListItem[] | null>(null);
 const displayedPrs = computed(() => rowsUnderPointer.value ?? props.store.prs);
 
 // Focus refreshes can finish between pointer down and up. Keep the same rows
-// under the pointer until it leaves the list, even if a PR was added or merged.
-function holdRows(): void { rowsUnderPointer.value = props.store.prs; }
-function releaseRows(): void { rowsUnderPointer.value = null; }
-watch(() => props.store.targetRepoId, releaseRows);
+// under the pointer until it leaves the sidebar, since changing the list's
+// height also moves the file checkboxes below it.
+function holdRows(): void {
+  pointerInside.value = true;
+  rowsUnderPointer.value = props.store.prs.length ? props.store.prs : null;
+}
+function releaseRows(): void {
+  pointerInside.value = false;
+  rowsUnderPointer.value = null;
+}
+watch(() => props.store.targetRepoId, () => { rowsUnderPointer.value = null; });
+watch(() => props.store.prs, (prs) => {
+  if (pointerInside.value && rowsUnderPointer.value === null && prs.length) rowsUnderPointer.value = prs;
+});
 const remainingCount = computed(() => props.store.view?.files.filter((file) => !file.checked).length ?? 0);
 const totalFileCount = computed(() => props.store.view?.files.length ?? 0);
 const reviewedCount = computed(() => totalFileCount.value - remainingCount.value);
@@ -48,6 +59,7 @@ async function reload(): Promise<void> {
   reloading.value = true;
   try {
     await props.store.refreshPrs();
+    rowsUnderPointer.value = pointerInside.value && props.store.prs.length ? props.store.prs : null;
   } finally {
     reloading.value = false;
   }
@@ -55,7 +67,7 @@ async function reload(): Promise<void> {
 </script>
 
 <template>
-  <aside class="pull-sidebar" :class="{ 'has-review': store.view && store.currentRepoId === store.targetRepoId }" aria-label="Pull Requests">
+  <aside class="pull-sidebar" :class="{ 'has-review': store.view && store.currentRepoId === store.targetRepoId }" aria-label="Pull Requests" @pointerenter="holdRows" @pointerleave="releaseRows">
     <section class="pull-section">
       <header>
         <h1>Pull Requests</h1>
@@ -68,12 +80,16 @@ async function reload(): Promise<void> {
           title="Refresh pull requests"
           @click="reload"
         ><RefreshCw :size="13" :class="{ spin: reloading }" /></button>
+        <span
+          v-if="displayedPrs.length && store.prsError"
+          class="list-error"
+          role="status"
+          :title="`Could not list pull requests. ${store.prsError}`"
+        >Could not list pull requests. {{ store.prsError }}</span>
       </header>
       <ReviewingList
         v-if="displayedPrs.length"
         :prs="displayedPrs"
-        @pointerenter="holdRows"
-        @pointerleave="releaseRows"
         :selected-pr-number="store.selectedPrNumber"
         @select="$emit('selectPr', $event)"
       />
@@ -127,6 +143,7 @@ h1, h2 { flex: none; margin: 0; color: var(--muted-foreground); font-size: 10px;
 .reload:disabled { opacity: .5; cursor: default; }
 .empty { margin: 0; padding: 12px; color: var(--faint-foreground); font-size: 11px; }
 .empty.failed { color: var(--danger); }
+.list-error { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--danger); font-size: 11px; }
 .remaining-empty { margin: 0; padding: 16px 12px; color: var(--muted-foreground); font-size: 11px; text-align: center; }
 .files-section :deep(.tree.root) { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; }
 .pull-sidebar :deep(.reviewing-list) { padding: 5px 0 8px; }

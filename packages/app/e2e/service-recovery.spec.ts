@@ -96,6 +96,7 @@ test("does not carry the previous repository's pull requests into a failed first
   await page.getByRole("button", { name: "Refresh pull requests" }).click();
   await expect(page.getByText("Could not list pull requests.", { exact: false })).toBeVisible();
   await review.workbench.selectRepository(second.repoId);
+  await review.workbench.openPullRequests();
   await expect(page.locator(".pull-section .empty.failed")).toContainText("Could not list pull requests.");
   await expect(review.pullRequest(first.title)).toHaveCount(0);
   await world.startService();
