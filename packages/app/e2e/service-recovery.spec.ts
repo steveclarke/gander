@@ -64,7 +64,9 @@ test("keeps the files stationary when recovery adds a pull request", async ({ wo
   const listError = page.getByText("Could not list pull requests.", { exact: false });
   await review.open(repository.title);
   const checkbox = review.file("b.rb").getByRole("checkbox");
+  const row = review.pullRequest(repository.title);
   const before = await checkbox.boundingBox();
+  const rowBefore = await row.boundingBox();
   await world.stopService();
   await refresh.click();
   await expect(listError).toBeVisible();
@@ -79,6 +81,10 @@ test("keeps the files stationary when recovery adds a pull request", async ({ wo
   await expect(page.locator(".pull-section header > span").first()).toHaveText("2");
   expect(await checkbox.boundingBox()).toEqual(before);
   await expect(review.pullRequest("New review")).toHaveCount(0);
+  await review.checkFile("b.rb");
+  await expect(row).toContainText("1/2 reviewed");
+  expect(await row.boundingBox()).toEqual(rowBefore);
+  expect(await checkbox.boundingBox()).toEqual(before);
 
   await refresh.click();
   await expect(review.pullRequest("New review")).toBeVisible();
@@ -96,6 +102,7 @@ test("does not carry the previous repository's pull requests into a failed first
   await page.getByRole("button", { name: "Refresh pull requests" }).click();
   await expect(page.getByText("Could not list pull requests.", { exact: false })).toBeVisible();
   await review.workbench.selectRepository(second.repoId);
+  await expect(page.getByRole("button", { name: "Refresh local changes" })).toBeEnabled();
   await review.workbench.openPullRequests();
   await expect(page.locator(".pull-section .empty.failed")).toContainText("Could not list pull requests.");
   await expect(review.pullRequest(first.title)).toHaveCount(0);

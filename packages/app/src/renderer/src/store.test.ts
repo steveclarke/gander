@@ -551,6 +551,27 @@ describe("store", () => {
     expect(store.prsError).toBeNull();
   });
 
+  it("marks a first or switched list as loading until its answer arrives", async () => {
+    let resolve!: (prs: PrListItem[]) => void;
+    let answer = new Promise<PrListItem[]>((done) => { resolve = done; });
+    const store = createStore(fakeApi({ listPrs: async () => answer }));
+    const first = store.selectRepo("acme/first");
+    await Promise.resolve();
+    expect(store.prsLoading).toBe(true);
+    resolve([]);
+    await first;
+    expect(store.prsLoading).toBe(false);
+
+    answer = new Promise((done) => { resolve = done; });
+    const second = store.selectRepo("acme/second");
+    await Promise.resolve();
+    expect(store.prsLoading).toBe(true);
+    expect(store.prs).toEqual([]);
+    resolve([]);
+    await second;
+    expect(store.prsLoading).toBe(false);
+  });
+
   it("keeps the target's last list on failure and ignores a late refresh after switching", async () => {
     const first = { ...prView().pr, title: "First", reviewProgress: null };
     let failure = false;

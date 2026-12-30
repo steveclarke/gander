@@ -29,7 +29,14 @@ defineEmits<{ selectPr: [prNumber: number]; scroll: [] }>();
 const reloading = ref(false);
 const pointerInside = ref(false);
 const rowsUnderPointer = shallowRef<PrListItem[] | null>(null);
-const displayedPrs = computed(() => rowsUnderPointer.value ?? props.store.prs);
+const displayedPrs = computed(() => {
+  if (rowsUnderPointer.value === null) return props.store.prs;
+  const latestByNumber = new Map(props.store.prs.map((pr) => [pr.number, pr]));
+  return rowsUnderPointer.value.map((pr) => {
+    const latest = latestByNumber.get(pr.number);
+    return latest ? { ...pr, reviewProgress: latest.reviewProgress } : pr;
+  });
+});
 
 // Focus refreshes can finish between pointer down and up. Keep the same rows
 // under the pointer until it leaves the sidebar, since changing the list's
@@ -96,6 +103,7 @@ async function reload(): Promise<void> {
       <p v-else-if="store.prsError" class="empty failed" role="status">
         Could not list pull requests. {{ store.prsError }}
       </p>
+      <p v-else-if="store.prsLoading" class="empty" role="status">Loading pull requests…</p>
       <p v-else class="empty">No open pull requests.</p>
     </section>
     <section v-if="store.view && store.currentRepoId === store.targetRepoId" class="files-section">

@@ -10,6 +10,7 @@ import { parentDirectory } from "./paths.js";
 export interface Store {
   repos: RepoEntry[];
   prs: PrListItem[];
+  prsLoading: boolean;
   /**
    * Why the latest pull request list request failed, even when the previous list is retained.
    *
@@ -141,6 +142,7 @@ export function createStore(api: GanderApi): Store {
   const store: Store = reactive({
     repos: [],
     prs: [],
+    prsLoading: false,
     prsError: null,
     worktrees: [],
     currentRepoId: null,
@@ -230,7 +232,9 @@ export function createStore(api: GanderApi): Store {
           store.targetRepoId = null;
           store.targetWorktreePath = null;
           store.selectedPrNumber = null;
+          targetContextRequest++;
           store.prs = [];
+          store.prsLoading = false;
           store.prsError = null;
           store.worktrees = [];
         }
@@ -539,9 +543,12 @@ export function createStore(api: GanderApi): Store {
   }
 
   async function loadContexts(repoId: string): Promise<void> {
+    if (store.targetRepoId !== repoId) return;
     const request = ++targetContextRequest;
+    store.prsLoading = true;
     const [prs, worktrees] = await Promise.allSettled([api.listPrs(repoId), api.listWorktrees(repoId)]);
     if (request !== targetContextRequest || store.targetRepoId !== repoId) return;
+    store.prsLoading = false;
     if (prs.status === "fulfilled") store.prs = prs.value;
     store.prsError = prs.status === "rejected" ? readable((prs.reason as Error).message) : null;
     store.worktrees = worktrees.status === "fulfilled" ? worktrees.value : [];
@@ -649,6 +656,7 @@ export function createStore(api: GanderApi): Store {
     if (store.currentRepoId !== null || store.view !== null || store.localView !== null) await clearLoadedView();
     targetContextRequest++;
     store.prs = [];
+    store.prsLoading = true;
     store.prsError = null;
     store.worktrees = [];
     store.targetRepoId = repoId;
