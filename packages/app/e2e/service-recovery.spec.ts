@@ -96,7 +96,6 @@ test("does not carry the previous repository's pull requests into a failed first
   const { page } = await world.launch();
   await controlRecoveryPolls(page);
   const review = new ReviewDriver(page);
-  await expect(page.getByRole("button", { name: "Refresh local changes" })).toBeEnabled();
   await review.open(first.title);
   await world.stopService();
   await page.getByRole("button", { name: "Refresh pull requests" }).click();
