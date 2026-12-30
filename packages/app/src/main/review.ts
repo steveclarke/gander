@@ -1,7 +1,7 @@
 import type { FileCheckoff, NewNote, PrFile, PrListItem, PrSummary, PrView, ReviewState, UpdateNote, PutFileState } from "@gander/shared";
 import type { PullRequestDetails } from "./github.js";
 import type { GitEngine } from "./git.js";
-import { ServiceConnectionError, type ServiceClient } from "./service-client.js";
+import { CheckConflictError, ServiceConnectionError, type ServiceClient } from "./service-client.js";
 import { OUTDATED_TERMINAL_DIFF, STALE_SERVICE_DATA_WRITE_ERROR } from "../service-errors.js";
 import type { ImagePreview, ImageSide } from "../image-preview.js";
 
@@ -19,8 +19,8 @@ export interface Reviewer {
   cachedPr(repoId: string, prNumber: number): PrView | null;
   openPr(repoId: string, prNumber: number): Promise<PrView>;
   refreshPr(repoId: string, prNumber: number): Promise<PrView>;
-  setChecked(repoId: string, prNumber: number, path: string, checked: boolean): Promise<CheckoffResult>;
-  setCheckedMany(repoId: string, prNumber: number, paths: string[], checked: boolean): Promise<CheckoffResult>;
+  setChecked(repoId: string, prNumber: number, path: string, checked: boolean, displayed?: PrFile[]): Promise<CheckoffResult>;
+  setCheckedMany(repoId: string, prNumber: number, paths: string[], checked: boolean, displayed?: PrFile[]): Promise<CheckoffResult>;
   captureNote(repoId: string, prNumber: number, target: Pick<NewNote, "path" | "line">): Omit<NewNote, "text">;
   addNote(repoId: string, prNumber: number, input: NewNote, beforeSend?: () => void): Promise<PrView>;
   updateNote(repoId: string, prNumber: number, id: number, input: UpdateNote): Promise<PrView>;
@@ -34,11 +34,13 @@ export interface CheckoffResult {
   view: PrView;
   /** Gander is authoritative, so a GitHub failure is returned beside the saved view. */
   githubError: string | null;
+  checkoffError?: string;
 }
 
 interface CacheEntry {
   view: PrView;
   headSha: string;
+  baseSha: string;
   clone: string;
   mergeBase: string;
   /** False after a service failure until an authoritative read replaces service-owned state. */
@@ -52,6 +54,7 @@ function pullRequestRefs(pr: PrSummary): [head: string, base: string] {
 export function createReviewer(deps: ReviewerDeps): Reviewer {
   const cache = new Map<string, CacheEntry>();
   const listedPrs = new Map<string, PrSummary[]>();
+  const writeGenerations = new Map<string, number>();
   const loading = new Map<string, Promise<PrView>>();
   const key = (repoId: string, prNumber: number): string => `${repoId}#${prNumber}`;
 
@@ -79,8 +82,15 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     }
   }
 
+  function sameCheckoff(left: FileCheckoff | null | undefined, right: FileCheckoff | null | undefined): boolean {
+    if (!left || !right) return !left && !right;
+    return left.path === right.path && left.checked === right.checked &&
+      left.baseHash === right.baseHash && left.headHash === right.headHash &&
+      left.checkedAt === right.checkedAt && left.machine === right.machine;
+  }
+
   /** Re-derives checked/changedSince for the already-fetched `files` against the latest service state, without re-reading any blobs. */
-  function applyServiceState(files: PrFile[], state: { files: FileCheckoff[] }): PrFile[] {
+  function applyServiceState(files: PrFile[], state: { files: FileCheckoff[] }, retainBasis = false): PrFile[] {
     const byPath = new Map<string, FileCheckoff>(state.files.map((f) => [f.path, f]));
     return files.map((file) => {
       const stored = byPath.get(file.path);
@@ -94,7 +104,13 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       const hashesMatch = hasSnapshot && stored.baseHash === file.baseHash && stored.headHash === file.headHash;
       const changedSince = hasSnapshot && !hashesMatch;
       const checked = stored?.checked === true && hashesMatch;
-      return { ...file, checked, changedSince };
+      const prior = file.checkoff;
+      const basisChanged = !sameCheckoff(prior, stored);
+      // A retained or conflicted diff has not been recomputed against a newer
+      // snapshot. Show the newer state, but do not grant permission to replace it.
+      const checkoffStale = retainBasis && changedSince && (file.checkoffStale || basisChanged);
+      const checkoffBasisVerified = changedSince && !basisChanged && !checkoffStale && file.checkoffBasisVerified;
+      return { ...file, checked, changedSince, checkoffStale, checkoffBasisVerified, checkoff: checkoffStale ? prior ?? null : stored ?? null };
     });
   }
 
@@ -102,7 +118,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     try {
       return await deps.git.remoteRefs(clone, refs);
     } catch {
-      console.warn(`Could not verify Git remote refs for ${repoId}. Skipping automatic unchecks.`);
+      console.warn(`Could not verify Git remote refs for ${repoId}.`);
       return null;
     }
   }
@@ -155,7 +171,18 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       if (saved) current.set(expected.path, saved);
       else current.delete(expected.path);
     }
-    return applyServiceState(raw, { files: [...current.values()] });
+    const reconciled = applyServiceState(raw, { files: [...current.values()] });
+    const original = new Map(state.files.map(file => [file.path, file]));
+    return reconciled.map(file => {
+      const before = original.get(file.path);
+      const after = file.checkoff;
+      // The remote matched the displayed revision after we read the original
+      // row. A successful uncheck changes only its checked flag; a conflict
+      // that returns a newer snapshot cannot inherit that verification.
+      const verified = file.changedSince && before && after &&
+        sameCheckoff({ ...before, checked: after.checked }, after);
+      return { ...file, checkoffBasisVerified: Boolean(verified) };
+    });
   }
 
   async function recordContext(repoId: string, pr: PrSummary): Promise<void> {
@@ -179,9 +206,29 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     await Promise.all([write(pr), ...siblings.map(write)]);
   }
 
+  async function closedMergeBaseChanged(entry: CacheEntry, pr: PrSummary): Promise<boolean> {
+    if (entry.baseSha === pr.baseSha) return false;
+    try {
+      let mergeBase: string;
+      try {
+        mergeBase = await deps.git.mergeBase(entry.clone, pr.baseSha, pr.headSha);
+      } catch {
+        await deps.git.fetchCommit(entry.clone, pr.baseSha);
+        mergeBase = await deps.git.mergeBase(entry.clone, pr.baseSha, pr.headSha);
+      }
+      return mergeBase !== entry.mergeBase;
+    } catch (error) {
+      // A historical base commit may be unavailable after a PR closes. Keep
+      // the retained diff readable; a mismatched newer checkoff is guarded per file.
+      console.warn(`Could not determine the recorded merge base for PR #${pr.number}: ${(error as Error).message}`);
+      return false;
+    }
+  }
+
   async function loadPr(repoId: string, prNumber: number, probe: boolean): Promise<PrView> {
     const id = key(repoId, prNumber);
     const cached = cache.get(id);
+    const generation = writeGenerations.get(id) ?? 0;
     const details = await deps.getPr(repoId, prNumber);
     const { closedAs } = details;
     if (closedAs) {
@@ -190,10 +237,12 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       // now-empty comparison against the updated base. Keep reading authored state.
       // Compare against the SHA that supplied the displayed blobs. The earlier
       // GitHub response may have been behind the Git ref we actually fetched.
-      const diffOutdated = cached.headSha !== details.pr.headSha || cached.view.pr.baseRef !== details.pr.baseRef;
+      const diffOutdated = cached.headSha !== details.pr.headSha ||
+        cached.view.pr.baseRef !== details.pr.baseRef || await closedMergeBaseChanged(cached, details.pr);
       cached.view = { ...cached.view, closedAs, diffOutdated };
       const [state, notes] = await readAuthoredState();
-      const view = { ...cached.view, notes, files: applyServiceState(cached.view.files, state) };
+      const view = { ...cached.view, notes, files: applyServiceState(cached.view.files, state, true) };
+      if (generation !== (writeGenerations.get(id) ?? 0)) return loadPr(repoId, prNumber, probe);
       cache.set(id, { ...cached, view, serviceStateFresh: true });
       return view;
     }
@@ -215,7 +264,8 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       ? applyServiceState(cached.view.files, state)
       : await computeFiles(repoId, pr, clone, base, head, mergeBase, state);
     const view = { pr, files, notes, reviewHeadSha: head };
-    cache.set(id, { view, clone, headSha: head, mergeBase, serviceStateFresh: true });
+    if (generation !== (writeGenerations.get(id) ?? 0)) return loadPr(repoId, prNumber, probe);
+    cache.set(id, { view, clone, headSha: head, baseSha: base, mergeBase, serviceStateFresh: true });
     return view;
 
     async function resolveRevision(pr: PrSummary) {
@@ -247,37 +297,81 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     return request;
   }
 
-  async function applyChecked(repoId: string, prNumber: number, paths: string[], checked: boolean): Promise<CheckoffResult> {
+  async function applyChecked(repoId: string, prNumber: number, paths: string[], checked: boolean, displayed?: PrFile[]): Promise<CheckoffResult> {
     const entry = requireWritable(repoId, prNumber, { usesDiff: true });
     const { view } = entry;
     const files = paths.map((path) => {
-      const file = view.files.find((candidate) => candidate.path === path);
+      const file = (displayed ?? view.files).find((candidate) => candidate.path === path);
       if (!file) throw new Error(`${path} is not part of PR #${prNumber}`);
       return file;
     });
+    if (files.some(file => file.checkoffStale)) {
+      throw new Error("The review changed elsewhere. Reload the diff before changing these checkoffs.");
+    }
+    if (checked && files.some(file => file.changedSince) && !view.closedAs) {
+      // The precondition protects the checkoff row, but a lagging listing can
+      // pair a newer snapshot with an obsolete diff. Verify before replacing it.
+      const [headRef, baseRef] = pullRequestRefs(view.pr);
+      const remote = await verifyRemoteRefs(repoId, entry.clone, [headRef, baseRef]);
+      const refsKnown = remote?.has(headRef) && remote.has(baseRef);
+      if (!refsKnown && (remote !== null || files.some(file => file.changedSince && !file.checkoffBasisVerified))) {
+        throw new Error("Could not verify Git refs. Reload the diff before replacing a different review snapshot.");
+      }
+      let current = view;
+      if (remote && refsKnown && (remote.get(headRef) !== entry.headSha || remote.get(baseRef) !== entry.baseSha)) {
+        // Fetch the actual refs instead of trusting a possibly lagging GitHub
+        // listing. A new base tip often leaves the selected file's diff intact.
+        // Let an earlier refresh finish before fetching; an old in-flight
+        // answer must not be mistaken for the refresh of these newly read refs.
+        await loading.get(key(repoId, prNumber));
+        await deps.git.fetchPr(entry.clone, prNumber, view.pr.baseRef);
+        current = await openReview(repoId, prNumber, true);
+      }
+      const matchesDisplayed = files.every(file => current.files.some(candidate =>
+        candidate.path === file.path && candidate.baseHash === file.baseHash && candidate.headHash === file.headHash
+          && !candidate.checkoffStale));
+      if (current.diffOutdated || current.serviceStateFresh === false || !matchesDisplayed) {
+        throw new Error("The displayed diff may be outdated. Reload the diff before checking these files.");
+      }
+    }
     const inputs: PutFileState[] = files.map((file) => checked ? {
       checked: true, path: file.path,
       baseHash: file.baseHash, headHash: file.headHash,
-      baseContent: file.baseContent, headContent: file.headContent, machine: deps.machine,
+      baseContent: file.baseContent, headContent: file.headContent, machine: deps.machine, expected: file.checkoff ?? null,
     } : { checked: false, path: file.path });
-    await writeServiceState(entry, () => deps.service.putFileStates(repoId, prNumber, inputs, (saved) => {
-      for (const state of saved) {
-        const file = files.find((candidate) => candidate.path === state.path)!;
-        file.checked = state.checked;
-        if (state.checked) file.changedSince = false;
-      }
-    }));
-
-    if (view.closedAs) return { view, githubError: null };
+    const id = key(repoId, prNumber);
+    const savedPaths: string[] = [];
+    function applySaved(states: Map<string, FileCheckoff | null>, retainBasis = false) {
+      writeGenerations.set(id, (writeGenerations.get(id) ?? 0) + 1);
+      const latest = cache.get(id) ?? entry;
+      latest.view.files = latest.view.files.map(file => {
+        if (!states.has(file.path)) return file;
+        const state = states.get(file.path);
+        return applyServiceState([file], { files: state ? [state] : [] }, retainBasis)[0]!;
+      });
+    }
+    let checkoffError: string | undefined;
+    try {
+      await writeServiceState(requireWritable(repoId, prNumber, { usesDiff: true }), () => deps.service.putFileStates(repoId, prNumber, inputs, (saved) => {
+        applySaved(new Map(saved.map(state => [state.path, state])));
+        savedPaths.push(...saved.map(state => state.path));
+      }));
+    } catch (error) {
+      if (!(error instanceof CheckConflictError)) throw error;
+      applySaved(new Map([[error.path, error.current]]), true);
+      checkoffError = error.message;
+    }
+    const latestView = (cache.get(id) ?? entry).view;
+    if (latestView.closedAs || savedPaths.length === 0) return { view: latestView, githubError: null, checkoffError };
 
     let githubError: string | null = null;
     try {
-      deps.enqueueFilesViewed(view.pr.githubId, files.map(({ path }) => path), checked);
+      deps.enqueueFilesViewed(latestView.pr.githubId, savedPaths, checked);
     } catch (error) {
-      const saved = files.length === 1 ? files[0]!.path : `${files.length} files`;
+      const saved = savedPaths.length === 1 ? savedPaths[0]! : `${savedPaths.length} files`;
       githubError = `${saved} saved as ${checked ? "reviewed" : "unreviewed"} in Gander, but its GitHub Viewed update could not be queued: ${(error as Error).message}`;
     }
-    return { view, githubError };
+    return { view: latestView, githubError, checkoffError };
   }
 
   function requireWritable(repoId: string, prNumber: number, { usesDiff = false } = {}): CacheEntry {
@@ -397,7 +491,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       view.notes = view.notes.filter((q) => q.id !== id);
       return view;
     },
-    setChecked: (repoId, prNumber, path, checked) => applyChecked(repoId, prNumber, [path], checked),
-    setCheckedMany: (repoId, prNumber, paths, checked) => applyChecked(repoId, prNumber, paths, checked),
+    setChecked: (repoId, prNumber, path, checked, displayed) => applyChecked(repoId, prNumber, [path], checked, displayed),
+    setCheckedMany: (repoId, prNumber, paths, checked, displayed) => applyChecked(repoId, prNumber, paths, checked, displayed),
   };
 }

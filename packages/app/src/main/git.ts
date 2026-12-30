@@ -73,6 +73,7 @@ export interface GitEngine {
    * every one is present nothing touches the network.
    */
   fetchPrs(cloneDir: string, prs: FetchTarget[]): Promise<void>;
+  fetchCommit(cloneDir: string, sha: string): Promise<void>;
   remoteRefs(cloneDir: string, refs: readonly string[]): Promise<ReadonlyMap<string, string>>;
   mergeBase(cloneDir: string, a: string, b: string): Promise<string>;
   /** `basePath` is the path at `base`, which differs from `path` only for a rename. */
@@ -362,6 +363,12 @@ export function createGitEngine(clonesRoot: string): GitEngine {
     },
 
     fetchPrs,
+
+    async fetchCommit(cloneDir, sha) {
+      // A closed PR may no longer have a pull-request ref. Fetch only the
+      // recorded commit so its historical merge base can still be calculated.
+      await git(cloneDir, ["fetch", "--no-tags", "--no-write-fetch-head", "origin", sha], FETCH_TIMEOUT_MS);
+    },
 
     async remoteRefs(cloneDir, refs) {
       const listed = await git(cloneDir, ["ls-remote", "--refs", "origin", ...refs], REMOTE_REF_TIMEOUT_MS);

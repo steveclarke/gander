@@ -1,11 +1,16 @@
 import { checkoffBatches } from "./checkoff-batches.js";
 import { z } from "zod";
 import { describeNetworkError } from "./network-error.js";
-import { CheckoffConflictSchema, FileCheckoffSchema, NoteSchema, ReviewStateSchema, unreachableReason, type ConditionalUncheck, type FileCheckoff, type NewNote, type PrContext, type PutFileState, type Note, type ReviewState, type UpdateNote } from "@gander/shared";
+import { CheckConflictSchema, CheckoffConflictSchema, FileCheckoffSchema, NoteSchema, ReviewStateSchema, unreachableReason, type ConditionalUncheck, type FileCheckoff, type NewNote, type PrContext, type PutFileState, type Note, type ReviewState, type UpdateNote } from "@gander/shared";
 import { checkServiceStatus, type ServiceStatus } from "./connection.js";
 import { STALE_SERVICE_DATA_WRITE_ERROR, UNSAVED_CHANGE } from "../service-errors.js";
 
 export class ServiceConnectionError extends Error {}
+export class CheckConflictError extends Error {
+  constructor(readonly path: string, readonly current: FileCheckoff | null, readonly saved = 0) {
+    super(`Review state for ${path} changed elsewhere. Newer review state is shown. ${saved ? `Saved ${saved} earlier checkoffs. ` : ""}The conflicting batch was not saved.`);
+  }
+}
 
 export interface ServiceClient {
   getReview(repoId: string, prNumber: number): Promise<ReviewState>;
@@ -168,6 +173,15 @@ export function createServiceClient(connection: Connection): ServiceClient {
   }
   const enc = encodeURIComponent;
   const reviewPath = (repoId: string, prNumber: number): string => `/api/reviews/${enc(repoId)}/${prNumber}`;
+  function compatibleInput(input: PutFileState, version: string): PutFileState {
+    if (!input.checked || Number(version.match(/^0\.11\.(\d+)/)?.[1]) >= 2) return input;
+    const { expected: _expected, ...legacy } = input;
+    return legacy;
+  }
+  function rejectConflict(path: string, body: unknown): never {
+    const conflict = validate(CheckConflictSchema, path, body);
+    throw new CheckConflictError(conflict.path, conflict.current);
+  }
   return {
     getReview: async (repoId, prNumber) => {
       const path = reviewPath(repoId, prNumber);
@@ -183,7 +197,10 @@ export function createServiceClient(connection: Connection): ServiceClient {
     },
     putFileState: async (repoId, prNumber, input) => {
       const path = `${reviewPath(repoId, prNumber)}/files`;
-      return validate(FileCheckoffSchema, path, await req("PUT", path, input, { reviewKey: reviewKey(repoId, prNumber) }));
+      const status = await ensureCompatible(connection().url, "PUT");
+      return validate(FileCheckoffSchema, path, await req("PUT", path, compatibleInput(input, status.serviceVersion), {
+        reviewKey: reviewKey(repoId, prNumber), onConflict: body => rejectConflict(path, body),
+      }));
     },
     supportsConditionalUncheck: async () => {
       const status = await ensureCompatible(connection().url, "GET");
@@ -206,9 +223,9 @@ export function createServiceClient(connection: Connection): ServiceClient {
       return file;
     },
     putFileStates: async (repoId, prNumber, inputs, onSaved) => {
-      const batches = checkoffBatches(inputs);
-      if (batches.length === 0) return [];
+      if (inputs.length === 0) return [];
       const status = await ensureCompatible(connection().url, "PUT");
+      const batches = checkoffBatches(inputs.map(input => compatibleInput(input, status.serviceVersion)));
       const legacy = /^0\.9\./.test(status.serviceVersion);
       const results: FileCheckoff[] = [];
       const path = `${reviewPath(repoId, prNumber)}/files`;
@@ -221,7 +238,7 @@ export function createServiceClient(connection: Connection): ServiceClient {
               onSaved?.([saved]);
             }
           } else {
-            const saved = validate(FileCheckoffSchema.array(), `${path}/bulk`, await req("PUT", `${path}/bulk`, { files: batch }, { reviewKey: reviewKey(repoId, prNumber) }));
+            const saved = validate(FileCheckoffSchema.array(), `${path}/bulk`, await req("PUT", `${path}/bulk`, { files: batch }, { reviewKey: reviewKey(repoId, prNumber), onConflict: body => rejectConflict(`${path}/bulk`, body) }));
             if (saved.length !== batch.length || saved.some((file, index) => file.path !== batch[index]!.path || file.checked !== batch[index]!.checked)) {
               throw new Error("The review service returned mismatched bulk checkoffs. Refresh the review before continuing.");
             }
@@ -230,6 +247,7 @@ export function createServiceClient(connection: Connection): ServiceClient {
           }
         }
       } catch (cause) {
+        if (cause instanceof CheckConflictError) throw new CheckConflictError(cause.path, cause.current, results.length);
         if (!(cause instanceof Error) || results.length === 0) throw cause;
         const detail = cause.message.replace(` ${UNSAVED_CHANGE}`, "");
         const message = `Saved ${results.length} of ${inputs.length} checkoffs. The remaining ${inputs.length - results.length} were not confirmed and will not be retried. ${detail}`;

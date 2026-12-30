@@ -794,3 +794,17 @@ it("discards an old server's delayed refresh after the server changes", async ()
   expect(store.view?.reviewSessionId).toBe("B");
   expect(store.view?.files[0]!.checked).toBe(false);
 });
+
+it("does not let a refresh response overwrite a later checkoff", async () => {
+  let release!: (view: PrView) => void;
+  const store = createStore(fakeApi({
+    refreshPr: () => new Promise(resolve => { release = resolve; }),
+  }));
+  await store.selectRepo("acme/atlas");
+  await store.openPr(1);
+  const refresh = store.refresh();
+  await store.setChecked("a.rb", true);
+  release(prView());
+  await refresh;
+  expect(store.view?.files[0]?.checked).toBe(true);
+});

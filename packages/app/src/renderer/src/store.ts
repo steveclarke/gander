@@ -105,6 +105,7 @@ export function readable(message: string): string {
 export function createStore(api: GanderApi): Store {
   let localFileRequest = 0;
   let localContextGeneration = 0;
+  let checkoffGeneration = 0;
   let targetContextRequest = 0;
   let serviceStatusRequest = 0;
   const busyActions = ref(0);
@@ -354,8 +355,9 @@ export function createStore(api: GanderApi): Store {
           await refreshExplorer();
         } else if (store.currentRepoId && store.view) {
           const previousError = store.error;
+          const generation = checkoffGeneration;
           const view = await currentReview((context) => api.refreshPr(context.repoId, context.prNumber, context.reviewSessionId));
-          if (!view) return;
+          if (!view || generation !== checkoffGeneration) return;
           store.view = view;
           syncCurrentProgress();
           if (view.serviceStateFresh !== false && previousError !== null
@@ -379,19 +381,23 @@ export function createStore(api: GanderApi): Store {
     },
     async setChecked(path: string, checked: boolean) {
       await guard(async () => {
-        const result = await writeReview((context) => api.setChecked(context.repoId, context.prNumber, path, checked, context.reviewSessionId));
+        const result = await writeReview((context) => api.setChecked(context.repoId, context.prNumber, path, checked, context.reviewSessionId, displayedFiles([path])));
         if (!result) return;
+        checkoffGeneration++;
         store.view = result.view;
-        if (result.githubError !== null) store.error = result.githubError;
+        if (result.checkoffError) store.error = result.checkoffError;
+        else if (result.githubError !== null) store.error = result.githubError;
         syncCurrentProgress();
       });
     },
     async setCheckedMany(paths: string[], checked: boolean) {
       await guard(async () => {
-        const result = await writeReview((context) => api.setCheckedMany(context.repoId, context.prNumber, paths, checked, context.reviewSessionId));
+        const result = await writeReview((context) => api.setCheckedMany(context.repoId, context.prNumber, paths, checked, context.reviewSessionId, displayedFiles(paths)));
         if (!result) return;
+        checkoffGeneration++;
         store.view = result.view;
-        if (result.githubError !== null) store.error = result.githubError;
+        if (result.checkoffError) store.error = result.checkoffError;
+        else if (result.githubError !== null) store.error = result.githubError;
         syncCurrentProgress();
       });
     },
@@ -569,6 +575,12 @@ export function createStore(api: GanderApi): Store {
       if (generation !== localContextGeneration) return undefined;
       throw error;
     }
+  }
+
+  function displayedFiles(paths: string[]) {
+    // Vue's reactive proxies cannot cross Electron's structured-clone boundary.
+    return store.view?.files.filter(file => paths.includes(file.path))
+      .map(file => ({ ...file, checkoff: file.checkoff ? { ...file.checkoff } : null }));
   }
 
   function writeReview<T>(action: (context: ReturnType<typeof requireOpenPr>) => Promise<T>): Promise<T | undefined> {
