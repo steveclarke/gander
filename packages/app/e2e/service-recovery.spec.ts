@@ -96,7 +96,7 @@ test("does not carry the previous repository's pull requests into a failed first
   const { page } = await world.launch();
   await controlRecoveryPolls(page);
   const review = new ReviewDriver(page);
-  await review.workbench.selectRepository(first.repoId);
+  await expect(page.getByRole("button", { name: "Refresh local changes" })).toBeEnabled();
   await review.open(first.title);
   await world.stopService();
   await page.getByRole("button", { name: "Refresh pull requests" }).click();
@@ -195,6 +195,7 @@ test("reconnects the open review and pull request list on the health poll", asyn
   await expect(review.pullRequest(repository.title)).toBeVisible();
   await expect(review.file("a.rb").getByRole("checkbox")).toHaveAttribute("aria-checked", "false");
   await expect(status).toContainText("Service connected");
+  await expect(listError).toHaveCount(0);
   await expect(error).toHaveCount(0);
   await expect(check).toHaveAttribute("aria-checked", "false");
   await review.checkFile("b.rb");
