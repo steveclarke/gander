@@ -66,13 +66,15 @@ onBeforeUnmount(() => { clearTimeout(settle); });
 @media (prefers-contrast: more) { .view-sidebar:hover, .view-sidebar:focus-within, .view-sidebar.scrolling { --scrollbar-thumb: var(--workbench-foreground); } }
 @media (forced-colors: active) { .view-sidebar { scrollbar-color: auto; } }
 .right-files { border-right: 0; border-left: 1px solid var(--workbench-border); container: right-files / inline-size; }
-.right-files :deep(.tnode) { white-space: normal; height: auto; min-height: 24px; gap: 3px; padding: 3px 4px 3px 0; }
+.right-files :deep(.tree.root) { scrollbar-width: thin; }
+.right-files :deep(.tnode) { white-space: normal; height: auto; min-height: 19px; line-height: 1.2; gap: 2px; padding: 1px 9px 1px 0; }
 .right-files :deep(.tnode .fname) { overflow: visible; overflow-wrap: anywhere; text-overflow: unset; flex: 1; min-width: 0; }
 .right-files :deep(.tnode .cb) { order: 2; width: 13px; height: 13px; }
 .right-files :deep(.tnode .st) { font-size: 9px; }
 @container right-files (max-width: 200px) {
   .right-files :deep(.tnode) { padding-left: var(--compact-indent) !important; }
   .right-files :deep(.tnode .file-icon) { display: none; }
+  .right-files :deep(.tnode .st) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .right-files :deep(.tnode .hierarchy-slot) { width: 8px; }
   .right-files :deep(.tnode:not(.isdir) .hierarchy-slot) { display: none; }
 }

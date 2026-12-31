@@ -82,6 +82,7 @@ test("keeps the files stationary when recovery adds a pull request", async ({ wo
   await expect.poll(async () => (await page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.refreshInbox())).rows.length, { timeout: 40_000, intervals: [1000] }).toBe(2);
   expect(await checkbox.boundingBox()).toEqual(before);
   await expect(review.pullRequest("New review")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Add note (N)" })).toBeEnabled();
   await review.checkFile("b.rb");
   await review.expectProgress(1, 2);
   expect(await row.boundingBox()).toEqual(rowBefore);

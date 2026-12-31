@@ -59,7 +59,14 @@ const expanded = ref(false);
 const projectPicker = ref<InstanceType<typeof TargetBar> | null>(null);
 const selectedInboxKey = computed<InboxKey | null>(() => store.currentRepoId && store.view ? { repoId: store.currentRepoId, prNumber: store.view.pr.number } : null);
 function applyInbox(snapshot: InboxSnapshot): void {
-  if (!inbox.value || snapshot.sequence >= inbox.value.sequence) inbox.value = snapshot;
+  if (inbox.value && snapshot.sequence < inbox.value.sequence) return;
+  const previous = inbox.value?.rows.find(row => row.repoId === store.currentRepoId && row.prNumber === store.view?.pr.number);
+  const current = snapshot.rows.find(row => row.repoId === store.currentRepoId && row.prNumber === store.view?.pr.number);
+  inbox.value = snapshot;
+  if (previous?.service.error && current?.service.observedAt && !current.service.error && store.view) {
+    void store.checkService();
+    void refreshReview();
+  }
 }
 async function refreshInbox(): Promise<void> {
   try { applyInbox(await api.refreshInbox()); }
@@ -155,7 +162,7 @@ const treeJump = useReviewKeyboard({
   showInbox: () => { if (activeMode.value === "pulls") expanded.value = true; },
 });
 
-useBackgroundRefresh(store, () => store.view !== null || store.localView !== null);
+const refreshReview = useBackgroundRefresh(store, () => store.view !== null || store.localView !== null);
 
 onMounted(() => {
   void editorSettings.load();
@@ -276,7 +283,7 @@ async function confirmRemoveRepo(): Promise<void> {
         @select="selectMode"
       />
 
-      <ReviewInbox v-if="surfaceMode === 'pulls'" :snapshot="inbox" :selected="selectedInboxKey" :closed-as="store.view?.closedAs" :service-unavailable="store.serviceStatus.state === 'unreachable' || store.serviceStatus.state === 'incompatible'" :scope="scope" :expanded="expanded" @select="selectInbox" @refresh="refreshInbox(); store.checkService(); store.refresh()" @toggle="expanded = !expanded" />
+      <ReviewInbox v-if="surfaceMode === 'pulls'" :snapshot="inbox" :selected="selectedInboxKey" :closed-as="store.view?.closedAs" :service-unavailable="store.serviceStatus.state === 'unreachable' || store.serviceStatus.state === 'incompatible'" :scope="scope" :expanded="expanded" @select="selectInbox" @refresh="refreshInbox(); store.checkService(); refreshReview()" @toggle="expanded = !expanded" />
       <WorkbenchSidebar
         v-if="treeVisible && activeMode !== 'settings' && surfaceMode !== 'pulls'"
         :store="store"

@@ -9,7 +9,7 @@ const HEALTH_MS = 15_000;
  * on a slow poll, the service is pinged on a faster one, and coming back to the window
  * refreshes everything at once.
  */
-export function useBackgroundRefresh(store: Store, hasLoadedView: () => boolean): void {
+export function useBackgroundRefresh(store: Store, hasLoadedView: () => boolean): () => Promise<void> {
   // One refresh at a time. The poll and the focus handler both fire on a window the
   // reviewer just came back to, and the second one would read a half-written view.
   let refreshing = false;
@@ -60,4 +60,5 @@ export function useBackgroundRefresh(store: Store, hasLoadedView: () => boolean)
     clearInterval(health);
     window.removeEventListener("focus", onFocus);
   });
+  return () => refreshOnce(true);
 }

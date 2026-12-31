@@ -102,7 +102,7 @@ test("shows owner identities on standalone and stacked pull requests at both sid
   await review.checkFile("a.rb");
   await review.expectProgress(1, 2);
   await expect(stackedOwner).toBeVisible();
-  expect(await stackedOwner.evaluate((element) => element.clientWidth)).toBeGreaterThan(30);
+  expect(await stackedOwner.evaluate((element) => element.getBoundingClientRect().width)).toBeGreaterThan(30);
   expect(await stackedRow.evaluate((element) => element.scrollWidth)).toBe(
     await stackedRow.evaluate((element) => element.clientWidth),
   );

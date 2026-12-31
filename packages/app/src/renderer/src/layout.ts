@@ -1,4 +1,4 @@
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 
 /**
  * Where the panels sit and how big they are.
@@ -78,6 +78,17 @@ function panelWidth(key: string, fallback: number, minimum: number, maximum: num
   watch(width, value => localStorage.setItem(key, String(value)));
   return width;
 }
-export const reviewTreeWidth = panelWidth("gander.review-tree-width", state.treeWidth === DEFAULTS.treeWidth ? 140 : state.treeWidth, 120, 520);
+const reviewTreePreference = ref<number | null>(null);
+try {
+  const saved = Number(localStorage.getItem("gander.review-tree-width"));
+  if (saved > 0) reviewTreePreference.value = clamp(saved, 120, 520);
+  else if (state.treeWidth !== DEFAULTS.treeWidth) reviewTreePreference.value = clamp(state.treeWidth, 120, 520);
+} catch { /* No storage in unit runners. */ }
+const viewportWidth = ref(typeof window === "undefined" ? 1400 : window.innerWidth);
+if (typeof window !== "undefined") window.addEventListener("resize", () => { viewportWidth.value = window.innerWidth; });
+export const reviewTreeWidth = computed({
+  get: () => reviewTreePreference.value ?? clamp(140 + Math.round(Math.max(0, viewportWidth.value - 1400) * 0.28), 140, 320),
+  set: width => { reviewTreePreference.value = clamp(width, 120, 520); localStorage.setItem("gander.review-tree-width", String(reviewTreePreference.value)); },
+});
 export const compactInboxWidth = panelWidth("gander.inbox-compact-width", 205, 170, 360);
 export const fullInboxWidth = panelWidth("gander.inbox-full-width", 410, 340, 700);

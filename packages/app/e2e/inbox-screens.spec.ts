@@ -117,6 +117,7 @@ test("opens the cross-project inbox, keeps reading anchored, and finishes agains
     for (const width of [1400, 1920]) {
       await page.setViewportSize({ width, height: width === 1400 ? 1360 : 1200 });
       await firstChangeVisible(page);
+      await expect(page.locator(".right-files")).toHaveCSS("width", width === 1400 ? "140px" : "286px");
       const columns = await page.locator(".view-line").filter({ hasText: "firstChangedLine" }).first().evaluate(element => {
         const text = element.querySelector("span span") ?? element;
         const styles = getComputedStyle(text);
@@ -162,6 +163,16 @@ test("opens the cross-project inbox, keeps reading anchored, and finishes agains
   await captureState(page, testInfo, "failed");
   await captureState(page, testInfo, "project");
   await expect(page.locator(".review-footer")).toContainText("0/30 files reviewed");
+  await page.setViewportSize({ width: 1400, height: 1360 });
+  const visibleTreeFiles = await page.locator(".right-files .tree.root").evaluate(tree => {
+    const viewport = tree.getBoundingClientRect();
+    return Array.from(tree.querySelectorAll(".tnode:not(.isdir)")).filter(file => {
+      const box = file.getBoundingClientRect();
+      return box.top >= viewport.top && box.bottom <= viewport.bottom;
+    }).length;
+  });
+  expect(visibleTreeFiles).toBeGreaterThanOrEqual(20);
+  await writeFile(testInfo.outputPath("tree-visible-files.json"), JSON.stringify({ visibleTreeFiles }, null, 2));
   await captureState(page, testInfo, "nested-tree");
   await page.keyboard.press("q");
   await page.locator(`[data-inbox-key='${JSON.stringify([first.repoId, 1])}']`).click();
@@ -270,6 +281,21 @@ test("opens the cross-project inbox, keeps reading anchored, and finishes agains
   await page.keyboard.press("q");
   await expect(page.getByText("No reviews need you")).toBeVisible();
   await captureState(page, testInfo, "empty");
+  // A deliberate width overrides the adaptive default even when the window grows.
+  await page.keyboard.press("q");
+  await page.locator(`[data-inbox-key='${JSON.stringify([repositories[11]!.repoId, 1])}']`).click();
+  await expect(page.locator(".right-files")).toHaveCSS("width", "140px");
+  const splitter = await page.getByRole("separator").last().boundingBox();
+  if (!splitter) throw new Error("Missing right tree resize handle");
+  const x = splitter.x + splitter.width / 2, y = splitter.y + splitter.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 70, y, { steps: 5 });
+  await page.mouse.up();
+  await expect(page.locator(".right-files")).toHaveCSS("width", "210px");
+  await page.setViewportSize({ width: 1920, height: 1200 });
+  await expect(page.locator(".right-files")).toHaveCSS("width", "210px");
+
 
 
 });

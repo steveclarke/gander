@@ -103,7 +103,7 @@ function jumpShortcut(path: string): string | undefined {
         v-if="node.type === 'dir'"
         class="tnode isdir"
         :class="{ cur: node.path === cursor }"
-        :style="{ paddingLeft: `${10 + depth * 16}px`, '--compact-indent': `${4 + Math.min(depth, 3) * 7}px` }"
+        :style="{ paddingLeft: `${10 + depth * 16}px`, '--compact-indent': `${2 + Math.min(depth, 3) * 4}px` }"
         :aria-keyshortcuts="jumpShortcut(node.path)"
         role="button"
         tabindex="0"
@@ -153,7 +153,7 @@ function jumpShortcut(path: string): string | undefined {
         v-if="node.type === 'file'"
         class="tnode"
         :class="{ sel: node.file.path === store.selectedPath, cur: node.file.path === cursor, checked: reviewFile(node)?.checked }"
-        :style="{ paddingLeft: `${10 + depth * 16}px`, '--compact-indent': `${4 + Math.min(depth, 3) * 7}px` }"
+        :style="{ paddingLeft: `${10 + depth * 16}px`, '--compact-indent': `${2 + Math.min(depth, 3) * 4}px` }"
         :aria-keyshortcuts="jumpShortcut(node.file.path)"
         role="button"
         tabindex="0"
@@ -173,7 +173,7 @@ function jumpShortcut(path: string): string | undefined {
         ><Check :size="12" :stroke-width="3" /></span>
         <span v-else class="review-slot" aria-hidden="true" />
         <FileIcon :icon="fileIcon(node.file.path)" />
-        <span class="fname" :title="node.file.path">
+        <span class="fname" :title="`${node.file.path} (${node.file.status})`">
           <template v-for="(part, index) in nameParts(node.file.path, basename(node.file.path))" :key="index">
             <mark v-if="part.matched" class="jump-match">{{ part.text }}</mark>
             <template v-else>{{ part.text }}</template>
