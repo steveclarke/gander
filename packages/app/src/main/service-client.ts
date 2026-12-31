@@ -1,4 +1,5 @@
-import { InboxEntrySchema, InboxResponseSchema, type InboxEntry, type InboxRequest, type PutFinish } from "@gander/shared";
+import { mapWorkers } from "./worker-pool.js";
+import { InboxEntrySchema, InboxRequestSchema, InboxResponseSchema, type InboxEntry, type InboxRequest, type PutFinish } from "@gander/shared";
 import { checkoffBatches } from "./checkoff-batches.js";
 import { z } from "zod";
 import { describeNetworkError } from "./network-error.js";
@@ -148,7 +149,7 @@ export function createServiceClient(connection: Connection): ServiceClient {
     options.beforeSend?.();
     let res: Response;
     try {
-      res = await fetch(`${baseUrl}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+      res = await fetch(`${baseUrl}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), ...(options.readOnly ? { signal: AbortSignal.timeout(15_000) } : {}) });
     } catch (err) {
       const detail = describeNetworkError(err);
       recordStatus(baseUrl, { state: "unreachable", reason: unreachableReason(baseUrl, detail) });
@@ -197,9 +198,27 @@ export function createServiceClient(connection: Connection): ServiceClient {
     },
     getInbox: async repositories => {
       const path = "/api/inbox";
+      const request = InboxRequestSchema.parse({ repositories });
       const status = await ensureCompatible(connection().url, "GET");
-      if (!(Number(status.serviceVersion.match(/^0\.11\.(\d+)/)?.[1]) >= 3)) throw new Error("This server does not support the review inbox.");
-      return validate(InboxResponseSchema, path, await req("POST", path, { repositories }, { readOnly: true })).entries;
+      if (Number(status.serviceVersion.match(/^0\.11\.(\d+)/)?.[1]) >= 3) {
+        return validate(InboxResponseSchema, path, await req("POST", path, request, { readOnly: true })).entries;
+      }
+      const reviews = await mapWorkers(request.repositories, 4, async ({ repoId }) => {
+        const path = `/api/reviews/${enc(repoId)}`;
+        return validate(ReviewStateSchema.array(), path, await req("GET", path));
+      });
+      const byKey = new Map(reviews.flat().map(review => [reviewKey(review.repoId, review.prNumber), review.files]));
+      return mapWorkers(request.repositories.flatMap(({ repoId, prNumbers }) => prNumbers.map(prNumber => ({ repoId, prNumber }))), 4, async key => {
+        const path = `${reviewPath(key.repoId, key.prNumber)}/notes`;
+        const notes = validate(NoteSchema.array(), path, await req("GET", path));
+        return {
+          ...key, files: byKey.get(reviewKey(key.repoId, key.prNumber)) ?? [], reviewVersion: 0,
+          handoffState: { revision: 0, handoff: null }, finish: null,
+          addressedNoteIds: notes.filter(note => note.state === "addressed").map(note => note.id),
+          inProgressNoteIds: notes.filter(note => note.state === "in_progress" && note.inProgressNote === null).map(note => note.id),
+          waitingNoteIds: notes.filter(note => note.state === "in_progress" && note.inProgressNote !== null).map(note => note.id),
+        };
+      });
     },
     getReview: async (repoId, prNumber) => {
       const path = reviewPath(repoId, prNumber);

@@ -16,6 +16,7 @@ export interface InboxFacts {
   author: string | null;
   viewer: string;
   requestedReviewers: readonly string[];
+  checks?: string | null;
   review: InboxEntry;
   files: readonly Pick<ChangedFile, "path" | "baseHash" | "headHash">[];
 }
