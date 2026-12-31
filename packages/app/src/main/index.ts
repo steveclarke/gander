@@ -146,8 +146,8 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     token: githubToken, git, open: (key, revision, prepared) => viewOnServer(key.repoId, reviewer => reviewer.openVerifiedPr(key.repoId, key.prNumber, revision, prepared)), cachePath: join(app.getPath("userData"), "inbox-candidates.json"),
     terminal: (key, pr, closedAs) => {
       const { reviewer, sessionId, serverKey } = routing(key.repoId);
-      const cached = reviewer.cachedPr(key.repoId, key.prNumber);
-      return { ...(cached ?? { pr, files: [], notes: [] }), closedAs, serviceStateFresh: false, reviewSessionId: sessionId, reviewServerKey: serverKey };
+      const view = reviewer.retainedTerminalPr(key.repoId, pr, closedAs);
+      return { ...view, reviewSessionId: sessionId, reviewServerKey: serverKey };
     },
     changed: snapshot => {
       for (const window of BrowserWindow.getAllWindows()) window.webContents.send("gander:inboxChanged", snapshot);
@@ -342,8 +342,8 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
   });
   ipcMain.handle("gander:refreshPr", async (_e, repoId: string, n: number, sessionId?: string) => viewOnServer(repoId, (reviewer) => reviewer.refreshPr(repoId, n), sessionId));
   ipcMain.handle("gander:setChecked", async (_e, repoId: string, n: number, path: string, checked: boolean, sessionId: string, displayed?: PrFile[]) => checkOnServer(repoId, (reviewer) => reviewer.setChecked(repoId, n, path, checked, displayed), requireSession(sessionId)));
-  ipcMain.handle("gander:reviewedSnapshot", async (_e, repoId: string, n: number, path: string, sessionId: string) => (await withReviewSession(routing, repoId, (reviewer) => reviewer.reviewedSnapshot(repoId, n, path), requireSession(sessionId))).result);
-  ipcMain.handle("gander:imagePreview", async (_e, repoId: string, n: number, path: string, sessionId: string) => (await withReviewSession(routing, repoId, (reviewer) => reviewer.imagePreview(repoId, n, path), requireSession(sessionId))).result);
+  ipcMain.handle("gander:reviewedSnapshot", async (_e, repoId: string, n: number, path: string, sessionId: string, expectedHeadHash?: string | null) => (await withReviewSession(routing, repoId, (reviewer) => reviewer.reviewedSnapshot(repoId, n, path, expectedHeadHash), requireSession(sessionId))).result);
+  ipcMain.handle("gander:imagePreview", async (_e, repoId: string, n: number, path: string, sessionId: string, displayed?: Pick<PrFile, "baseHash" | "headHash">) => (await withReviewSession(routing, repoId, (reviewer) => reviewer.imagePreview(repoId, n, path, displayed), requireSession(sessionId))).result);
   type CapturedDraft = {
     repoId: string;
     prNumber: number;

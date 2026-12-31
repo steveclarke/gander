@@ -2,7 +2,7 @@ import type { FinishInboxRequest, InboxKey } from "../../inbox.js";
 import type { NoteTarget } from "./selection.js";
 import { reactive, ref } from "vue";
 import { isUnreachableReason } from "@gander/shared";
-import { isReviewConnectionError, STALE_SERVICE_DATA_WRITE_ERROR, UNSAVED_CHANGE } from "../../service-errors.js";
+import { isReviewConnectionError, OUTDATED_TERMINAL_DIFF, STALE_SERVICE_DATA_WRITE_ERROR, UNSAVED_CHANGE } from "../../service-errors.js";
 import type { ChangedFile, LocalFile, LocalFileEntry, LocalView, LocalWorktree, NoteState, OpenTarget, PrListItem, PrSummary, PrView, RepoEntry } from "@gander/shared";
 import type { GanderApi } from "./api.js";
 import type { GithubViewedSyncStatus, ImagePreview, ServiceStatus } from "../../api.js";
@@ -451,7 +451,6 @@ export function createStore(api: GanderApi): Store {
           applyLocalView(refreshed);
           await refreshExplorer();
         } else if (store.currentRepoId && store.view) {
-          if (store.view.closedAs && store.view.serviceStateFresh === false) return;
           const previousError = store.error;
           const generation = checkoffGeneration;
           const view = await currentReview((context) => api.refreshPr(context.repoId, context.prNumber, context.reviewSessionId));
@@ -502,12 +501,20 @@ export function createStore(api: GanderApi): Store {
     },
     async reviewedSnapshot(path: string) {
       if (!store.currentRepoId || !store.view) return null;
-      return (await currentReview((context) => api.reviewedSnapshot(context.repoId, context.prNumber, path, context.reviewSessionId))) ?? null;
+      const expectedHeadHash = store.view.files.find(file => file.path === path)?.checkoff?.headHash;
+      const snapshot = await currentReview((context) => api.reviewedSnapshot(context.repoId, context.prNumber, path, context.reviewSessionId, expectedHeadHash));
+      if (snapshot === undefined) throw new Error("The review changed while the saved snapshot was loading. Refresh the review before comparing it.");
+      return snapshot;
     },
     async imagePreview(path: string) {
       if (store.localView) return api.localImagePreview(path);
       if (!store.currentRepoId || !store.view) return null;
-      return (await currentReview((context) => api.imagePreview(context.repoId, context.prNumber, path, context.reviewSessionId))) ?? null;
+      const file = store.view.files.find(file => file.path === path);
+      if (!file) return null;
+      const displayed = { baseHash: file.baseHash, headHash: file.headHash };
+      const preview = await currentReview((context) => api.imagePreview(context.repoId, context.prNumber, path, context.reviewSessionId, displayed));
+      if (preview === undefined) throw new Error("The review changed while the image was loading. Refresh the review before comparing it.");
+      return preview;
     },
     async captureNoteDraft(target) {
       let id: string | null = null;
@@ -696,6 +703,7 @@ export function createStore(api: GanderApi): Store {
   }
 
   function writeReview<T>(action: (context: ReturnType<typeof requireOpenPr>) => Promise<T>): Promise<T | undefined> {
+    if (store.view?.diffOutdated && store.view.closedAs && store.view.serviceStateFresh === false) throw new Error(OUTDATED_TERMINAL_DIFF);
     if (store.view?.serviceStateFresh === false) throw new Error(STALE_SERVICE_DATA_WRITE_ERROR);
     if (store.openingPrNumber !== null) {
       throw new Error(`Wait for the pull request to finish opening. ${UNSAVED_CHANGE}`);

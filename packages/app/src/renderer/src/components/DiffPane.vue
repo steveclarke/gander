@@ -5,7 +5,7 @@ import { languageForPath } from "../languages.js";
 import { basename, directoryPrefix } from "../paths.js";
 import { codeEditorOptions, diffEditorOptions } from "../editor-options.js";
 import { useMonacoSurface } from "../composables/use-monaco-surface.js";
-import type { Store } from "../store.js";
+import { readable, type Store } from "../store.js";
 import type { EditorSettings } from "../../../settings.js";
 import { currentLine, pendingReveal } from "../selection.js";
 import type { NoteTarget } from "../selection.js";
@@ -276,10 +276,16 @@ watch([snapshotKey, view], async ([key]) => {
     snapshotFor.value = null;
   }
   if (view.value !== "since" || !key || !current.value || snapshotFor.value === key) return;
-  const saved = isBinary.value ? null : await props.store.reviewedSnapshot(current.value.path);
-  if (request !== snapshotRequest || key !== snapshotKey.value || view.value !== "since") return;
-  snapshot.value = saved;
-  snapshotFor.value = key;
+  try {
+    const saved = isBinary.value ? null : await props.store.reviewedSnapshot(current.value.path);
+    if (request !== snapshotRequest || key !== snapshotKey.value || view.value !== "since") return;
+    snapshot.value = saved;
+    snapshotFor.value = key;
+  } catch (error) {
+    if (request !== snapshotRequest || key !== snapshotKey.value || view.value !== "since") return;
+    props.store.error = readable((error as Error).message);
+    view.value = "diff";
+  }
 }, { immediate: true });
 
 // A file that has not moved since review has nothing to show here; fall back rather

@@ -936,3 +936,56 @@ it("opens the exact verified base even when the fetched base ref has advanced", 
   expect(view.reviewHeadSha).toBe(pr.headSha);
   expect(view.files.map(file => file.path)).toEqual(["a.rb", "b.rb"]);
 });
+
+it("rejects a reviewed snapshot or image read that no longer matches the displayed file hashes", async () => {
+  const repo = "acme/atlas";
+  const first = await reviewer.openPr(repo, 1);
+  const saved = first.files.find(file => file.path === "a.rb")!;
+  await reviewer.setChecked(repo, 1, saved.path, true);
+  expect(await reviewer.reviewedSnapshot(repo, 1, saved.path, saved.headHash)).toBe(saved.headContent);
+  await advanceReviewedFile();
+  const second = await reviewer.refreshPr(repo, 1);
+  const live = second.files.find(file => file.path === saved.path)!;
+  await reviewer.setChecked(repo, 1, live.path, true);
+  await expect(reviewer.reviewedSnapshot(repo, 1, saved.path, saved.headHash)).rejects.toThrow("does not match the displayed review");
+  expect(await reviewer.reviewedSnapshot(repo, 1, live.path, live.headHash)).toBe(live.headContent);
+  await expect(reviewer.imagePreview(repo, 1, saved.path, { baseHash: saved.baseHash, headHash: saved.headHash })).rejects.toThrow("changed since the displayed review");
+});
+
+it("a late open refresh cannot replace an explicitly selected terminal view", async () => {
+  const repo = "acme/atlas";
+  let live = await currentPr(fixture);
+  let closed = false;
+  let gate: Promise<void> | null = null;
+  let entered!: () => void;
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; });
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const client = createRealReviewer({
+    git: createGitEngine(clonesRoot),
+    service: createServiceClient(() => ({ url: `http://127.0.0.1:${port}`, token: "t" })),
+    listPrs: async () => [live],
+    getPr: async () => {
+      const details = { pr: live, ...(closed ? { closedAs: "merged" as const } : {}) };
+      if (gate) { const pending = gate; gate = null; entered(); await pending; }
+      return details;
+    },
+    enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "test-machine",
+  });
+  const original = await client.openPr(repo, 1);
+  gate = held;
+  const refreshing = client.refreshPr(repo, 1);
+  await waiting;
+  try {
+    await advanceReviewedFile();
+    live = { ...await currentPr(fixture), title: "Live merged title" };
+    closed = true;
+    const retained = client.retainedTerminalPr(repo, live, "merged");
+    expect(retained).toMatchObject({ closedAs: "merged", diffOutdated: true, serviceStateFresh: false });
+    release();
+    const after = await refreshing;
+    expect(after).toMatchObject({ closedAs: "merged", diffOutdated: true, serviceStateFresh: false });
+    expect(after.pr.title).toBe(live.title);
+    expect(after.files).toEqual(original.files);
+  } finally { release(); await refreshing.catch(() => {}); }
+});

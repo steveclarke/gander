@@ -33,6 +33,19 @@ const label = computed(() => props.store.serviceStatus.claimLost
   ? `${props.store.serviceStatus.serverName} no longer covers this repository · notes still save there`
   : `${destination.value}${serviceLabel.value}`);
 
+const savedDiffLabel = computed(() => {
+  const view = props.store.view;
+  if (!view || view.serviceStateFresh !== false) return "";
+  const opening = props.store.openingPrNumber !== null;
+  const listed = props.store.inboxPreview?.pr;
+  if (listed && ((view.reviewHeadSha ?? view.pr.headSha) !== listed.headSha || view.pr.baseSha !== listed.baseSha || view.pr.baseRef !== listed.baseRef)) {
+    return opening ? "Saved diff differs from the listed head or base; checking live commits." : "Saved diff differs from the listed head or base; live commits are unverified.";
+  }
+  if (opening) return "Showing saved diff while checking live commits.";
+  if (view.closedAs) return view.files.length ? "Showing saved terminal diff (read only)." : "Terminal pull request (read only).";
+  return "Showing saved diff; refresh to verify live commits.";
+});
+
 const developmentLabel = computed(() => props.worktreeLabel
   ? `Development build · ${props.worktreeLabel}`
   : "Development build");
@@ -106,8 +119,9 @@ const lastFetch = computed(() => {
 
     <span v-if="store.openingPrNumber !== null || store.view || store.localView" class="sep">·</span>
     <span v-if="store.openingPrNumber !== null" class="fetch" role="status">Opening #{{ store.openingPrNumber }}…</span>
-    <span v-else-if="store.view?.diffOutdated" class="diff-status" role="status" :title="OUTDATED_TERMINAL_DIFF">{{ OUTDATED_TERMINAL_DIFF }}</span>
-    <span v-else-if="store.view || store.localView" class="fetch">{{ lastFetch }}</span>
+    <span v-if="store.view?.diffOutdated" class="diff-status" role="status" :title="OUTDATED_TERMINAL_DIFF">{{ OUTDATED_TERMINAL_DIFF }}</span>
+    <span v-else-if="savedDiffLabel" class="diff-status" :title="savedDiffLabel">{{ savedDiffLabel }}</span>
+    <span v-else-if="store.openingPrNumber === null && (store.view || store.localView)" class="fetch">{{ lastFetch }}</span>
     <template v-if="store.githubViewedSync.failed > 0">
       <button
         class="github-sync failed"

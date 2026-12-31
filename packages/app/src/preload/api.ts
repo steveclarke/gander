@@ -83,8 +83,12 @@ export function createGanderApi(
     setChecked: (repoId, prNumber, path, checked, reviewSessionId, displayed) => call("setChecked", repoId, prNumber, path, checked, reviewSessionId, displayed),
     setCheckedMany: (repoId, prNumber, paths, checked, reviewSessionId, displayed) => call("setCheckedMany", repoId, prNumber, paths, checked, reviewSessionId, displayed),
     refreshPr: (repoId, prNumber, reviewSessionId) => call("refreshPr", repoId, prNumber, reviewSessionId),
-    reviewedSnapshot: (repoId, prNumber, path, reviewSessionId) => call("reviewedSnapshot", repoId, prNumber, path, reviewSessionId),
-    imagePreview: (repoId, prNumber, path, reviewSessionId) => call("imagePreview", repoId, prNumber, path, reviewSessionId),
+    reviewedSnapshot: (repoId, prNumber, path, reviewSessionId, expectedHeadHash) => expectedHeadHash === undefined
+      ? call("reviewedSnapshot", repoId, prNumber, path, reviewSessionId)
+      : call("reviewedSnapshot", repoId, prNumber, path, reviewSessionId, expectedHeadHash),
+    imagePreview: (repoId, prNumber, path, reviewSessionId, displayed) => displayed === undefined
+      ? call("imagePreview", repoId, prNumber, path, reviewSessionId)
+      : call("imagePreview", repoId, prNumber, path, reviewSessionId, displayed),
     openLocal: (repoId, path) => call("openLocal", repoId, path),
     listLocalFiles: (path, directory = "") => call("listLocalFiles", path, directory),
     localFile: (path, filePath) => call("localFile", path, filePath),

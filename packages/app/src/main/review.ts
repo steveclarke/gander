@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { finishTrace } from "./finish-trace.js";
 import type { FinishInboxRequest } from "../inbox.js";
 import type { InboxEntry } from "@gander/shared";
@@ -22,6 +23,7 @@ export interface Reviewer {
   finishReview(request: FinishInboxRequest): Promise<InboxEntry | null>;
   listPrsWithProgress(repoId: string): Promise<PrListItem[]>;
   cachedPr(repoId: string, prNumber: number): PrView | null;
+  retainedTerminalPr(repoId: string, pr: PrSummary, closedAs: "merged" | "closed"): PrView;
   openPr(repoId: string, prNumber: number): Promise<PrView>;
   openVerifiedPr(repoId: string, prNumber: number, revision: KnownShas, prepared?: PreparedInboxContent): Promise<PrView>;
   refreshPr(repoId: string, prNumber: number): Promise<PrView>;
@@ -32,8 +34,8 @@ export interface Reviewer {
   updateNote(repoId: string, prNumber: number, id: number, input: UpdateNote): Promise<PrView>;
   deleteNote(repoId: string, prNumber: number, id: number): Promise<PrView>;
   /** The file as it stood when the reviewer last checked it — the base for the delta view. */
-  reviewedSnapshot(repoId: string, prNumber: number, path: string): Promise<string | null>;
-  imagePreview(repoId: string, prNumber: number, path: string): Promise<ImagePreview>;
+  reviewedSnapshot(repoId: string, prNumber: number, path: string, expectedHeadHash?: string | null): Promise<string | null>;
+  imagePreview(repoId: string, prNumber: number, path: string, displayed?: Pick<ChangedFile, "baseHash" | "headHash">): Promise<ImagePreview>;
 }
 
 export interface CheckoffResult {
@@ -59,6 +61,7 @@ function pullRequestRefs(pr: PrSummary): [head: string, base: string] {
 
 export function createReviewer(deps: ReviewerDeps): Reviewer {
   const cache = new Map<string, CacheEntry>();
+  const selectedTerminal = new Set<string>();
   const listedPrs = new Map<string, PrSummary[]>();
   const writeGenerations = new Map<string, number>();
   const loading = new Map<string, Promise<PrView>>();
@@ -216,6 +219,22 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     }
   }
 
+  /** Explicitly selected terminal PRs retain the session's displayed blobs. Their live
+   * metadata must never pass those blobs off as the final head or base. */
+  function retainedTerminalPr(repoId: string, pr: PrSummary, closedAs: "merged" | "closed"): PrView {
+    const id = key(repoId, pr.number);
+    selectedTerminal.add(id);
+    // An earlier refresh must not publish an open view after this live terminal read.
+    writeGenerations.set(id, (writeGenerations.get(id) ?? 0) + 1);
+    const cached = cache.get(id);
+    if (!cached) return { pr, files: [], notes: [], closedAs, serviceStateFresh: false };
+    const diffOutdated = cached.headSha !== pr.headSha || cached.baseSha !== pr.baseSha || cached.view.pr.baseRef !== pr.baseRef;
+    // The title is live metadata; the refs and file contents still describe the saved diff.
+    cached.view = { ...cached.view, pr: { ...cached.view.pr, title: pr.title }, closedAs, diffOutdated };
+    cached.serviceStateFresh = false;
+    return { ...cached.view, serviceStateFresh: false };
+  }
+
   async function loadPr(repoId: string, prNumber: number, probe: boolean, verified?: KnownShas, prepared?: PreparedInboxContent): Promise<PrView> {
     const id = key(repoId, prNumber);
     const cached = cache.get(id);
@@ -228,6 +247,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       throw new Error("The pull request changed during verification. Try again.");
     }
     if (closedAs) {
+      if (selectedTerminal.has(id)) return retainedTerminalPr(repoId, details.pr, closedAs);
       if (!cached) throw new Error(`PR #${prNumber} on ${repoId} was ${closedAs}`);
       // A merge can remove the branch and must not replace the diff with the
       // now-empty comparison against the updated base. Keep reading authored state.
@@ -235,7 +255,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       // GitHub response may have been behind the Git ref we actually fetched.
       const diffOutdated = cached.headSha !== details.pr.headSha ||
         cached.view.pr.baseRef !== details.pr.baseRef || await closedMergeBaseChanged(cached, details.pr);
-      cached.view = { ...cached.view, closedAs, diffOutdated };
+      cached.view = { ...cached.view, pr: { ...cached.view.pr, title: details.pr.title }, closedAs, diffOutdated };
       const [state, notes] = await readAuthoredState();
       const view = { ...cached.view, notes, files: applyServiceState(cached.view.files, state, true) };
       if (generation !== (writeGenerations.get(id) ?? 0)) return loadPr(repoId, prNumber, probe, verified, prepared);
@@ -265,8 +285,9 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     const files = cached?.headSha === head && cached.mergeBase === mergeBase && cached.view.pr.baseRef === pr.baseRef
       ? applyServiceState(cached.view.files, state)
       : await computeFiles(repoId, pr, clone, base, head, mergeBase, state, undefined, ready?.files);
-    const view = { pr, files, notes, reviewHeadSha: head };
+    const view = { pr: { ...pr, baseSha: base }, files, notes, reviewHeadSha: head };
     if (generation !== (writeGenerations.get(id) ?? 0)) return loadPr(repoId, prNumber, probe, verified, prepared);
+    selectedTerminal.delete(id);
     cache.set(id, { view, clone, headSha: head, baseSha: base, mergeBase, serviceStateFresh: true });
     return view;
 
@@ -484,6 +505,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
 
       return prs.map((pr) => ({ ...pr, reviewProgress: progress.get(pr.number) ?? null }));
     },
+    retainedTerminalPr,
     cachedPr(repoId, prNumber) {
       const entry = cache.get(key(repoId, prNumber));
       return entry ? { ...entry.view, serviceStateFresh: false } : null;
@@ -525,8 +547,13 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       if (!view.notes.some(({ id }) => id === note.id)) view.notes = [...view.notes, note];
       return view;
     },
-    async reviewedSnapshot(repoId, prNumber, path) {
-      return (await deps.service.getSnapshot(repoId, prNumber, path)).headContent;
+    async reviewedSnapshot(repoId, prNumber, path, expectedHeadHash) {
+      const content = (await deps.service.getSnapshot(repoId, prNumber, path)).headContent;
+      if (expectedHeadHash !== undefined) {
+        const actual = content === null ? null : createHash("sha256").update(content).digest("hex");
+        if (actual !== expectedHeadHash) throw new Error("The saved snapshot does not match the displayed review. Refresh the review before comparing it.");
+      }
+      return content;
     },
     async updateNote(repoId, prNumber, id, input) {
       const entry = requireWritable(repoId, prNumber);
@@ -534,11 +561,14 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       entry.view.notes = entry.view.notes.map((candidate) => candidate.id === id ? note : candidate);
       return entry.view;
     },
-    async imagePreview(repoId, prNumber, path) {
+    async imagePreview(repoId, prNumber, path, displayed) {
       const entry = cache.get(key(repoId, prNumber));
       if (!entry) throw new Error(`PR #${prNumber} on ${repoId} must be opened first`);
       const file = entry.view.files.find((candidate) => candidate.path === path);
       if (!file) throw new Error(`${path} is not part of PR #${prNumber}`);
+      if (displayed && (displayed.baseHash !== file.baseHash || displayed.headHash !== file.headHash)) {
+        throw new Error("The image has changed since the displayed review. Refresh the review before comparing it.");
+      }
       // Each side reads the path that revision actually knows: a rename's base blob lives
       // under its old name. showImage resolves a size before anything else and raises on a
       // path the revision does not hold, so passing the new path here would fail outright.

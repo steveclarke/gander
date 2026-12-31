@@ -465,3 +465,92 @@ test("Since uses the saved content of the current PR even when the file path is 
   await expect(original).toContainText("second_saved");
   await expect(original).not.toContainText("first_saved");
 });
+
+test("selecting a merged PR after another commit shows its saved diff with the live title and warning", async ({ world }) => {
+  const { first, second } = await twoPullRequests(world);
+  const { page } = await world.launch();
+  const review = new ReviewDriver(page);
+  await review.open(first.title);
+  await review.selectFile("a.rb");
+  await review.checkFile("a.rb");
+  await review.open(second.title);
+
+  await world.rewritePullRequest(first, { "a.rb": "class A\n  def final_revision; end\nend\n" });
+  await first.checkout.git(["merge", "--ff-only", "feature"]);
+  await first.checkout.git(["update-ref", "-d", "refs/pull/1/head"]);
+  const liveTitle = "Final merged review";
+  world.github.updatePullRequest(first.repoId, { ...first, title: liveTitle,
+    baseSha: await first.checkout.git(["rev-parse", "main"]), closedAs: "merged" });
+  await review.workbench.openPullRequests();
+  await review.pullRequest(first.title).click();
+  await expect(page.locator(".review-meta")).toContainText("Merged");
+  await expect(page.locator("footer")).toContainText("The final head or base branch differs from the displayed diff.");
+  await expect(page.locator(".context-title")).toContainText(liveTitle);
+  await review.selectFile("a.rb");
+  await expect(page.locator(".modified-in-monaco-diff-editor")).toContainText("def go");
+  await expect(page.locator(".modified-in-monaco-diff-editor")).not.toContainText("final_revision");
+  await expect(page.getByRole("button", { name: "Add note (N)" })).toBeDisabled();
+  await expect(page.locator(".error-banner")).toHaveCount(0);
+  const checkbox = review.file("a.rb").getByRole("checkbox");
+  await checkbox.click();
+  await expect(checkbox).toHaveAttribute("aria-checked", "true");
+  await review.fetchOrigin();
+  await expect(page.locator("footer")).toContainText("The final head or base branch differs from the displayed diff.");
+});
+
+test("a selected closed PR warns on a different base and refreshes to the live review if reopened", async ({ world }) => {
+  const { first, second } = await twoPullRequests(world);
+  const { page } = await world.launch();
+  const review = new ReviewDriver(page);
+  await review.open(first.title);
+  await review.open(second.title);
+  await writeFile(join(first.checkout.dir, "unchanged.txt"), "Unrelated base advance\n");
+  await first.checkout.git(["add", "unchanged.txt"]);
+  await first.checkout.git(["commit", "-m", "Advance only the base"]);
+  const baseSha = await first.checkout.git(["rev-parse", "main"]);
+  world.github.updatePullRequest(first.repoId, { ...first, baseSha, closedAs: "closed" });
+  await review.open(first.title);
+  await expect(page.locator(".review-meta")).toContainText("Closed");
+  await expect(page.locator("footer")).toContainText("The final head or base branch differs from the displayed diff.");
+  await expect(page.getByRole("button", { name: "Add note (N)" })).toBeDisabled();
+
+  await world.rewritePullRequest(first, { "a.rb": "class A\n  def reopened_revision; end\nend\n" });
+  world.github.updatePullRequest(first.repoId, { ...first, baseSha, title: "Reopened live review" });
+  await review.fetchOrigin();
+  await expect(page.locator(".context-title")).toContainText("Reopened live review");
+  await expect(page.locator(".review-meta")).not.toContainText("Closed");
+  await expect(page.locator("footer")).not.toContainText("The final head or base branch differs from the displayed diff.");
+  await expect(page.getByRole("button", { name: "Add note (N)" })).toBeEnabled();
+  await review.selectFile("a.rb");
+  await expect(page.locator(".modified-in-monaco-diff-editor")).toContainText("reopened_revision");
+});
+
+test("a saved click preview remains visibly unverified until the live check succeeds", async ({ world }) => {
+  const { first, second } = await twoPullRequests(world);
+  const { page } = await world.launch();
+  const review = new ReviewDriver(page);
+  await review.open(first.title);
+  await review.open(second.title);
+  await world.rewritePullRequest(first, { "a.rb": "class A\n  def live_revision; end\nend\n" });
+  const failed = deferred();
+  world.github.beforeDetails = async (_repo, number) => {
+    if (number !== first.number) return;
+    await failed.wait;
+    throw new Error("Could not verify the current commits");
+  };
+  try {
+    await review.workbench.openPullRequests();
+    await review.pullRequest(first.title).click();
+    await expect(page.locator("footer")).toContainText("Showing saved diff while checking live commits.");
+    await expect(page.locator(".modified-in-monaco-diff-editor")).toContainText("def go");
+    failed.release();
+    await expect(page.locator(".error-banner")).toContainText("Could not verify the current commits");
+    await expect(page.locator("footer")).toContainText("Showing saved diff; refresh to verify live commits.");
+    await expect(page.getByRole("button", { name: "Add note (N)" })).toBeDisabled();
+    world.github.beforeDetails = undefined;
+    await review.open(first.title);
+    await expect(page.locator(".modified-in-monaco-diff-editor")).toContainText("live_revision");
+    await expect(page.locator("footer")).not.toContainText("Showing saved diff");
+    await expect(page.getByRole("button", { name: "Add note (N)" })).toBeEnabled();
+  } finally { failed.release(); }
+});

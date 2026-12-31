@@ -74,8 +74,8 @@ export interface GanderApi {
   setChecked(repoId: string, prNumber: number, path: string, checked: boolean, reviewSessionId?: string, displayed?: PrFile[]): Promise<CheckoffResult>;
   setCheckedMany(repoId: string, prNumber: number, paths: string[], checked: boolean, reviewSessionId?: string, displayed?: PrFile[]): Promise<CheckoffResult>;
   refreshPr(repoId: string, prNumber: number, reviewSessionId?: string): Promise<PrView>;
-  reviewedSnapshot(repoId: string, prNumber: number, path: string, reviewSessionId?: string): Promise<string | null>;
-  imagePreview(repoId: string, prNumber: number, path: string, reviewSessionId?: string): Promise<ImagePreview>;
+  reviewedSnapshot(repoId: string, prNumber: number, path: string, reviewSessionId?: string, expectedHeadHash?: string | null): Promise<string | null>;
+  imagePreview(repoId: string, prNumber: number, path: string, reviewSessionId?: string, displayed?: Pick<PrFile, "baseHash" | "headHash">): Promise<ImagePreview>;
   openLocal(repoId: string, path: string): Promise<LocalView>;
   /** Lists one directory only. Descendants are requested when the reviewer expands it. */
   listLocalFiles(path: string, directory?: string): Promise<LocalFileEntry[]>;
