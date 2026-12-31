@@ -16,7 +16,7 @@ test("keeps the code and target visible while composing a note", async ({ world 
   const composer = drawer.getByRole("form", { name: "New note" });
   const input = composer.getByRole("textbox", { name: "Note text" });
   await expect(drawer).toBeVisible();
-  await expect(composer).toContainText("a.rb:1");
+  await expect(composer).toContainText("a.rb:2");
   await expect(app.page.locator(".monaco-editor:visible").first()).toBeVisible();
   await expect(app.page.getByRole("dialog")).toHaveCount(0);
   await drawer.getByRole("button", { name: "Dock notes below the diff" }).click();

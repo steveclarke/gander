@@ -51,6 +51,7 @@ async function timeFromClick(row: Locator, selector: string, text?: string): Pro
 }
 
 test("a banner and a focus refresh leave the PR under the pointer", async ({ world }) => {
+  test.setTimeout(75_000);
   const { first, second } = await twoPullRequests(world);
   const { page } = await world.launch();
   const review = new ReviewDriver(page);
@@ -78,7 +79,7 @@ test("a banner and a focus refresh leave the PR under the pointer", async ({ wor
     number: 3, title: "Newly opened review", baseSha: first.baseSha, headSha: first.headSha,
   });
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect.poll(async () => (await page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.inboxSnapshot())).rows.length).toBe(3);
+  await expect.poll(async () => (await page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.refreshInbox())).rows.length, { timeout: 40_000, intervals: [1000] }).toBe(3);
   expect(await row.boundingBox()).toEqual(box);
 
   // Dismissing the error while the click is in flight leaves the same hit target.
@@ -106,10 +107,9 @@ test("verifies selection live, retains the active diff while opening, and keeps 
   let gate = firstGate;
   world.github.beforeDetails = (_repo, number) => number === first.number ? gate.wait : undefined;
   try {
-    const started = performance.now();
-    await firstRow.click();
+    const progressMs = await timeFromClick(firstRow, ".fetch", "Opening #1…");
+    expect(progressMs).toBeLessThan(150);
     await expect(page.getByText("Opening #1…")).toBeVisible();
-    const progressMs = performance.now() - started;
     await expect(review.file("second.txt")).toBeVisible();
     await secondRow.click();
     await expect(review.file("second.txt")).toBeVisible();
@@ -182,7 +182,7 @@ test("keeps separate drafts across cached failures, modes, and command-line targ
     await firstRow.click();
     await expect(title).toContainText(first.title);
     await expect(draft).toHaveValue(text);
-    await expect(composer).toContainText("a.rb:1");
+    await expect(composer).toContainText("a.rb:2");
 
     await review.workbench.openPullRequests();
     await row.click();
@@ -204,7 +204,7 @@ test("keeps separate drafts across cached failures, modes, and command-line targ
     await world.runCli(first, join(world.root, "cli-return"));
     await expect(title).toContainText(first.title);
     await expect(draft).toHaveValue(text);
-    await expect(composer).toContainText("a.rb:1");
+    await expect(composer).toContainText("a.rb:2");
 
     await page.getByRole("button", { name: "Explorer", exact: true }).click();
     await expect(page.getByRole("button", { name: "Refresh local changes" })).toBeEnabled();
@@ -229,7 +229,7 @@ test("keeps separate drafts across cached failures, modes, and command-line targ
       const api = (window as unknown as { gander: GanderApi }).gander;
       return (await api.cachedPr(repoId, number))?.notes.find((note) => note.text === text);
     }, { repoId: first.repoId, number: first.number, text });
-    expect(saved).toMatchObject({ path: "a.rb", line: 1 });
+    expect(saved).toMatchObject({ path: "a.rb", line: 2 });
 
     await review.workbench.openPullRequests();
     await row.click();

@@ -316,6 +316,7 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     const { result: finished } = await withReviewSession(routing, key.repoId,
       reviewer => reviewer.finishReview(request), requireSession(request.reviewSessionId));
     if (finished) inbox.applyEntry(finished);
+    else if (request.files.length === 0) inbox.applyLegacyFinish(key, request.headSha, request.baseSha);
     if (localOpenGenerations.get(event.sender.id) !== generation) return { finished, next: null };
     try {
       const next = await inbox.openCandidate({ scope, after: key });

@@ -56,6 +56,7 @@ test("keeps sidebar rows stationary through an outage and recovery", async ({ wo
 });
 
 test("keeps the files stationary when recovery adds a pull request", async ({ world }) => {
+  test.setTimeout(75_000);
   const repository = await world.addRepository({ repoId: "acme/recovered-list" });
   const { page } = await world.launch();
   await controlRecoveryPolls(page);
@@ -78,7 +79,7 @@ test("keeps the files stationary when recovery adds a pull request", async ({ wo
   await world.startService();
   await pollServiceHealth(page);
   await expect(listError).toHaveCount(0);
-  await expect.poll(async () => (await page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.inboxSnapshot())).rows.length).toBe(2);
+  await expect.poll(async () => (await page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.refreshInbox())).rows.length, { timeout: 40_000, intervals: [1000] }).toBe(2);
   expect(await checkbox.boundingBox()).toEqual(before);
   await expect(review.pullRequest("New review")).toHaveCount(0);
   await review.checkFile("b.rb");

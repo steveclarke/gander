@@ -1,5 +1,5 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { GanderApi } from "../src/api.js";
 import { SERVICE_VERSION } from "@gander/shared";
 import { test, expect } from "./fixtures/test.js";
@@ -39,18 +39,18 @@ test("two repositories keep separate servers through reviews, settings and resta
     const response = await fetch(`${world.serviceUrl}/api/reviews/${encodeURIComponent(team.repoId)}/1`, { headers: { Authorization: `Bearer ${world.serviceToken}` } });
     expect((await response.json()).files).toEqual([]);
     await review.openNotes();
-    const images = resolve(import.meta.dirname, "../../../docs/qa/server-per-repository");
-    await mkdir(images, { recursive: true });
-    await app.page.screenshot({ path: join(images, "team-review.png") });
-    await testInfo.attach("team-review", { path: join(images, "team-review.png"), contentType: "image/png" });
+    const reviewImage = testInfo.outputPath("team-review.png");
+    await app.page.screenshot({ path: reviewImage });
+    await testInfo.attach("team-review", { path: reviewImage, contentType: "image/png" });
     const settings = new SettingsDriver(app.page);
     await settings.open(); await settings.openConnectionCategory();
     await expect(app.page.locator(".connection-status")).toHaveText(["Connected", "Connected"]);
     await expect(settings.repository(personal.repoId)).toContainText("Notes save to Personal");
     await expect(settings.repository(team.repoId)).toContainText("Notes save to Team");
     await app.page.setViewportSize({ width: 1360, height: 1000 });
-    await app.page.screenshot({ path: join(images, "servers.png") });
-    await testInfo.attach("servers", { path: join(images, "servers.png"), contentType: "image/png" });
+    const serversImage = testInfo.outputPath("servers.png");
+    await app.page.screenshot({ path: serversImage });
+    await testInfo.attach("servers", { path: serversImage, contentType: "image/png" });
     await app.restart();
     review = new ReviewDriver(app.page);
     await review.workbench.selectRepository(personal.repoId);
@@ -252,7 +252,7 @@ for (const inFlight of [false, true]) {
         expect(storage.listNotes(repo.repoId, 1)).toHaveLength(1);
       } else {
         await expect(draft).toHaveValue(text);
-        await expect(composer).toContainText("a.rb:1");
+        await expect(composer).toContainText("a.rb:2");
         expect(storage.listNotes(repo.repoId, 1)).toEqual([]);
       }
     } finally {

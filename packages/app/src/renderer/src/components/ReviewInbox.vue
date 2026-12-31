@@ -6,7 +6,7 @@ import Splitter from "./Splitter.vue";
 import { compactInboxWidth, fullInboxWidth } from "../layout.js";
 import type { InboxKey, InboxRow, InboxSnapshot } from "../../../inbox.js";
 
-const props = defineProps<{ snapshot: InboxSnapshot | null; scope: string | null; selected: InboxKey | null; expanded: boolean; closedAs?: "merged" | "closed" }>();
+const props = defineProps<{ snapshot: InboxSnapshot | null; scope: string | null; selected: InboxKey | null; expanded: boolean; serviceUnavailable?: boolean; closedAs?: "merged" | "closed" }>();
 const emit = defineEmits<{ select: [key: InboxKey]; toggle: []; refresh: [] }>();
 const readyOnly = ref(false);
 const pointer = ref(false);
@@ -18,7 +18,7 @@ const keyOf = (row: InboxKey) => JSON.stringify([row.repoId, row.prNumber]);
 const selectedKey = computed(() => props.selected && keyOf(props.selected));
 const unavailable = computed(() => Object.entries(props.snapshot?.repositories ?? {})
   .filter(([repoId, source]) => (!props.scope || repoId === props.scope) && source.error));
-const rowUnavailable = computed(() => rows.value.some(row => row.service.error || row.github.error || row.content.error));
+const rowUnavailable = computed(() => props.snapshot?.rows.some(row => (!props.scope || row.repoId === props.scope) && (row.service.error || row.github.error || row.content.error)) ?? false);
 const retained = shallowRef<InboxRow | null>(null);
 watch([() => props.snapshot, selectedKey], () => {
   const current = props.snapshot?.rows.find(row => keyOf(row) === selectedKey.value);
@@ -102,7 +102,7 @@ watch(() => props.snapshot, snapshot => { if (explicitRefresh) { explicitRefresh
 
 <template>
   <aside class="review-inbox" :class="{ expanded }" :style="{ width: `${panelWidth}px` }" aria-label="Pull Requests" @pointerenter="pointer = true; hold()" @pointerleave="pointer = false; release()" @focusin="focused = true; hold()" @focusout="onFocusOut" @keydown="onKey">
-    <header><strong>{{ expanded ? 'Pull requests' : 'Needs you' }}</strong><button :class="{ failed: unavailable.length || rowUnavailable }" aria-label="Refresh pull requests" :title="unavailable.length || rowUnavailable ? 'Some projects unavailable; retry' : 'Refresh pull requests'" @click="refreshNow"><CircleAlert v-if="unavailable.length || rowUnavailable" :size="13" /><RefreshCw v-else :size="13" /></button><button @click="emit('toggle')" :aria-label="expanded ? 'Close full list' : 'Show all pull requests'">Q</button></header>
+    <header><strong>{{ expanded ? 'Pull requests' : 'Needs you' }}</strong><button :class="{ failed: unavailable.length || rowUnavailable || serviceUnavailable }" aria-label="Refresh pull requests" :title="unavailable.length || rowUnavailable || serviceUnavailable ? 'Some projects unavailable; retry' : 'Refresh pull requests'" @click="refreshNow"><CircleAlert v-if="unavailable.length || rowUnavailable || serviceUnavailable" :size="13" /><RefreshCw v-else :size="13" /></button><button @click="emit('toggle')" :aria-label="expanded ? 'Close full list' : 'Show all pull requests'">Q</button></header>
     <div v-if="expanded" class="inbox-filters"><button :aria-pressed="!readyOnly" @click="readyOnly = false">All PRs</button><button :aria-pressed="readyOnly" @click="readyOnly = true">Needs you</button></div>
     
     <div ref="list" class="inbox-list" role="listbox" aria-label="Open pull requests">

@@ -272,7 +272,7 @@ async function confirmRemoveRepo(): Promise<void> {
         @select="selectMode"
       />
 
-      <ReviewInbox v-if="surfaceMode === 'pulls'" :snapshot="inbox" :selected="selectedInboxKey" :closed-as="store.view?.closedAs" :scope="scope" :expanded="expanded" @select="selectInbox" @refresh="refreshInbox(); store.checkService(); store.refresh()" @toggle="expanded = !expanded" />
+      <ReviewInbox v-if="surfaceMode === 'pulls'" :snapshot="inbox" :selected="selectedInboxKey" :closed-as="store.view?.closedAs" :service-unavailable="store.serviceStatus.state === 'unreachable' || store.serviceStatus.state === 'incompatible'" :scope="scope" :expanded="expanded" @select="selectInbox" @refresh="refreshInbox(); store.checkService(); store.refresh()" @toggle="expanded = !expanded" />
       <WorkbenchSidebar
         v-if="treeVisible && activeMode !== 'settings' && surfaceMode !== 'pulls'"
         :store="store"

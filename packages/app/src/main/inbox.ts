@@ -20,6 +20,7 @@ export class Inbox {
   refresh(kind?: InboxRefresh) { return this.#cache.refresh(kind); }
   invalidate() { this.#cache.invalidate(); }
   applyEntry(entry: InboxEntry) { this.#cache.applyEntry(entry); }
+  applyLegacyFinish(key: InboxKey, headSha: string, baseSha: string) { this.#cache.applyLegacyFinish(key, headSha, baseSha); }
 
   async #open(key: InboxKey, eligibleOnly: boolean): Promise<PrView | null> {
     const verified = await this.#cache.verify(key, eligibleOnly);

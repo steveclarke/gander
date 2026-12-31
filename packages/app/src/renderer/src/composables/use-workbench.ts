@@ -155,6 +155,7 @@ export function useWorkbench(store: Store, api: GanderApi): Workbench {
     }
 
     activeMode.value = mode;
+    if (!store.targetWorktreePath && store.targetRepoId) await store.selectRepo(store.targetRepoId);
     const path = store.targetWorktreePath;
     if (!path) return;
     if (store.localView?.worktree.path !== path || store.currentRepoId !== store.targetRepoId) await store.openLocal(path);

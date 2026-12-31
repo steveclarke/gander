@@ -55,6 +55,7 @@ export function createInboxCache(deps: InboxDeps) {
   let repositories: Record<string, InboxSource> = {};
   let github = new Map<string, GithubFacts>();
   const enrichmentByKey = new Map<string, PrSummary>();
+  const legacyFinished = new Map<string, { headSha: string; baseSha: string }>();
   const seenOpen = new Set<string>();
   let reviews = new Map<string, InboxRead>();
   let content = new Map<string, ContentFacts>();
@@ -102,6 +103,7 @@ export function createInboxCache(deps: InboxDeps) {
     repositories = {};
     github = new Map();
     enrichmentByKey.clear();
+    legacyFinished.clear();
     seenOpen.clear();
     reviews = new Map();
     content = new Map();
@@ -139,6 +141,10 @@ export function createInboxCache(deps: InboxDeps) {
   }
 
   function classify(pr: GithubInboxPr, account: string, review: InboxRead, files: ChangedFile[]) {
+    const key = inboxKey(review.entry);
+    const marker = legacyFinished.get(key);
+    if (marker && (marker.headSha !== pr.headRefOid || marker.baseSha !== pr.baseRefOid || review.entry.addressedNoteIds.length)) legacyFinished.delete(key);
+    if (!review.supportsFinish && files.length === 0 && legacyFinished.has(key) && pr.state === "OPEN" && !pr.isDraft) return { needsYou: false, reason: "Reviewed" as const };
     return deriveInboxEntry({
       state: pr.state, draft: pr.isDraft, headSha: pr.headRefOid, author: pr.author?.login ?? null, viewer: account,
       requestedReviewers: pr.reviewRequests.nodes.flatMap(node => node.requestedReviewer?.login ? [node.requestedReviewer.login] : []),
@@ -422,5 +428,14 @@ export function createInboxCache(deps: InboxDeps) {
     saveCandidates();
     publish();
   }
-  return { snapshot, refresh, refreshCurrent, verify, candidateKeys, invalidate, applyEntry, subscribe };
+  function applyLegacyFinish(key: InboxKey, headSha: string, baseSha: string) {
+    const id = inboxKey(key);
+    const row = rows.find(candidate => inboxKey(candidate) === id);
+    if (!row || row.supportsFinish || row.pr.headSha !== headSha || row.pr.baseSha !== baseSha) return;
+    invalidate();
+    legacyFinished.set(id, { headSha, baseSha });
+    rows = orderInbox(rows.map(current => inboxKey(current) === id ? { ...current, needsYou: false, reason: "Reviewed" } : current));
+    publish();
+  }
+  return { snapshot, refresh, refreshCurrent, verify, candidateKeys, invalidate, applyEntry, applyLegacyFinish, subscribe };
 }

@@ -4,7 +4,8 @@ import type { GanderApi } from "../src/api.js";
 import type { RepositoryFixture } from "./fixtures/repository.js";
 import { test, expect } from "./fixtures/test.js";
 
-const firstTitle = "feat: Add a detailed review of the new account preferences and preserve the previous settings when a connection is interrupted";
+const firstTitle = "feat: Add a detailed review of the new account preferences and preserve the previous settings when a connection is interrupted, then restore the selected file and reading position when the application reconnects";
+const draftTitle = "A complete pull request title for project 0 and change 3 " + "with enough detail to explain every step of the proposed account settings workflow and its review requirements ".repeat(4);
 const firstLine = "const firstChangedLine = " + JSON.stringify("A".repeat(130)) + ";";
 const source = Array.from({ length: 60 }, (_, n) => `// unchanged context ${n}`).join("\n");
 const changedSource = source.replace("// unchanged context 23", firstLine);
@@ -67,7 +68,7 @@ test("opens the cross-project inbox, keeps reading anchored, and finishes agains
     world.github.updatePullRequest(repo.repoId, { number: 1, title: repo.title, headSha: repo.headSha, baseSha: repo.baseSha, requestedReviewers: index === 11 ? [] : ["e2e-reviewer"], updatedAt: `2026-01-${String(index + 1).padStart(2,"0")}T00:00:00Z`, checks: index === 1 ? "FAILURE" : "SUCCESS" });
     for (let number = 2; number <= (index < 4 ? 4 : 3); number++) {
       await repo.checkout.git(["update-ref", `refs/pull/${number}/head`, repo.headSha]);
-      world.github.addPullRequest(repo.repoId, { number, title: `A complete pull request title for project ${index} and change ${number} with enough words to wrap in the queue`, headSha: repo.headSha, baseSha: repo.baseSha, draft: number === 3, checks: "PENDING", requestedReviewers: index !== 11 && number !== 3 ? ["e2e-reviewer"] : [], updatedAt: `2026-03-${String(index + 1).padStart(2,"0")}T00:00:00Z`, user: index === 0 && number === 2 ? { login: "fixture-bot", type: "Bot" } : undefined, stack: index === 0 && number !== 3 ? { id: 15, size: 2, position: number === 2 ? 1 : 2 } : undefined });
+      world.github.addPullRequest(repo.repoId, { number, title: index === 0 && number === 3 ? draftTitle : `A complete pull request title for project ${index} and change ${number} with enough words to wrap in the queue`, headSha: repo.headSha, baseSha: repo.baseSha, draft: number === 3, checks: "PENDING", requestedReviewers: index !== 11 && number !== 3 ? ["e2e-reviewer"] : [], updatedAt: `2026-03-${String(index + 1).padStart(2,"0")}T00:00:00Z`, user: index === 0 && number === 2 ? { login: "fixture-bot", type: "Bot" } : undefined, stack: index === 0 && number !== 3 ? { id: 15, size: 2, position: number === 2 ? 1 : 2 } : undefined });
     }
   }
   const first = repositories[0]!;
@@ -150,6 +151,10 @@ test("opens the cross-project inbox, keeps reading anchored, and finishes agains
   await page.locator(`[data-inbox-key='${JSON.stringify([first.repoId, 3])}']`).click();
   await expect(page.locator(".context-title")).toContainText("project 0 and change 3");
   await captureState(page, testInfo, "draft");
+  await page.locator(".review-title").click();
+  await expect(page.locator("#full-pr-title")).toBeVisible();
+  await expect(page.locator("#full-pr-title")).toHaveText(draftTitle.trim());
+  await page.keyboard.press("Escape");
   await page.keyboard.press("q");
   await page.locator(`[data-inbox-key='${JSON.stringify([repositories[1]!.repoId, 1])}']`).click();
   await expect(page.locator(".context-title")).toContainText(repositories[1]!.title);
@@ -266,4 +271,21 @@ test("opens the cross-project inbox, keeps reading anchored, and finishes agains
   await captureState(page, testInfo, "empty");
 
 
+});
+
+
+test("zero-file Finish on an older service lasts only for the app session", async ({ world }) => {
+  const repository = await world.addRepository({ repoId: "example/zero-file", title: "No changed files" });
+  await repository.checkout.git(["update-ref", "refs/pull/1/head", repository.baseSha]);
+  world.github.updatePullRequest(repository.repoId, { number: 1, title: repository.title, headSha: repository.baseSha, baseSha: repository.baseSha, requestedReviewers: ["e2e-reviewer"] });
+  await world.restartService({ version: "0.11.2" });
+  const app = await world.launch();
+  await expect(app.page.locator(".context-title")).toContainText(repository.title);
+  await expect(app.page.locator(".review-footer")).toContainText("0/0 files reviewed");
+  await app.page.keyboard.press("f");
+  await expect(app.page.locator(".review-footer")).toContainText("Review finished");
+  await expect.poll(async () => (await readSnapshot(app.page)).rows[0]?.needsYou).toBe(false);
+  await app.restart();
+  await expect(app.page.locator(".context-title")).toContainText(repository.title);
+  await expect.poll(async () => (await readSnapshot(app.page)).rows[0]?.needsYou).toBe(true);
 });

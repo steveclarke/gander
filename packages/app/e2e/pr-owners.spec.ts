@@ -6,7 +6,7 @@ import type { GithubActorFixture } from "./fixtures/github-server.js";
 
 test("shows owner identities on standalone and stacked pull requests at both sidebar widths", async ({ world }) => {
   const repository = await world.addRepository({ repoId: "paper-kite/field-guide" });
-  await repository.checkout.git(["update-ref", "refs/pull/5/head", repository.headSha]);
+  for (let number = 2; number <= 6; number++) await repository.checkout.git(["update-ref", `refs/pull/${number}/head`, repository.headSha]);
   const avatarHost = "https://avatars.githubusercontent.com";
   const author: GithubActorFixture = {
     login: "mara-vale", name: "Mara Vale", avatarUrl: avatarHost + "/fixture-mara",
@@ -16,12 +16,22 @@ test("shows owner identities on standalone and stacked pull requests at both sid
   };
   const longName = "Alexandra Montgomery-Winterbourne";
   const longTitle = "Preserve annotations when accepting a revised navigation outline";
-  const refs = { baseSha: repository.baseSha, headSha: repository.headSha, requestedReviewers: ["e2e-reviewer"] };
+  const refs = { baseSha: repository.baseSha, headSha: repository.headSha, requestedReviewers: [] };
   const stack = { id: 1, size: 2 };
   const config = JSON.parse(await readFile(world.configPath, "utf8"));
   config.settings.workbench.colorTheme = "Gander Light";
   await writeFile(world.configPath, JSON.stringify(config));
 
+  world.github.register(repository.repoId, [
+    { ...refs, number: 1, title: "Keep search results in order", user: author },
+    { ...refs, number: 2, title: "Add keyboard shortcuts", user: author, assignees: [assignee] },
+    { ...refs, number: 3, title: "Update search dependencies", user: { login: "build-owl[bot]", type: "Bot" } },
+    { ...refs, number: 4, title: longTitle, user: {
+      login: "alexandra-mw", name: longName, avatarUrl: avatarHost + "/fixture-broken",
+    } },
+    { ...refs, number: 5, title: "Index recent files", user: assignee, stack: { ...stack, position: 1 } },
+    { ...refs, number: 6, title: "Show recent files in search", user: author, stack: { ...stack, position: 2 } },
+  ]);
   const { page } = await world.launch();
   await page.route(avatarHost + "/fixture-*", async (route) => {
     const path = new URL(route.request().url()).pathname;
@@ -36,16 +46,6 @@ test("shows owner identities on standalone and stacked pull requests at both sid
     </svg>`;
     await route.fulfill({ contentType: "image/svg+xml", body: avatar });
   });
-  world.github.register(repository.repoId, [
-    { ...refs, number: 1, title: "Keep search results in order", user: author },
-    { ...refs, number: 2, title: "Add keyboard shortcuts", user: author, assignees: [assignee] },
-    { ...refs, number: 3, title: "Update search dependencies", user: { login: "build-owl[bot]", type: "Bot" } },
-    { ...refs, number: 4, title: longTitle, user: {
-      login: "alexandra-mw", name: longName, avatarUrl: avatarHost + "/fixture-broken",
-    } },
-    { ...refs, number: 5, title: "Index recent files", user: assignee, stack: { ...stack, position: 1 } },
-    { ...refs, number: 6, title: "Show recent files in search", user: author, stack: { ...stack, position: 2 } },
-  ]);
   await page.reload();
   const review = new ReviewDriver(page);
   await review.workbench.openPullRequests();
