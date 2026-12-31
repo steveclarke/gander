@@ -38,11 +38,14 @@ const savedDiffLabel = computed(() => {
   if (!view || view.serviceStateFresh !== false) return "";
   const opening = props.store.openingPrNumber !== null;
   const listed = props.store.inboxPreview?.pr;
-  if (listed && ((view.reviewHeadSha ?? view.pr.headSha) !== listed.headSha || view.pr.baseSha !== listed.baseSha || view.pr.baseRef !== listed.baseRef)) {
-    return opening ? "Saved diff differs from the listed head or base; checking live commits." : "Saved diff differs from the listed head or base; live commits are unverified.";
+  if (listed && ((view.reviewHeadSha ?? view.pr.headSha) !== listed.headSha || view.pr.baseRef !== listed.baseRef)) {
+    return opening ? "Saved diff differs from the listed head or base branch; checking live commits." : "Saved diff differs from the listed head or base branch; live commits are unverified.";
   }
   if (opening) return "Showing saved diff while checking live commits.";
-  if (view.closedAs) return view.files.length ? "Showing saved terminal diff (read only)." : "Terminal pull request (read only).";
+  if (view.closedAs) {
+    const state = view.closedAs === "merged" ? "Merged" : "Closed";
+    return view.files.length ? `${state}. Showing the saved diff, read only.` : `${state}. Read only.`;
+  }
   return "Showing saved diff; refresh to verify live commits.";
 });
 

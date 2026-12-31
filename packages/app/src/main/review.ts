@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { finishTrace } from "./finish-trace.js";
 import type { FinishInboxRequest } from "../inbox.js";
 import type { InboxEntry } from "@gander/shared";
@@ -23,7 +22,7 @@ export interface Reviewer {
   finishReview(request: FinishInboxRequest): Promise<InboxEntry | null>;
   listPrsWithProgress(repoId: string): Promise<PrListItem[]>;
   cachedPr(repoId: string, prNumber: number): PrView | null;
-  retainedTerminalPr(repoId: string, pr: PrSummary, closedAs: "merged" | "closed"): PrView;
+  retainedTerminalPr(repoId: string, pr: PrSummary, closedAs: "merged" | "closed"): Promise<PrView>;
   openPr(repoId: string, prNumber: number): Promise<PrView>;
   openVerifiedPr(repoId: string, prNumber: number, revision: KnownShas, prepared?: PreparedInboxContent): Promise<PrView>;
   refreshPr(repoId: string, prNumber: number): Promise<PrView>;
@@ -34,7 +33,7 @@ export interface Reviewer {
   updateNote(repoId: string, prNumber: number, id: number, input: UpdateNote): Promise<PrView>;
   deleteNote(repoId: string, prNumber: number, id: number): Promise<PrView>;
   /** The file as it stood when the reviewer last checked it — the base for the delta view. */
-  reviewedSnapshot(repoId: string, prNumber: number, path: string, expectedHeadHash?: string | null): Promise<string | null>;
+  reviewedSnapshot(repoId: string, prNumber: number, path: string, displayed?: FileCheckoff): Promise<string | null>;
   imagePreview(repoId: string, prNumber: number, path: string, displayed?: Pick<ChangedFile, "baseHash" | "headHash">): Promise<ImagePreview>;
 }
 
@@ -201,6 +200,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
   }
 
   async function closedMergeBaseChanged(entry: CacheEntry, pr: PrSummary): Promise<boolean> {
+    if (entry.headSha !== pr.headSha || entry.view.pr.baseRef !== pr.baseRef) return true;
     if (entry.baseSha === pr.baseSha) return false;
     try {
       let mergeBase: string;
@@ -213,25 +213,25 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       return mergeBase !== entry.mergeBase;
     } catch (error) {
       // A historical base commit may be unavailable after a PR closes. Keep
-      // the retained diff readable; a mismatched newer checkoff is guarded per file.
+      // the retained diff readable and warn when its basis cannot be verified.
       console.warn(`Could not determine the recorded merge base for PR #${pr.number}: ${(error as Error).message}`);
-      return false;
+      return true;
     }
   }
 
   /** Explicitly selected terminal PRs retain the session's displayed blobs. Their live
    * metadata must never pass those blobs off as the final head or base. */
-  function retainedTerminalPr(repoId: string, pr: PrSummary, closedAs: "merged" | "closed"): PrView {
+  async function retainedTerminalPr(repoId: string, pr: PrSummary, closedAs: "merged" | "closed"): Promise<PrView> {
     const id = key(repoId, pr.number);
     selectedTerminal.add(id);
     // An earlier refresh must not publish an open view after this live terminal read.
     writeGenerations.set(id, (writeGenerations.get(id) ?? 0) + 1);
     const cached = cache.get(id);
     if (!cached) return { pr, files: [], notes: [], closedAs, serviceStateFresh: false };
-    const diffOutdated = cached.headSha !== pr.headSha || cached.baseSha !== pr.baseSha || cached.view.pr.baseRef !== pr.baseRef;
+    cached.serviceStateFresh = false;
+    const diffOutdated = await closedMergeBaseChanged(cached, pr);
     // The title is live metadata; the refs and file contents still describe the saved diff.
     cached.view = { ...cached.view, pr: { ...cached.view.pr, title: pr.title }, closedAs, diffOutdated };
-    cached.serviceStateFresh = false;
     return { ...cached.view, serviceStateFresh: false };
   }
 
@@ -253,8 +253,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       // now-empty comparison against the updated base. Keep reading authored state.
       // Compare against the SHA that supplied the displayed blobs. The earlier
       // GitHub response may have been behind the Git ref we actually fetched.
-      const diffOutdated = cached.headSha !== details.pr.headSha ||
-        cached.view.pr.baseRef !== details.pr.baseRef || await closedMergeBaseChanged(cached, details.pr);
+      const diffOutdated = await closedMergeBaseChanged(cached, details.pr);
       cached.view = { ...cached.view, pr: { ...cached.view.pr, title: details.pr.title }, closedAs, diffOutdated };
       const [state, notes] = await readAuthoredState();
       const view = { ...cached.view, notes, files: applyServiceState(cached.view.files, state, true) };
@@ -547,12 +546,21 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       if (!view.notes.some(({ id }) => id === note.id)) view.notes = [...view.notes, note];
       return view;
     },
-    async reviewedSnapshot(repoId, prNumber, path, expectedHeadHash) {
+    async reviewedSnapshot(repoId, prNumber, path, displayed) {
+      // The snapshot stores decoded text (or null for binary data), while its hashes
+      // describe raw Git bytes. The checkoff's timestamp identifies the saved copy,
+      // including re-checks of identical content. An uncheck retains that copy.
+      const verifySnapshot = async () => {
+        if (!displayed) return;
+        const state = await deps.service.getReview(repoId, prNumber);
+        const current = state.files.find(file => file.path === path);
+        if (!current || !sameCheckoff({ ...displayed, checked: current.checked }, current)) {
+          throw new Error("The saved snapshot does not match the displayed review. Refresh the review before comparing it.");
+        }
+      };
+      await verifySnapshot();
       const content = (await deps.service.getSnapshot(repoId, prNumber, path)).headContent;
-      if (expectedHeadHash !== undefined) {
-        const actual = content === null ? null : createHash("sha256").update(content).digest("hex");
-        if (actual !== expectedHeadHash) throw new Error("The saved snapshot does not match the displayed review. Refresh the review before comparing it.");
-      }
+      await verifySnapshot();
       return content;
     },
     async updateNote(repoId, prNumber, id, input) {

@@ -416,11 +416,13 @@ test("opens terminal pull requests read only, including those without a saved di
   world.github.updatePullRequest(first.repoId, { ...second, closedAs: "closed" });
   await review.open(first.title);
   await expect(page.locator(".review-meta")).toContainText("Merged");
+  await expect(page.locator("footer")).toContainText("Merged. Showing the saved diff, read only.");
   await expect(review.file("a.rb")).toBeVisible();
   await expect(page.getByRole("button", { name: "Add note (N)" })).toBeDisabled();
   await review.workbench.openPullRequests();
   await review.pullRequest(second.title).click();
   await expect(page.getByText("Closed pull request", { exact: true })).toBeVisible();
+  await expect(page.locator("footer")).toContainText("Closed. Read only.");
   await expect(page.getByRole("link", { name: "GitHub" })).toHaveAttribute("href", /pull\/2$/);
   await expect(page.locator(".error-banner")).toHaveCount(0);
 });
@@ -498,7 +500,7 @@ test("selecting a merged PR after another commit shows its saved diff with the l
   await expect(page.locator("footer")).toContainText("The final head or base branch differs from the displayed diff.");
 });
 
-test("a selected closed PR warns on a different base and refreshes to the live review if reopened", async ({ world }) => {
+test("a selected closed PR retains its verified merge base and refreshes to the live review if reopened", async ({ world }) => {
   const { first, second } = await twoPullRequests(world);
   const { page } = await world.launch();
   const review = new ReviewDriver(page);
@@ -511,7 +513,8 @@ test("a selected closed PR warns on a different base and refreshes to the live r
   world.github.updatePullRequest(first.repoId, { ...first, baseSha, closedAs: "closed" });
   await review.open(first.title);
   await expect(page.locator(".review-meta")).toContainText("Closed");
-  await expect(page.locator("footer")).toContainText("The final head or base branch differs from the displayed diff.");
+  await expect(page.locator("footer")).toContainText("Closed. Showing the saved diff, read only.");
+  await expect(page.locator("footer")).not.toContainText("The final head or base branch differs from the displayed diff.");
   await expect(page.getByRole("button", { name: "Add note (N)" })).toBeDisabled();
 
   await world.rewritePullRequest(first, { "a.rb": "class A\n  def reopened_revision; end\nend\n" });

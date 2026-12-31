@@ -1,7 +1,7 @@
 import type { FinishInboxRequest, FinishInboxResult, InboxKey, InboxRefresh, InboxSnapshot } from "./inbox.js";
 import type { ReviewServer } from "./main/config.js";
 import type { ServerChoiceRequest } from "./main/server-choice.js";
-import type { LocalFile, LocalFileEntry, LocalView, LocalWorktree, NewNote, OpenTarget, PrListItem, PrFile, PrView, RepoEntry, UpdateNote } from "@gander/shared";
+import type { FileCheckoff, LocalFile, LocalFileEntry, LocalView, LocalWorktree, NewNote, OpenTarget, PrListItem, PrFile, PrView, RepoEntry, UpdateNote } from "@gander/shared";
 import type { AppSettings } from "./settings.js";
 import type { ThemeId } from "./themes.js";
 import type { ConnectionCheck, ServiceStatus } from "./main/connection.js";
@@ -74,7 +74,7 @@ export interface GanderApi {
   setChecked(repoId: string, prNumber: number, path: string, checked: boolean, reviewSessionId?: string, displayed?: PrFile[]): Promise<CheckoffResult>;
   setCheckedMany(repoId: string, prNumber: number, paths: string[], checked: boolean, reviewSessionId?: string, displayed?: PrFile[]): Promise<CheckoffResult>;
   refreshPr(repoId: string, prNumber: number, reviewSessionId?: string): Promise<PrView>;
-  reviewedSnapshot(repoId: string, prNumber: number, path: string, reviewSessionId?: string, expectedHeadHash?: string | null): Promise<string | null>;
+  reviewedSnapshot(repoId: string, prNumber: number, path: string, reviewSessionId?: string, displayed?: FileCheckoff): Promise<string | null>;
   imagePreview(repoId: string, prNumber: number, path: string, reviewSessionId?: string, displayed?: Pick<PrFile, "baseHash" | "headHash">): Promise<ImagePreview>;
   openLocal(repoId: string, path: string): Promise<LocalView>;
   /** Lists one directory only. Descendants are requested when the reviewer expands it. */

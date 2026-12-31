@@ -13,7 +13,7 @@ export interface InboxCandidateOptions {
 export class Inbox {
   readonly #opening = new Map<string, Promise<PrView | null>>();
   readonly #cache: ReturnType<typeof createInboxCache>;
-  constructor(private readonly deps: InboxDeps & { open(key: InboxKey, revision: KnownShas, prepared?: PreparedInboxContent): Promise<PrView>; terminal?(key: InboxKey, pr: PrSummary, closedAs: "merged" | "closed"): PrView }) {
+  constructor(private readonly deps: InboxDeps & { open(key: InboxKey, revision: KnownShas, prepared?: PreparedInboxContent): Promise<PrView>; terminal?(key: InboxKey, pr: PrSummary, closedAs: "merged" | "closed"): Promise<PrView> }) {
     this.#cache = createInboxCache(deps);
   }
 

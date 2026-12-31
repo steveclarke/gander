@@ -501,8 +501,10 @@ export function createStore(api: GanderApi): Store {
     },
     async reviewedSnapshot(path: string) {
       if (!store.currentRepoId || !store.view) return null;
-      const expectedHeadHash = store.view.files.find(file => file.path === path)?.checkoff?.headHash;
-      const snapshot = await currentReview((context) => api.reviewedSnapshot(context.repoId, context.prNumber, path, context.reviewSessionId, expectedHeadHash));
+      const checkoff = store.view.files.find(file => file.path === path)?.checkoff;
+      if (!checkoff) throw new Error("The saved snapshot does not match the displayed review. Refresh the review before comparing it.");
+      const displayed = { ...checkoff };
+      const snapshot = await currentReview((context) => api.reviewedSnapshot(context.repoId, context.prNumber, path, context.reviewSessionId, displayed));
       if (snapshot === undefined) throw new Error("The review changed while the saved snapshot was loading. Refresh the review before comparing it.");
       return snapshot;
     },

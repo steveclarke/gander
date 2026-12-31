@@ -83,9 +83,9 @@ export function createGanderApi(
     setChecked: (repoId, prNumber, path, checked, reviewSessionId, displayed) => call("setChecked", repoId, prNumber, path, checked, reviewSessionId, displayed),
     setCheckedMany: (repoId, prNumber, paths, checked, reviewSessionId, displayed) => call("setCheckedMany", repoId, prNumber, paths, checked, reviewSessionId, displayed),
     refreshPr: (repoId, prNumber, reviewSessionId) => call("refreshPr", repoId, prNumber, reviewSessionId),
-    reviewedSnapshot: (repoId, prNumber, path, reviewSessionId, expectedHeadHash) => expectedHeadHash === undefined
+    reviewedSnapshot: (repoId, prNumber, path, reviewSessionId, displayed) => displayed === undefined
       ? call("reviewedSnapshot", repoId, prNumber, path, reviewSessionId)
-      : call("reviewedSnapshot", repoId, prNumber, path, reviewSessionId, expectedHeadHash),
+      : call("reviewedSnapshot", repoId, prNumber, path, reviewSessionId, displayed),
     imagePreview: (repoId, prNumber, path, reviewSessionId, displayed) => displayed === undefined
       ? call("imagePreview", repoId, prNumber, path, reviewSessionId)
       : call("imagePreview", repoId, prNumber, path, reviewSessionId, displayed),
