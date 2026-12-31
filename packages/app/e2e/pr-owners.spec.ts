@@ -16,7 +16,7 @@ test("shows owner identities on standalone and stacked pull requests at both sid
   };
   const longName = "Alexandra Montgomery-Winterbourne";
   const longTitle = "Preserve annotations when accepting a revised navigation outline";
-  const refs = { baseSha: repository.baseSha, headSha: repository.headSha };
+  const refs = { baseSha: repository.baseSha, headSha: repository.headSha, requestedReviewers: ["e2e-reviewer"] };
   const stack = { id: 1, size: 2 };
   const config = JSON.parse(await readFile(world.configPath, "utf8"));
   config.settings.workbench.colorTheme = "Gander Light";
@@ -47,13 +47,15 @@ test("shows owner identities on standalone and stacked pull requests at both sid
     { ...refs, number: 6, title: "Show recent files in search", user: author, stack: { ...stack, position: 2 } },
   ]);
   await page.reload();
+  const review = new ReviewDriver(page);
+  await review.workbench.openPullRequests();
 
   const list = page.getByRole("listbox", { name: "Open pull requests" });
   const row = (title: string) => list.getByRole("option").filter({ hasText: title });
   const authorRow = row("Keep search results in order");
   await expect(authorRow.getByText("Mara Vale", { exact: true })).toBeVisible();
-  await expect(authorRow.locator(".pr-owner")).toHaveAttribute("title", "Owner: Mara Vale (@mara-vale)");
-  await expect(authorRow).toHaveAccessibleName(/Keep search results in order Owner: Mara Vale \(@mara-vale\)/);
+  await expect(authorRow.locator(".pr-owner-name")).toHaveAttribute("title", "mara-vale");
+  await expect(authorRow).toHaveAccessibleName(/Keep search results in order.*Mara Vale/);
   await expect(authorRow.locator("img.loaded")).toHaveJSProperty("naturalWidth", 40);
   const assignedRow = row("Add keyboard shortcuts");
   await expect(assignedRow.getByText("Devon Reed", { exact: true })).toBeVisible();
@@ -67,17 +69,17 @@ test("shows owner identities on standalone and stacked pull requests at both sid
   const stackedRow = stackGroup.getByRole("option").filter({ hasText: "Index recent files" });
   const stackedOwner = stackedRow.getByText("Devon Reed", { exact: true });
   await expect(stackedOwner).toBeVisible();
-  await expect(stackedRow.locator(".pr-owner")).toHaveAttribute("title", "Owner: Devon Reed (@devon-reed)");
-  await expect(stackedRow).toHaveAccessibleName(/Index recent files Owner: Devon Reed \(@devon-reed\)/);
+  await expect(stackedRow.locator(".pr-owner-name")).toHaveAttribute("title", "devon-reed");
+  await expect(stackedRow).toHaveAccessibleName(/Index recent files.*Devon Reed/);
   await expect(stackGroup.getByRole("option").filter({ hasText: "Show recent files in search" }))
     .toContainText("Mara Vale");
 
-  const sidebar = page.locator(".view-sidebar");
+  const sidebar = page.locator(".review-inbox");
   const screenshotDir = process.env.GANDER_PR_OWNERS_SCREENSHOTS;
-  await expect(sidebar).toHaveCSS("width", "264px");
+  await expect(sidebar).toHaveCSS("width", "410px");
   if (screenshotDir) await page.screenshot({ path: join(screenshotDir, "default.png") });
 
-  const splitter = await page.getByRole("separator", { name: "", exact: true }).boundingBox();
+  const splitter = await page.getByRole("separator", { name: "", exact: true }).first().boundingBox();
   if (!splitter) throw new Error("Sidebar splitter is outside the window");
   const x = splitter.x + splitter.width / 2;
   const y = splitter.y + splitter.height / 2;
@@ -86,22 +88,19 @@ test("shows owner identities on standalone and stacked pull requests at both sid
   await page.mouse.move(x - 100, y, { steps: 5 });
   await page.mouse.up();
 
-  await expect(sidebar).toHaveCSS("width", "190px");
+  await expect(sidebar).toHaveCSS("width", "340px");
   const sizes = await list.getByRole("option").evaluateAll((rows) => rows.map((element) => ({
     row: element.clientWidth, contents: element.scrollWidth,
   })));
   expect(sizes.every(({ row, contents }) => row === contents)).toBe(true);
-  const longTextTruncates = await longRow.locator(".pr-title, .pr-owner-name").evaluateAll(
-    (elements) => elements.every((element) => element.scrollWidth > element.clientWidth),
-  );
-  expect(longTextTruncates).toBe(true);
+  const titleWraps = await longRow.locator(".row-title").evaluate(element => element.scrollWidth === element.clientWidth && element.getBoundingClientRect().height >= 24);
+  expect(titleWraps).toBe(true);
   await page.mouse.move(splitter.x + 48, splitter.y);
   if (screenshotDir) await page.screenshot({ path: join(screenshotDir, "narrow.png") });
 
-  const review = new ReviewDriver(page);
   await review.open("Index recent files");
   await review.checkFile("a.rb");
-  await expect(stackedRow).toContainText("1/2 reviewed");
+  await review.expectProgress(1, 2);
   await expect(stackedOwner).toBeVisible();
   expect(await stackedOwner.evaluate((element) => element.clientWidth)).toBeGreaterThan(30);
   expect(await stackedRow.evaluate((element) => element.scrollWidth)).toBe(

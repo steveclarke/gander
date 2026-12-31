@@ -4,11 +4,11 @@ defineProps<{ done: number; total: number; disabled: boolean; detail: string; la
 const emit = defineEmits<{ finish: [] }>();
 </script>
 <template>
-  <footer class="review-footer">
+  <div class="review-footer" role="group" aria-label="Review completion">
     <span>{{ done }}/{{ total }} files reviewed</span>
     <span class="finish-detail" aria-live="polite">{{ detail }}</span>
     <button :disabled="disabled" @click="emit('finish')">{{ label }} <ArrowRight :size="14" /><kbd>f</kbd></button>
-  </footer>
+  </div>
 </template>
 <style scoped>
 .review-footer { height: 36px; flex: none; display: flex; align-items: center; gap: 12px; padding: 0 8px; border-top: 1px solid var(--workbench-border); background: var(--panel-background); color: var(--muted-foreground); font-size: 11px; }

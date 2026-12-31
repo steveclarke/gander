@@ -125,22 +125,23 @@ for (const openReview of [false, true]) {
         }, { repoId: repo.repoId, number: repo.number });
         await refresh.click();
       }
-      await expect(row).toContainText("1/2 reviewed");
+      await expect.poll(async () => page.evaluate(async repoId => (await (window as unknown as { gander: GanderApi }).gander.inboxSnapshot()).rows.find(row => row.repoId === repoId)?.review?.files.filter(file => file.checked).length, repo.repoId)).toBe(1);
       await row.hover();
       await world.stopService();
       await page.evaluate((repoId) =>
         (window as unknown as { gander: GanderApi }).gander.setRepoServer(repoId, "destination"), repo.repoId);
-      await expect(page.locator(".pull-section .empty.failed")).toContainText("Could not list pull requests.");
-      await expect(row).toHaveCount(0);
+      await expect(page.locator(".review-inbox button.failed")).toBeVisible();
+      await expect.poll(async () => page.evaluate(async repoId => (await (window as unknown as { gander: GanderApi }).gander.inboxSnapshot()).rows.find(row => row.repoId === repoId)?.review?.files.filter(file => file.checked).length ?? 0, repo.repoId)).toBe(0);
       await expect(page.getByText("Loading pull requests…")).toHaveCount(0);
       await expect(page.locator(".target-status")).toHaveCount(0);
 
       await world.startService();
       // Trigger the normal health/focus refresh without moving the pointer off the sidebar.
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await review.workbench.openPullRequests();
       await expect(row).toBeVisible();
-      await expect(row).not.toContainText("reviewed");
-      await expect(page.locator(".pull-section .empty.failed")).toHaveCount(0);
+      await expect.poll(async () => page.evaluate(async repoId => (await (window as unknown as { gander: GanderApi }).gander.inboxSnapshot()).rows.find(row => row.repoId === repoId)?.review?.files.length, repo.repoId)).toBe(0);
+      await expect(page.locator(".review-inbox button.failed")).toHaveCount(0);
     } finally {
       await origin.close();
       storage.close();

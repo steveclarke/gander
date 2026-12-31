@@ -10,6 +10,7 @@ export interface InboxCandidateOptions {
 }
 
 export class Inbox {
+  readonly #opening = new Map<string, Promise<PrView | null>>();
   readonly #cache: ReturnType<typeof createInboxCache>;
   constructor(private readonly deps: InboxDeps & { open(key: InboxKey, revision: KnownShas): Promise<PrView> }) {
     this.#cache = createInboxCache(deps);
@@ -30,7 +31,13 @@ export class Inbox {
   }
 
   async openPr(key: InboxKey): Promise<PrView> {
-    const view = await this.#open(key, false);
+    const identity = JSON.stringify([key.repoId, key.prNumber, this.deps.connection(key.repoId), await this.deps.token()]);
+    let pending = this.#opening.get(identity);
+    if (!pending) {
+      pending = this.#open(key, false).finally(() => this.#opening.delete(identity));
+      this.#opening.set(identity, pending);
+    }
+    const view = await pending;
     if (!view) throw new Error("This pull request could not be verified.");
     return view;
   }

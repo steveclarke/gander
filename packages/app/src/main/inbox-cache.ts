@@ -54,6 +54,7 @@ export function createInboxCache(deps: InboxDeps) {
   let rows: InboxRow[] = [];
   let repositories: Record<string, InboxSource> = {};
   let github = new Map<string, GithubFacts>();
+  const enrichmentByKey = new Map<string, PrSummary>();
   const seenOpen = new Set<string>();
   let reviews = new Map<string, InboxRead>();
   let content = new Map<string, ContentFacts>();
@@ -100,6 +101,7 @@ export function createInboxCache(deps: InboxDeps) {
     rows = [];
     repositories = {};
     github = new Map();
+    enrichmentByKey.clear();
     seenOpen.clear();
     reviews = new Map();
     content = new Map();
@@ -266,7 +268,8 @@ export function createInboxCache(deps: InboxDeps) {
           ? deriveInboxEntry(null, previousRow && { needsYou: previousRow.needsYou, reason: previousRow.reason })
           : classify(value.pr, nextViewer, read, files);
       const prior = previousRow?.pr;
-      const match = prior?.headSha === value.pr.headRefOid ? prior : undefined;
+      const enriched = enrichmentByKey.get(key);
+      const match = enriched?.headSha === value.pr.headRefOid ? enriched : prior?.headSha === value.pr.headRefOid ? prior : undefined;
       const commit = value.pr.commits.nodes[0]?.commit;
       return {
         repoId: repo.repoId, prNumber: value.pr.number, ...eligibility,
@@ -314,20 +317,27 @@ export function createInboxCache(deps: InboxDeps) {
     viewer = nextViewer;
     repositories = nextSources;
     rows = orderInbox(nextRows);
-    if (enrichment) void enrichment.then(result => {
-      if (!current()) return;
+    if (enrichment) void enrichment.then(async result => {
+      // An intervening service-only poll must not discard matching-head REST metadata.
+      if (fingerprint !== identity || fingerprint !== configIdentity(await deps.token(), deps.repos())) return;
       const enriched = new Map<string, PrSummary>();
       for (const [i, prs] of result.entries()) {
         const repo = repos[i]!;
         for (const pr of prs) enriched.set(inboxKey({ repoId: repo.repoId, prNumber: pr.number }), pr);
       }
+      for (const [key, pr] of enriched) enrichmentByKey.set(key, pr);
       rows = orderInbox(rows.map(row => {
         const pr = enriched.get(inboxKey(row));
         return pr?.headSha === row.pr.headSha ? { ...row, pr: { ...row.pr, owner: pr.owner, body: pr.body, stack: pr.stack } } : row;
       }));
       saveCandidates();
       publish();
-    });
+    }).catch(error => console.warn("Could not apply inbox stack metadata", String(error)));
+    // A matching-head metadata update may have arrived during this service read.
+    rows = orderInbox(rows.map(row => {
+      const pr = enrichmentByKey.get(inboxKey(row));
+      return pr?.headSha === row.pr.headSha ? { ...row, pr: { ...row.pr, owner: pr.owner, body: pr.body, stack: pr.stack } } : row;
+    }));
     const keys = saveCandidates();
     publish();
     // Prepare only the first three candidates, at most two concurrent Git operations.

@@ -4,7 +4,7 @@ import { ReviewDriver } from "./drivers/review.js";
 
 test("keeps the code and target visible while composing a note", async ({ world }) => {
   const repository = await world.addRepository({ repoId: "acme/inline-note-composer" });
-  const otherRepository = await world.addRepository({ repoId: "acme/other-review" });
+  const otherRepository = await world.addRepository({ repoId: "acme/other-review", title: "Another project review" });
   const app = await world.launch();
   const review = new ReviewDriver(app.page);
 

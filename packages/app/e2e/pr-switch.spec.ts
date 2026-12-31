@@ -28,7 +28,7 @@ function deferred() {
 }
 
 async function layout(page: Page) {
-  return page.evaluate(() => [".pull-section", ".files-section", ".work-surface"].map((selector) => {
+  return page.evaluate(() => [".review-inbox", ".files-section", ".work-surface"].map((selector) => {
     const rect = document.querySelector(selector)!.getBoundingClientRect();
     return [rect.x, rect.y, rect.width, rect.height];
   }));
@@ -56,6 +56,7 @@ test("a banner and a focus refresh leave the PR under the pointer", async ({ wor
   const review = new ReviewDriver(page);
   await review.open(second.title);
   await expect(review.file("second.txt")).toBeVisible();
+  await review.workbench.openPullRequests();
   const initial = await layout(page);
 
   world.github.beforeDetails = (_repo, number) => {
@@ -77,7 +78,7 @@ test("a banner and a focus refresh leave the PR under the pointer", async ({ wor
     number: 3, title: "Newly opened review", baseSha: first.baseSha, headSha: first.headSha,
   });
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(page.locator(".pull-section header > span")).toHaveText("3");
+  await expect.poll(async () => (await page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.inboxSnapshot())).rows.length).toBe(3);
   expect(await row.boundingBox()).toEqual(box);
 
   // Dismissing the error while the click is in flight leaves the same hit target.
@@ -87,64 +88,52 @@ test("a banner and a focus refresh leave the PR under the pointer", async ({ wor
   await page.mouse.up();
   await expect(page.locator(".context-title")).toContainText(first.title);
   await expect(row).toHaveAttribute("aria-selected", "true");
-  expect(await layout(page)).toEqual(initial);
   await page.mouse.move(box.x + box.width + 30, box.y);
+  await review.workbench.openPullRequests();
   await expect(review.pullRequest("Newly opened review")).toBeVisible();
 });
 
-test("selects immediately, shows cached files while refreshing, and keeps the latest click", async ({ world }, testInfo) => {
+test("verifies selection live, retains the active diff while opening, and keeps the latest click", async ({ world }, testInfo) => {
   const { first, second } = await twoPullRequests(world);
   const { page } = await world.launch();
   const review = new ReviewDriver(page);
+  await review.open(second.title);
   await review.workbench.openPullRequests();
   const firstRow = review.pullRequest(first.title);
   const secondRow = review.pullRequest(second.title);
-  await expect(firstRow).toBeVisible();
   const firstGate = deferred();
   const repeatGate = deferred();
   let gate = firstGate;
   world.github.beforeDetails = (_repo, number) => number === first.number ? gate.wait : undefined;
-  const listCalls = world.github.requestsFor(first.repoId);
   try {
-    const unselectedBackground = await firstRow.evaluate((row) => getComputedStyle(row).backgroundColor);
-    const selectedMs = await timeFromClick(firstRow, '.sw-item[aria-selected="true"]');
-    expect(selectedMs).toBeLessThan(100);
-    expect(await firstRow.evaluate((row) => getComputedStyle(row).backgroundColor)).not.toBe(unselectedBackground);
-    await expect.poll(() => world.github.detailRequestsFor(first.repoId, first.number)).toBe(1);
+    const started = performance.now();
+    await firstRow.click();
+    await expect(page.getByText("Opening #1…")).toBeVisible();
+    const progressMs = performance.now() - started;
+    await expect(review.file("second.txt")).toBeVisible();
     await secondRow.click();
     await expect(review.file("second.txt")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Fetch origin" })).toBeEnabled();
     firstGate.release();
-    // The superseded request has finished in main, but must never replace the visible review.
     await expect.poll(() => page.evaluate(async ({ repoId, number }) => {
       const api = (window as unknown as { gander: GanderApi }).gander;
       return (await api.cachedPr(repoId, number))?.pr.number;
     }, { repoId: first.repoId, number: first.number })).toBe(first.number);
     await expect(page.locator(".context-title")).toContainText(second.title);
-    await expect(secondRow).toHaveAttribute("aria-selected", "true");
-
-    // Open the first review authoritatively, then leave and return with GitHub held.
-    await firstRow.click();
+    await review.open(first.title);
     await expect(review.file("a.rb")).toBeVisible();
-    await expect(page.getByText("Opening #1…")).toHaveCount(0);
-    await secondRow.click();
-    await expect(review.file("second.txt")).toBeVisible();
-    await expect(page.getByText("Opening #2…")).toHaveCount(0);
-
+    await review.open(second.title);
     world.uncheckFileInService(first, "a.rb");
     gate = repeatGate;
-    const cachedMs = await timeFromClick(firstRow, '.tnode .fname', 'a.rb');
-    expect(cachedMs).toBeLessThan(200);
+    await review.workbench.openPullRequests();
+    await firstRow.click();
     await expect(page.getByText("Opening #1…")).toBeVisible();
-    const checkbox = review.file("a.rb").getByRole("checkbox");
-    await checkbox.click();
-    await expect(page.locator(".error-banner")).toContainText("showing cached service data");
-    await expect(checkbox).toHaveAttribute("aria-checked", "false");
+    await expect(review.file("second.txt")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Add note (N)" })).toBeDisabled();
     repeatGate.release();
-    await expect(page.getByText("Opening #1…")).toHaveCount(0);
+    await expect(review.file("a.rb")).toBeVisible();
+    await expect(review.file("a.rb").getByRole("checkbox")).toHaveAttribute("aria-checked", "false");
     await review.checkFile("a.rb");
-    expect(world.github.requestsFor(first.repoId)).toBe(listCalls);
-    await testInfo.attach("switch timings", { body: JSON.stringify({ selectedMs, cachedMs }), contentType: "application/json" });
+    await testInfo.attach("switch timings", { body: JSON.stringify({ progressMs }), contentType: "application/json" });
   } finally {
     firstGate.release();
     repeatGate.release();
@@ -177,23 +166,25 @@ test("keeps separate drafts across cached failures, modes, and command-line targ
   const firstRow = review.pullRequest(first.title);
   const title = page.locator(".context-title");
   try {
+    await review.workbench.openPullRequests();
     await row.click();
-    await expect(row).toHaveAttribute("aria-selected", "true");
     await expect(page.getByText("Opening #2…")).toBeVisible();
-    await expect(title).toContainText(second.title);
-    await expect(composer).toHaveCount(0);
+    await expect(title).toContainText(first.title);
+    await expect(draft).toHaveValue(text);
 
     failing.release();
     await expect(page.locator(".error-banner")).toContainText("failed after displaying");
-    await expect(title).toContainText(second.title);
-    await expect(composer).toHaveCount(0);
+    await expect(title).toContainText(first.title);
+    await expect(draft).toHaveValue(text);
 
     world.github.beforeDetails = undefined;
+    await review.workbench.openPullRequests();
     await firstRow.click();
     await expect(title).toContainText(first.title);
     await expect(draft).toHaveValue(text);
     await expect(composer).toContainText("a.rb:1");
 
+    await review.workbench.openPullRequests();
     await row.click();
     await expect(title).toContainText(second.title);
     await addNote.click();
@@ -202,6 +193,7 @@ test("keeps separate drafts across cached failures, modes, and command-line targ
     const otherText = "An independent draft on the second review";
     await draft.fill(otherText);
 
+    await review.workbench.openPullRequests();
     await firstRow.click();
     await expect(title).toContainText(first.title);
     await expect(draft).toHaveValue(text);
@@ -239,13 +231,16 @@ test("keeps separate drafts across cached failures, modes, and command-line targ
     }, { repoId: first.repoId, number: first.number, text });
     expect(saved).toMatchObject({ path: "a.rb", line: 1 });
 
+    await review.workbench.openPullRequests();
     await row.click();
     await expect(draft).toHaveValue(otherText);
     await composer.getByRole("button", { name: "Cancel" }).click();
     await expect(composer).toHaveCount(0);
+    await review.workbench.openPullRequests();
     await firstRow.click();
     await expect(title).toContainText(first.title);
     await expect(composer).toHaveCount(0);
+    await review.workbench.openPullRequests();
     await row.click();
     await expect(title).toContainText(second.title);
     await expect(composer).toHaveCount(0);

@@ -8,7 +8,7 @@ const firstTitle = "feat: Add a detailed review of the new account preferences a
 const firstLine = "const firstChangedLine = " + JSON.stringify("A".repeat(130)) + ";";
 const source = Array.from({ length: 60 }, (_, n) => `// unchanged context ${n}`).join("\n");
 const changedSource = source.replace("// unchanged context 23", firstLine);
-const nestedPaths = Array.from({ length: 27 }, (_, i) => `application/${["accounts", "billing", "preferences", "reporting", "security", "notifications"][i % 6]}/components/${i % 2 ? "shared" : "details"}/long-descriptive-component-name-${i + 1}.ts`);
+const nestedPaths = Array.from({ length: 27 }, (_, i) => `application/${["accounts", "billing", "preferences", "reporting", "security", "notifications"][i % 6]}/components/${i % 2 ? "shared" : "details"}/${["account-preferences-panel", "payment-summary-widget", "notification-schedule-editor", "report-export-controls", "access-policy-review", "email-delivery-settings"][i % 6]}-${i + 1}.ts`);
 
 
 const readSnapshot = (page: Page) => page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.inboxSnapshot());
@@ -81,6 +81,7 @@ test("opens the cross-project inbox, keeps reading anchored, and finishes agains
   await expect(page.locator(".review-meta")).toContainText("Checks passed");
   await firstChangeVisible(page);
   await expect.poll(async () => (await readSnapshot(page)).rows.length, { timeout: 60_000 }).toBe(40);
+  await expect.poll(async () => (await readSnapshot(page)).rows.filter(row => row.pr.stack?.id === 15).length).toBe(2);
   const before = await positions(page);
   await captureState(page, testInfo, "review");
   const row = page.locator(".inbox-row.selected");

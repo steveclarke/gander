@@ -87,7 +87,7 @@ useDismissable(() => open.value, root, close);
 
     <div v-if="open" id="target-picker" class="target-picker">
       <section aria-labelledby="repositories-heading">
-        <h2 id="repositories-heading">Projects</h2>
+        <h2 id="repositories-heading">{{ inboxMode ? "Projects" : "Repositories" }}</h2>
         <button v-if="inboxMode" class="picker-row" @click="emit('selectScope', null); close()"><FolderGit2 :size="15" /> All projects</button>
         <button
           v-for="repo in store.repos"
