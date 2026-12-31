@@ -163,6 +163,17 @@ function render(): void {
     const diff = monaco.editor.createDiffEditor(host.value, diffEditorOptions(props.editorSettings));
     diff.setModel({ original, modified });
     editor = diff;
+    // Monaco computes line changes asynchronously. Reveal once for each newly
+    // opened model, and leave subsequent layout changes and polls alone.
+    const revealFirst = diff.onDidUpdateDiff(() => {
+      const first = diff.getLineChanges()?.[0];
+      if (!first) return;
+      revealFirst.dispose();
+      if (editor !== diff || pendingReveal.value !== null) return;
+      const line = Math.max(1, first.modifiedStartLineNumber);
+      diff.getModifiedEditor().revealLineInCenter(line);
+      diff.getModifiedEditor().setPosition({ lineNumber: line, column: 1 });
+    });
   }
   trackCursor();
   reveal();
@@ -195,7 +206,7 @@ const renderKey = computed(() => {
   // clicked. Holding the key back until it is in hand avoids building the diff against
   // an empty original first, which reads as the whole file having been added.
   if (view.value === "since" && snapshotFor.value !== file.path) return null;
-  return `${file.path}#${file.baseHash ?? ""}#${file.headHash ?? ""}#${view.value}#${snapshotFor.value ?? ""}`;
+  return `${props.store.currentRepoId ?? ""}#${props.store.view?.pr.number ?? ""}#${file.path}#${file.baseHash ?? ""}#${file.headHash ?? ""}#${view.value}#${snapshotFor.value ?? ""}`;
 });
 
 // Fetch the snapshot when the delta tab is opened, once per file.

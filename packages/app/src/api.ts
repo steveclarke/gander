@@ -1,4 +1,4 @@
-import type { InboxKey, InboxRefresh, InboxSnapshot } from "./inbox.js";
+import type { FinishInboxRequest, FinishInboxResult, InboxKey, InboxRefresh, InboxSnapshot } from "./inbox.js";
 import type { ReviewServer } from "./main/config.js";
 import type { ServerChoiceRequest } from "./main/server-choice.js";
 import type { LocalFile, LocalFileEntry, LocalView, LocalWorktree, NewNote, OpenTarget, PrListItem, PrFile, PrView, RepoEntry, UpdateNote } from "@gander/shared";
@@ -42,6 +42,7 @@ export interface GanderApi {
   refreshInbox(kind?: InboxRefresh): Promise<InboxSnapshot>;
   openInboxCandidate(scope?: string, after?: InboxKey): Promise<{ key: InboxKey; view: PrView } | null>;
   openInboxPr(key: InboxKey): Promise<PrView>;
+  finishInbox(request: FinishInboxRequest): Promise<FinishInboxResult>;
   onInboxChanged(listener: (snapshot: InboxSnapshot) => void): () => void;
   lastReview(): Promise<{ repoId: string; prNumber: number } | null>;
   /** What this launch was asked to open, from the command line. Null for an ordinary launch. */

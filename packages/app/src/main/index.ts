@@ -1,5 +1,5 @@
 import { Inbox } from "./inbox.js";
-import type { InboxKey, InboxRefresh } from "../inbox.js";
+import type { FinishInboxRequest, FinishInboxResult, InboxKey, InboxRefresh } from "../inbox.js";
 import type { PrFile } from "@gander/shared";
 import { randomUUID } from "node:crypto";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, type WebContents } from "electron";
@@ -305,6 +305,21 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     const result = await inbox.openCandidate({ scope, after });
     if (result) recordInboxOpen(event.sender.id, generation, result.key);
     return result;
+  });
+  ipcMain.handle("gander:finishInbox", async (event, request: FinishInboxRequest): Promise<FinishInboxResult> => {
+    const { key, scope } = request;
+    const generation = nextLocalOpenGeneration(event.sender.id);
+    const { result: finished } = await withReviewSession(routing, key.repoId,
+      reviewer => reviewer.finishReview(request), requireSession(request.reviewSessionId));
+    if (finished) inbox.applyEntry(finished);
+    if (localOpenGenerations.get(event.sender.id) !== generation) return { finished, next: null };
+    try {
+      const next = await inbox.openCandidate({ scope, after: key });
+      if (next) recordInboxOpen(event.sender.id, generation, next.key);
+      return { finished, next };
+    } catch (error) {
+      return { finished, next: null, nextError: (error as Error).message };
+    }
   });
   ipcMain.handle("gander:refreshPr", async (_e, repoId: string, n: number, sessionId?: string) => viewOnServer(repoId, (reviewer) => reviewer.refreshPr(repoId, n), sessionId));
   ipcMain.handle("gander:setChecked", async (_e, repoId: string, n: number, path: string, checked: boolean, sessionId: string, displayed?: PrFile[]) => checkOnServer(repoId, (reviewer) => reviewer.setChecked(repoId, n, path, checked, displayed), requireSession(sessionId)));

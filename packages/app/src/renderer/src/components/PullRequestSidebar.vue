@@ -20,6 +20,7 @@ import {
 
 const props = defineProps<{
   store: Store;
+  filesOnly?: boolean;
   iconTheme: FileIconThemeId;
   typography: EffectiveTreeTypography;
   jumpTargets?: ReadonlyMap<string, JumpTarget>;
@@ -75,7 +76,7 @@ async function reload(): Promise<void> {
 
 <template>
   <aside class="pull-sidebar" :class="{ 'has-review': store.view && store.currentRepoId === store.targetRepoId }" aria-label="Pull Requests" @pointerenter="holdRows" @pointerleave="releaseRows">
-    <section class="pull-section">
+    <section v-if="!filesOnly" class="pull-section">
       <header>
         <h1>Pull Requests</h1>
         <span>{{ store.prs.length }}</span>

@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, shallowReactive, shallowRef, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, shallowRef, watch } from "vue";
 import { X } from "@lucide/vue";
+import type { InboxKey, InboxSnapshot } from "../../inbox.js";
+import ReviewFooter from "./components/ReviewFooter.vue";
+import ReviewInbox from "./components/ReviewInbox.vue";
 import { api } from "./api.js";
 import { createStore, readable } from "./store.js";
 import { createEditorSettingsStore } from "./editor-settings-store.js";
@@ -50,6 +53,73 @@ const quickFileOpen = shallowRef(false);
 const repoPendingRemoval = ref<string | null>(null);
 const reviewSurface = ref<InstanceType<typeof ReviewSurface> | null>(null);
 
+const inbox = shallowRef<InboxSnapshot | null>(null);
+const scope = ref<string | null>(null);
+const expanded = ref(false);
+const projectPicker = ref<InstanceType<typeof TargetBar> | null>(null);
+const selectedInboxKey = computed<InboxKey | null>(() => store.currentRepoId && store.view ? { repoId: store.currentRepoId, prNumber: store.view.pr.number } : null);
+function applyInbox(snapshot: InboxSnapshot): void {
+  if (!inbox.value || snapshot.sequence >= inbox.value.sequence) inbox.value = snapshot;
+}
+async function refreshInbox(): Promise<void> {
+  try { applyInbox(await api.refreshInbox()); }
+  catch (error) { store.error = readable((error as Error).message); }
+}
+async function selectScope(repoId: string | null): Promise<void> {
+  scope.value = repoId;
+  if (!store.view) await store.openInbox(undefined, repoId ?? undefined);
+}
+async function selectInbox(key: InboxKey): Promise<void> {
+  await store.openInbox(key);
+  if (store.currentRepoId === key.repoId && store.view?.pr.number === key.prNumber) expanded.value = false;
+}
+const selectedRow = computed(() => inbox.value?.rows.find(row => row.repoId === selectedInboxKey.value?.repoId && row.prNumber === selectedInboxKey.value.prNumber));
+const readyNext = computed(() => inbox.value?.rows.some(row => row.needsYou && (!scope.value || row.repoId === scope.value) && row !== selectedRow.value));
+const completed = ref<string | null>(null);
+const finishDetail = computed(() => {
+  if (!store.view) return "";
+  if (completed.value === reviewKey.value) return "Review finished";
+  if (noteDraft.value) return "Save or dismiss the note first";
+  if (store.view.closedAs) return "";
+  if (store.view.notes.some(note => note.state === "addressed")) return "Confirm answered notes";
+  if (store.view.serviceStateFresh === false || store.view.diffOutdated) return "Refresh the review";
+  if (store.view.files.some(file => !file.checked)) return "Review remaining files";
+  return "";
+});
+const finishDisabled = computed(() => !store.view || store.busy || store.writingReview || (store.view.notes.some(note => note.state === "addressed") ? false : !!finishDetail.value && completed.value !== reviewKey.value));
+async function finishReview(): Promise<void> {
+  if (noteDraft.value || store.view?.notes.some(note => note.state === "addressed")) { drawerOpen.value = true; return; }
+  if (finishDisabled.value || !store.view || !selectedInboxKey.value || !store.view.reviewSessionId) return;
+  const key = selectedInboxKey.value;
+  const current = reviewKey.value;
+  if (completed.value === current) { await store.openInbox(undefined, scope.value ?? undefined, key); return; }
+  const view = store.view;
+  const version = selectedRow.value?.review?.reviewVersion ?? 0;
+  const request = { key, reviewSessionId: view.reviewSessionId!, headSha: view.reviewHeadSha ?? view.pr.headSha, baseSha: view.pr.baseSha,
+    reviewVersion: version, handoffRevision: selectedRow.value?.review?.handoffState.revision ?? 0, notes: JSON.parse(JSON.stringify(view.notes)), scope: scope.value ?? undefined, files: JSON.parse(JSON.stringify(view.files)) };
+  if (await store.finishInbox(request)) {
+    completed.value = current;
+    expanded.value = false;
+  } else {
+    await store.refresh();
+    void refreshInbox();
+  }
+}
+let inboxPoll: ReturnType<typeof setInterval> | undefined;
+let listPoll: ReturnType<typeof setInterval> | undefined;
+let unsubscribeScope: (() => void) | undefined;
+let unsubscribeInbox: (() => void) | undefined;
+onMounted(() => {
+  unsubscribeInbox = api.onInboxChanged(applyInbox);
+  unsubscribeScope = api.onOpenTarget(target => { scope.value = target.repoId; });
+  void api.initialTarget().then(target => { if (target) scope.value = target.repoId; });
+  listPoll = setInterval(() => void refreshInbox(), 120_000);
+  inboxPoll = setInterval(() => void api.refreshInbox("service").then(applyInbox).catch(error => { store.error = readable((error as Error).message); }), 30_000);
+  window.addEventListener("focus", refreshInbox);
+  void api.inboxSnapshot().then(applyInbox).catch(error => { store.error = readable((error as Error).message); });
+});
+onBeforeUnmount(() => { unsubscribeInbox?.(); unsubscribeScope?.(); clearInterval(inboxPoll); clearInterval(listPoll); window.removeEventListener("focus", refreshInbox); });
+
 const treeTypography = computed(() => effectiveTreeTypography(editorSettings.settings));
 const repoName = computed(() => store.currentRepoId === null ? "" : basename(store.currentRepoId));
 
@@ -62,6 +132,11 @@ const treeJump = useReviewKeyboard({
   diff: () => reviewSurface.value,
   captureNote: () => openNote(),
   openQuickFile,
+  toggleInbox: () => { if (activeMode.value === "pulls") expanded.value = !expanded.value; },
+  projectPicker: () => projectPicker.value?.toggle(),
+  finishReview,
+  dismissPanel: () => { if (drawerOpen.value) { drawerOpen.value = false; return true; } if (expanded.value) { expanded.value = false; return true; } return false; },
+  showInbox: () => { if (activeMode.value === "pulls") expanded.value = true; },
 });
 
 useBackgroundRefresh(store, () => store.view !== null || store.localView !== null);
@@ -150,6 +225,14 @@ async function confirmRemoveRepo(): Promise<void> {
   <div class="app">
     <div class="top-stack">
       <TargetBar
+        ref="projectPicker"
+        :inbox-mode="surfaceMode === 'pulls'"
+        :expanded="expanded"
+        :scope="scope"
+        @select-scope="selectScope"
+        @toggle-inbox="expanded = !expanded"
+        @select-mode="selectMode"
+        @leave-review="store.leaveReview(); expanded = true"
         :store="store"
         :integrated-title-bar="integratedTitleBar"
         @select-repo="selectRepo($event)"
@@ -163,13 +246,15 @@ async function confirmRemoveRepo(): Promise<void> {
 
     <main class="body">
       <ActivityRail
+        v-if="surfaceMode !== 'pulls'"
         :active="activeMode"
         :has-target="store.targetWorktreePath !== null"
         @select="selectMode"
       />
 
+      <ReviewInbox v-if="surfaceMode === 'pulls'" :snapshot="inbox" :selected="selectedInboxKey" :closed-as="store.view?.closedAs" :scope="scope" :expanded="expanded" @select="selectInbox" @refresh="refreshInbox" @toggle="expanded = !expanded" />
       <WorkbenchSidebar
-        v-if="treeVisible && activeMode !== 'settings'"
+        v-if="treeVisible && activeMode !== 'settings' && surfaceMode !== 'pulls'"
         :store="store"
         :mode="surfaceMode"
         :icon-theme="editorSettings.settings.workbench.iconTheme"
@@ -204,11 +289,24 @@ async function confirmRemoveRepo(): Promise<void> {
           :store="store"
           :editor-settings="editorSettings.settings.editor"
           :repo-name="repoName"
+          :inbox-empty="inbox !== null && !store.view"
           :note-draft="noteDraft"
           :note-focus-request="noteFocusRequest"
+          :inbox-row="selectedRow"
           @choose-repo="chooseRepo()"
           @add-note="openNote"
-        />
+        >
+          <template #files>
+            <WorkbenchSidebar
+              v-if="treeVisible && store.view"
+              :store="store" mode="pulls" files-only
+              :icon-theme="editorSettings.settings.workbench.iconTheme"
+              :typography="treeTypography" :jump-targets="treeJump.targetsByPath.value"
+              @select-pr="openPr"
+            />
+          </template>
+        </ReviewSurface>
+        <ReviewFooter v-if="surfaceMode === 'pulls' && store.view" :done="store.progress().done" :total="store.progress().total" :disabled="finishDisabled" :detail="finishDetail" :label="store.view.closedAs || completed === reviewKey ? 'Next review' : readyNext ? 'Finish & next' : 'Finish review'" @finish="finishReview" />
         <div v-if="store.error" class="error-banner" role="alert">
           <span>{{ store.error }}</span>
           <button aria-label="Dismiss" title="Dismiss" @click="store.dismissError()"><X :size="14" /></button>

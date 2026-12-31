@@ -1,3 +1,5 @@
+import type { FinishInboxRequest } from "../inbox.js";
+import type { InboxEntry } from "@gander/shared";
 import type { FileCheckoff, NewNote, PrFile, PrListItem, PrSummary, PrView, ReviewState, UpdateNote, PutFileState } from "@gander/shared";
 import type { PullRequestDetails } from "./github.js";
 import type { GitEngine } from "./git.js";
@@ -15,6 +17,7 @@ export interface ReviewerDeps {
   machine: string;
 }
 export interface Reviewer {
+  finishReview(request: FinishInboxRequest): Promise<InboxEntry | null>;
   listPrsWithProgress(repoId: string): Promise<PrListItem[]>;
   cachedPr(repoId: string, prNumber: number): PrView | null;
   openPr(repoId: string, prNumber: number): Promise<PrView>;
@@ -394,6 +397,45 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
   }
 
   return {
+    async finishReview(request) {
+      const { repoId, prNumber } = request.key;
+      const entry = requireWritable(repoId, prNumber, { usesDiff: true });
+      const changed = () => new Error("The review changed. Reload it and confirm the remaining files or notes before finishing.");
+      if (entry.view.closedAs) return null;
+      if (entry.headSha !== request.headSha || entry.baseSha !== request.baseSha) throw changed();
+      const generation = writeGenerations.get(key(repoId, prNumber));
+      const details = await deps.getPr(repoId, prNumber);
+      if (details.closedAs) return null;
+      if (details.pr.headSha !== request.headSha || details.pr.baseSha !== request.baseSha) throw changed();
+      const [headRef, baseRef] = pullRequestRefs(details.pr);
+      const remote = await verifyRemoteRefs(repoId, entry.clone, [headRef, baseRef]);
+      if (!remote || remote.get(headRef) !== request.headSha || remote.get(baseRef) !== request.baseSha) throw changed();
+      const displayed = request.files;
+      if (displayed.length !== entry.view.files.length || new Set(displayed.map(file => file.path)).size !== displayed.length ||
+        displayed.some(file => !file.checked || file.checkoffStale || !entry.view.files.some(current => current.path === file.path && current.baseHash === file.baseHash && current.headHash === file.headHash))) throw changed();
+      const status = await deps.service.status();
+      if (status.state === "unreachable" || status.state === "incompatible") throw new ServiceConnectionError(status.reason);
+      const supportsFinish = Number(status.serviceVersion.match(/^0\.11\.(\d+)/)?.[1]) >= 3;
+      const inbox = supportsFinish ? (await deps.service.getInbox([{ repoId, prNumbers: [prNumber] }]))[0] : null;
+      const state = inbox ?? (supportsFinish ? null : await deps.service.getReview(repoId, prNumber));
+      if (!state || state.repoId !== repoId || state.prNumber !== prNumber) throw changed();
+      if (displayed.some(file => !state.files.some(saved => saved.checked && saved.path === file.path && saved.baseHash === file.baseHash && saved.headHash === file.headHash && sameCheckoff(saved, file.checkoff)))) throw changed();
+      if (generation !== writeGenerations.get(key(repoId, prNumber))) throw changed();
+      const notes = await deps.service.listNotes(repoId, prNumber);
+      if (notes.some(note => note.state === "addressed") || notes.length !== request.notes.length ||
+        notes.some(note => !request.notes.some(displayed => JSON.stringify(displayed) === JSON.stringify(note)))) throw changed();
+      if (!inbox) return null;
+      // The checkoff acknowledgement can reach the window before its inbox poll.
+      // A later counter is safe only if the service entry still matches the exact
+      // files, notes and handoff that the reviewer was looking at.
+      if (inbox.reviewVersion < request.reviewVersion || inbox.handoffState.revision !== request.handoffRevision || inbox.addressedNoteIds.length) throw changed();
+      const result = await writeServiceState(entry, () => deps.service.finishReview(repoId, prNumber, {
+        expectedReviewVersion: inbox.reviewVersion, headSha: request.headSha, baseSha: request.baseSha,
+        paths: displayed.map(file => file.path),
+      }));
+      if (result.repoId !== repoId || result.prNumber !== prNumber || result.finish?.headSha !== request.headSha || result.finish.baseSha !== request.baseSha) throw new Error("The service did not confirm completion of the displayed review.");
+      return result;
+    },
     async listPrsWithProgress(repoId) {
       await probeService();
       const [prs, reviews] = await Promise.all([

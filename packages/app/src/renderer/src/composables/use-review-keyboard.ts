@@ -23,6 +23,11 @@ export interface KeyboardSurface {
   diff: () => DiffCommands | null;
   captureNote: () => void;
   openQuickFile: () => void;
+  toggleInbox: () => void;
+  showInbox: () => void;
+  dismissPanel: () => boolean;
+  projectPicker: () => void;
+  finishReview: () => void;
 }
 
 /**
@@ -48,7 +53,7 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
     if (target === null) return false;
     if (target.closest("[data-app-typing='true']") !== null) return true;
     if (target.closest(".monaco-editor") !== null) return false;
-    return target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable;
+    return (target.tagName === "INPUT" && (target as HTMLInputElement).type !== "checkbox") || target.tagName === "TEXTAREA" || target.isContentEditable;
   }
 
   function runCommand(command: Command): boolean {
@@ -82,7 +87,7 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
         return moveTo(dir);
       }
       case "dismiss": {
-        if (!surface.helpOpen.value) return false;
+        if (!surface.helpOpen.value) return surface.dismissPanel();
         surface.helpOpen.value = false;
         return true;
       }
@@ -117,6 +122,10 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
       case "toggle-tree":
         surface.treeVisible.value = !surface.treeVisible.value;
         return true;
+      case "toggle-inbox": surface.toggleInbox(); return true;
+      case "show-inbox": surface.showInbox(); return true;
+      case "project-picker": surface.projectPicker(); return true;
+      case "finish-review": surface.finishReview(); return true;
       case "help":
         surface.helpOpen.value = !surface.helpOpen.value;
         return true;
@@ -163,7 +172,10 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
   let pending: Prefix | null = null;
 
   function onKey(event: KeyboardEvent): void {
-    if (isTyping(event.target as HTMLElement | null)) return;
+    if (event.isComposing || isTyping(event.target as HTMLElement | null)) return;
+    if (event.key === " " && (event.target as HTMLElement | null)?.closest("[role=checkbox]")) return;
+    if ((event.target as HTMLElement | null)?.closest(".review-inbox") && ["j", "k", "ArrowDown", "ArrowUp"].includes(event.key)) return;
+    if (event.repeat && event.key === "f") return;
     if (treeJump.active.value && treeJump.handleKey(event)) {
       event.preventDefault();
       event.stopPropagation();

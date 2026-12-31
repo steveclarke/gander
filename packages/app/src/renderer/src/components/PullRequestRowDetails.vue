@@ -1,18 +1,10 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
-import { Bot, UserRound } from "@lucide/vue";
+import { computed } from "vue";
+import PullRequestAvatar from "./PullRequestAvatar.vue";
 import type { PrListItem } from "@gander/shared";
 import ReviewProgress from "./ReviewProgress.vue";
 
 const props = defineProps<{ pr: PrListItem }>();
-const loaded = ref(false);
-const failed = ref(false);
-const avatarUrl = computed(() => props.pr.owner?.avatarUrl);
-watch(avatarUrl, () => {
-  loaded.value = false;
-  failed.value = false;
-});
-
 const name = computed(() => props.pr.owner?.name ?? "Unknown owner");
 const ownerLabel = computed(() => {
   const owner = props.pr.owner;
@@ -20,8 +12,6 @@ const ownerLabel = computed(() => {
   const identity = owner.name === owner.login ? `@${owner.login}` : `${owner.name} (@${owner.login})`;
   return `Owner: ${identity}${owner.isBot ? " (bot)" : ""}`;
 });
-const initials = computed(() => name.value.split(/\s+/u).slice(0, 2)
-  .map((word) => Array.from(word)[0]).join("").toLocaleUpperCase());
 </script>
 
 <template>
@@ -30,26 +20,8 @@ const initials = computed(() => name.value.split(/\s+/u).slice(0, 2)
     <span class="pr-metadata">
       <span class="pr-owner" :title="ownerLabel">
         <span class="sr-only">{{ ownerLabel }}</span>
-        <span class="pr-avatar" aria-hidden="true">
-          <template v-if="!loaded">
-            <Bot v-if="pr.owner?.isBot" :size="11" />
-            <UserRound v-else-if="!pr.owner" :size="11" />
-            <template v-else>{{ initials }}</template>
-          </template>
-          <img
-            v-if="avatarUrl && !failed"
-            :key="avatarUrl"
-            :src="avatarUrl"
-            alt=""
-            :class="{ loaded }"
-            loading="lazy"
-            referrerpolicy="no-referrer"
-            @load="loaded = true"
-            @error="failed = true"
-          />
-        </span>
+        <PullRequestAvatar :owner="pr.owner" />
         <span class="pr-owner-name" dir="auto" aria-hidden="true">{{ name }}</span>
-        <Bot v-if="pr.owner?.isBot && loaded" class="pr-bot" :size="12" aria-hidden="true" />
       </span>
       <ReviewProgress v-if="pr.reviewProgress" class="pr-progress" :progress="pr.reviewProgress" />
     </span>
@@ -77,27 +49,4 @@ const initials = computed(() => name.value.split(/\s+/u).slice(0, 2)
   color: var(--muted-foreground);
   font-size: 11px;
 }
-.pr-avatar {
-  position: relative;
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  overflow: hidden;
-  background: var(--badge-background);
-  font-size: 9px;
-  font-weight: 600;
-}
-.pr-avatar img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  opacity: 0;
-}
-.pr-avatar img.loaded { opacity: 1; }
-.pr-bot { flex: none; }
 </style>

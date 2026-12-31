@@ -27,7 +27,11 @@ export type Command =
   | "capture-note"
   | "toggle-notes"
   | "toggle-tree"
-  | "help";
+  | "help"
+  | "show-inbox"
+  | "toggle-inbox"
+  | "project-picker"
+  | "finish-review";
 
 export interface Binding {
   command: Command;
@@ -48,12 +52,12 @@ export const BINDINGS: Binding[] = [
   { command: "previous-file", keys: ["k", "ArrowUp"], label: "k / ↑", description: "Previous row", group: "Move" },
   { command: "first-file", keys: ["g"], prefix: "g", label: "gg", description: "First row", group: "Move" },
   { command: "last-file", keys: ["G"], label: "⇧G", description: "Last row", group: "Move" },
-  { command: "jump-row", keys: ["f"], label: "f", description: "Jump to a visible row by name", group: "Move" },
+  { command: "jump-row", keys: ["F"], label: "⇧F", description: "Jump to a visible row by name", group: "Move" },
   { command: "quick-file", keys: ["p"], label: "⌘P", description: "Open a file in this pull request", group: "Move", meta: true },
   { command: "toggle-directory", keys: ["o"], label: "o", description: "Open the directory and step in, or close the one you are in", group: "Move" },
   { command: "dismiss", keys: ["Escape"], label: "Esc", description: "Close what is open on top", group: "Move" },
 
-  { command: "toggle-checked", keys: ["m", " "], label: "m / Space", description: "Mark or unmark this file, or the whole directory", group: "Review" },
+  { command: "toggle-checked", keys: ["m", "c", " "], label: "m / c / Space", description: "Mark or unmark this file, or the whole directory", group: "Review" },
   { command: "mark-and-advance", keys: ["J"], label: "⇧J", description: "Mark it and go to the next unmarked row", group: "Review" },
   { command: "mark-and-retreat", keys: ["K"], label: "⇧K", description: "Mark it and go to the previous unmarked row", group: "Review" },
   { command: "capture-note", keys: ["n"], label: "n", description: "Capture a note", group: "Review" },
@@ -64,6 +68,10 @@ export const BINDINGS: Binding[] = [
   { command: "delta-view", keys: ["d"], label: "d", description: "Changes since your review", group: "Read" },
 
   { command: "toggle-tree", keys: ["b"], label: "⌘B", description: "Show or hide the file tree", group: "Panels", meta: true },
+  { command: "finish-review", keys: ["f"], label: "f", description: "Finish & next", group: "Review" },
+  { command: "toggle-inbox", keys: ["q", "Q"], label: "q / Q", description: "Show all pull requests", group: "Panels" },
+  { command: "show-inbox", keys: ["k"], meta: true, label: "⌘K", description: "Show all pull requests", group: "Panels" },
+  { command: "project-picker", keys: ["p", "P"], label: "p / P", description: "Choose project", group: "Panels" },
   { command: "help", keys: ["?"], label: "?", description: "This list", group: "Panels" },
 ];
 

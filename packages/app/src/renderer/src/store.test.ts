@@ -40,6 +40,7 @@ function fakeApi(overrides: Partial<GanderApi> = {}): GanderApi {
     inboxSnapshot: async () => ({ sequence: 0, viewer: null, repositories: {}, rows: [] }),
     refreshInbox: async () => ({ sequence: 0, viewer: null, repositories: {}, rows: [] }),
     openInboxCandidate: async () => null,
+    finishInbox: async () => ({ finished: null, next: null }),
     openInboxPr: async () => prView(),
     onInboxChanged: () => () => {},
     cachedPr: async () => null,

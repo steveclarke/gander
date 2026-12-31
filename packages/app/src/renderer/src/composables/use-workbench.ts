@@ -85,6 +85,11 @@ export function useWorkbench(store: Store, api: GanderApi): Workbench {
 
   async function openExternalTarget(target: OpenTarget): Promise<void> {
     await store.openTarget(target);
+    if (target.prNumber === null && store.targetRepoId === target.repoId) {
+      activeMode.value = "pulls";
+      await store.openInbox(undefined, target.repoId);
+      return;
+    }
     // A named pull request opens in the review even for a repository with no checkout on
     // this machine: the command named a review, not a folder.
     if (target.prNumber !== null && store.targetRepoId === target.repoId) {
@@ -175,7 +180,10 @@ export function useWorkbench(store: Store, api: GanderApi): Workbench {
     const firstRepo = store.repos[0];
     // Loading the initial repository must not switch away from Pull Requests or from
     // a view the reviewer selected while startup was still in flight.
-    if (firstRepo) await store.selectRepo(firstRepo.repoId);
+    if (firstRepo) {
+      await store.openInbox();
+      if (!store.view && store.targetRepoId === null) await store.selectRepo(firstRepo.repoId);
+    }
   }
 
   // The main process can name a target at any time — at launch, and again whenever

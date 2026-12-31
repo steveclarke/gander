@@ -1,4 +1,4 @@
-import type { InboxEntry, PrSummary } from "@gander/shared";
+import type { InboxEntry, PrSummary, PrView, PrFile, Note } from "@gander/shared";
 import type { Eligibility } from "./main/inbox-eligibility.js";
 
 export interface InboxKey {
@@ -30,3 +30,21 @@ export interface InboxSnapshot {
 }
 
 export type InboxRefresh = "all" | "service";
+
+export interface FinishInboxRequest {
+  key: InboxKey;
+  reviewSessionId: string;
+  headSha: string;
+  baseSha: string;
+  reviewVersion: number;
+  handoffRevision: number;
+  notes: Note[];
+  scope?: string;
+  files: PrFile[];
+}
+
+export interface FinishInboxResult {
+  finished: InboxEntry | null;
+  next: { key: InboxKey; view: PrView } | null;
+  nextError?: string;
+}

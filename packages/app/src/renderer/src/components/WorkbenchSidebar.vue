@@ -4,7 +4,7 @@ import type { FileIconThemeId } from "../../../file-icon-themes.js";
 import type { EffectiveTreeTypography } from "../../../settings.js";
 import type { Store } from "../store.js";
 import type { JumpTarget } from "../tree-jump.js";
-import { treeWidth } from "../layout.js";
+import { treeWidth, reviewTreeWidth } from "../layout.js";
 import LocalSidebar from "./LocalSidebar.vue";
 import PullRequestSidebar from "./PullRequestSidebar.vue";
 import Splitter from "./Splitter.vue";
@@ -12,6 +12,7 @@ import Splitter from "./Splitter.vue";
 /** The tree beside the work surface, and the handle that sizes it. */
 defineProps<{
   store: Store;
+  filesOnly?: boolean;
   mode: "explorer" | "changes" | "pulls";
   iconTheme: FileIconThemeId;
   typography: EffectiveTreeTypography;
@@ -34,7 +35,8 @@ onBeforeUnmount(() => { clearTimeout(settle); });
 </script>
 
 <template>
-  <div class="view-sidebar" :class="{ scrolling }" :style="{ width: `${treeWidth}px` }">
+  <Splitter v-if="filesOnly" v-model="reviewTreeWidth" orientation="vertical" :min="120" :max="520" inverted />
+  <div class="view-sidebar" :class="{ scrolling, 'right-files': filesOnly }" :style="{ width: `${filesOnly ? reviewTreeWidth : treeWidth}px` }">
     <LocalSidebar
       v-if="mode === 'explorer' || mode === 'changes'"
       :store="store"
@@ -46,6 +48,7 @@ onBeforeUnmount(() => { clearTimeout(settle); });
     <PullRequestSidebar
       v-else
       :store="store"
+      :files-only="filesOnly"
       :icon-theme="iconTheme"
       :typography="typography"
       :jump-targets="jumpTargets"
@@ -53,7 +56,7 @@ onBeforeUnmount(() => { clearTimeout(settle); });
       @scroll="onScroll"
     />
   </div>
-  <Splitter v-model="treeWidth" orientation="vertical" :min="190" :max="520" />
+  <Splitter v-if="!filesOnly" v-model="treeWidth" orientation="vertical" :min="190" :max="520" />
 </template>
 
 <style scoped>
@@ -62,4 +65,10 @@ onBeforeUnmount(() => { clearTimeout(settle); });
 @media (prefers-reduced-motion: reduce) { .view-sidebar { transition: none; } }
 @media (prefers-contrast: more) { .view-sidebar:hover, .view-sidebar:focus-within, .view-sidebar.scrolling { --scrollbar-thumb: var(--workbench-foreground); } }
 @media (forced-colors: active) { .view-sidebar { scrollbar-color: auto; } }
+.right-files { border-right: 0; border-left: 1px solid var(--workbench-border); }
+.right-files :deep(.tnode) { white-space: normal; height: auto; min-height: 24px; gap: 3px; padding: 3px 4px 3px 0; font-size: 12px; }
+.right-files :deep(.tnode .fname) { overflow: visible; overflow-wrap: anywhere; text-overflow: unset; flex: 1; }
+.right-files :deep(.tnode .cb) { order: 2; width: 13px; height: 13px; }
+.right-files :deep(.tnode .hierarchy-slot) { width: 9px; }
+.right-files :deep(.tnode .st) { font-size: 9px; }
 </style>

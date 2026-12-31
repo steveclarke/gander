@@ -1,3 +1,4 @@
+import type { FinishInboxRequest, InboxKey } from "../../inbox.js";
 import type { NoteTarget } from "./selection.js";
 import { reactive, ref } from "vue";
 import { isUnreachableReason } from "@gander/shared";
@@ -46,6 +47,8 @@ export interface Store {
   lastFetchAt: string | null;
   /** True while a long-running main-process action is in flight. Not for setChecked/setCheckedMany — those are near-instant and shouldn't flicker a "busy" indicator. */
   busy: boolean;
+  writingReview: boolean;
+  finishInbox(request: FinishInboxRequest): Promise<boolean>;
   loadRepos(): Promise<void>;
   loadGithubViewedSync(): Promise<void>;
   /** Send the failed GitHub Viewed marks again. */
@@ -62,6 +65,8 @@ export interface Store {
   openTarget(target: OpenTarget): Promise<void>;
   selectRepo(repoId: string): Promise<void>;
   openPr(prNumber: number): Promise<void>;
+  openInbox(key?: InboxKey, scope?: string, after?: InboxKey): Promise<void>;
+  leaveReview(): void;
   openLocal(path: string): Promise<void>;
   loadLocalDirectory(directory: string): Promise<void>;
   showLocalSurface(surface: "explorer" | "changes"): void;
@@ -112,6 +117,7 @@ export function createStore(api: GanderApi): Store {
   let targetContextRequest = 0;
   let serviceStatusRequest = 0;
   const busyActions = ref(0);
+  const reviewWrites = ref(0);
   let explorerMutation = Promise.resolve();
 
   // The queue republishes its status whenever it does anything, so the same failure
@@ -164,6 +170,7 @@ export function createStore(api: GanderApi): Store {
     serviceStatus: { state: "unreachable", reason: "Checking the Gander service…" },
     githubViewedSync: { pending: 0, failed: 0, message: null },
     lastFetchAt: null,
+    get writingReview() { return reviewWrites.value > 0; },
     get busy() { return busyActions.value > 0 || this.openingPrNumber !== null; },
 
     async loadRepos() {
@@ -263,6 +270,32 @@ export function createStore(api: GanderApi): Store {
     },
     async selectRepo(repoId: string) {
       await userAction(() => withBusy(() => guard(() => activateRepo(repoId))));
+    },
+    leaveReview() {
+      localContextGeneration++;
+      store.view = null;
+      store.selectedPrNumber = null;
+      store.selectedPath = null;
+    },
+    async openInbox(key, scope, after) {
+      await withBusy(() => guard(async () => {
+        const generation = ++localContextGeneration;
+        const candidate = key ? { key, view: await api.openInboxPr(key) } : await api.openInboxCandidate(scope, after);
+        if (!candidate || generation !== localContextGeneration) return;
+        applyInboxView(candidate.key, candidate.view);
+      }));
+    },
+    async finishInbox(request) {
+      let finished = false;
+      await withBusy(() => guard(async () => {
+        const generation = ++localContextGeneration;
+        const result = await api.finishInbox(request);
+        if (generation !== localContextGeneration) return;
+        finished = true;
+        if (result.next) applyInboxView(result.next.key, result.next.view);
+        if (result.nextError) store.error = result.nextError;
+      }));
+      return finished;
     },
     async openPr(prNumber: number) {
       await guard(async () => {
@@ -614,7 +647,26 @@ export function createStore(api: GanderApi): Store {
     if (store.openingPrNumber !== null) {
       throw new Error(`Wait for the pull request to finish opening. ${UNSAVED_CHANGE}`);
     }
-    return currentReview(action);
+    reviewWrites.value++;
+    return currentReview(action).finally(() => { reviewWrites.value--; });
+  }
+
+  function applyInboxView(selected: InboxKey, view: PrView): void {
+    store.targetRepoId = selected.repoId;
+    store.currentRepoId = selected.repoId;
+    store.selectedPrNumber = selected.prNumber;
+    store.view = view;
+    store.localView = null;
+    store.selectedPath = view.files.find(file => !file.checked)?.path ?? view.files[0]?.path ?? null;
+    store.lastFetchAt = new Date().toISOString();
+    clearPrSource(true);
+    store.worktrees = [];
+    store.targetWorktreePath = null;
+    void guard(async () => {
+      await loadContexts(selected.repoId);
+      if (store.targetRepoId === selected.repoId) store.targetWorktreePath = preferredWorktreePath(selected.repoId);
+      await store.checkService();
+    });
   }
 
   /** Makes a repository the target and loads its pull requests and worktrees. */

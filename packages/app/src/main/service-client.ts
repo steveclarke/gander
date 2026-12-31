@@ -1,4 +1,4 @@
-import { InboxResponseSchema, type InboxEntry, type InboxRequest } from "@gander/shared";
+import { InboxEntrySchema, InboxResponseSchema, type InboxEntry, type InboxRequest, type PutFinish } from "@gander/shared";
 import { checkoffBatches } from "./checkoff-batches.js";
 import { z } from "zod";
 import { describeNetworkError } from "./network-error.js";
@@ -14,6 +14,7 @@ export class CheckConflictError extends Error {
 }
 
 export interface ServiceClient {
+  finishReview(repoId: string, prNumber: number, input: PutFinish): Promise<InboxEntry>;
   getInbox(repositories: InboxRequest["repositories"]): Promise<InboxEntry[]>;
   getReview(repoId: string, prNumber: number): Promise<ReviewState>;
   listReviews(repoId: string): Promise<ReviewState[]>;
@@ -187,6 +188,13 @@ export function createServiceClient(connection: Connection): ServiceClient {
     throw new CheckConflictError(conflict.path, conflict.current);
   }
   return {
+    finishReview: async (repoId, prNumber, input) => {
+      const path = `${reviewPath(repoId, prNumber)}/finish`;
+      return validate(InboxEntrySchema, path, await req("PUT", path, input, {
+        // The reviewVersion precondition makes this request safe after a fresh inbox read.
+        allowBeforeRecoveryRead: true,
+      }));
+    },
     getInbox: async repositories => {
       const path = "/api/inbox";
       const status = await ensureCompatible(connection().url, "GET");

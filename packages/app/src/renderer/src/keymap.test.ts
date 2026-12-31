@@ -33,14 +33,15 @@ describe("keymap", () => {
     expect(bindingFor(press("o"))?.command).toBe("toggle-directory");
   });
 
-  it("starts the visible-row jump with f", () => {
-    expect(bindingFor(press("f"))?.command).toBe("jump-row");
+  it("starts the visible-row jump with shifted F and finishes with f", () => {
+    expect(bindingFor(press("F"))?.command).toBe("jump-row");
+    expect(bindingFor(press("f"))?.command).toBe("finish-review");
   });
 
   it("opens the pull-request file picker with Command or Control P", () => {
     expect(bindingFor(press("p", { metaKey: true }))?.command).toBe("quick-file");
     expect(bindingFor(press("p", { ctrlKey: true }))?.command).toBe("quick-file");
-    expect(bindingFor(press("p"))).toBeNull();
+    expect(bindingFor(press("p"))?.command).toBe("project-picker");
   });
 
   it("prints the platform modifier used by modified bindings", () => {

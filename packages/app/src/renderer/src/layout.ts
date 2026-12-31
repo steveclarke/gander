@@ -69,3 +69,15 @@ watch([notesDock, treeWidth, notesWidth, notesHeight], () => {
 export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
+
+/** Inbox panes have separate widths; the old tree preference follows the tree to the right. */
+function panelWidth(key: string, fallback: number, minimum: number, maximum: number) {
+  let stored = 0;
+  try { stored = Number(localStorage.getItem(key)); } catch { /* No storage available in unit runners. */ }
+  const width = ref(stored > 0 ? clamp(stored, minimum, maximum) : fallback);
+  watch(width, value => localStorage.setItem(key, String(value)));
+  return width;
+}
+export const reviewTreeWidth = panelWidth("gander.review-tree-width", state.treeWidth === DEFAULTS.treeWidth ? 140 : state.treeWidth, 120, 520);
+export const compactInboxWidth = panelWidth("gander.inbox-compact-width", 205, 170, 360);
+export const fullInboxWidth = panelWidth("gander.inbox-full-width", 410, 340, 700);

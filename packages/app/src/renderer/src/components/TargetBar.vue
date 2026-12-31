@@ -1,12 +1,16 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { ChevronDown, FolderGit2, FolderOpen, FolderPlus, GitBranch, GitPullRequest, Trash2 } from "@lucide/vue";
+import { ChevronDown, FolderGit2, FolderOpen, FolderPlus, GitBranch, GitPullRequest, Trash2, Settings } from "@lucide/vue";
 import type { Store } from "../store.js";
 import { basename } from "../paths.js";
 import { useDismissable } from "../composables/use-dismissable.js";
 
-const props = defineProps<{ store: Store; integratedTitleBar: boolean }>();
+const props = defineProps<{ store: Store; integratedTitleBar: boolean; inboxMode?: boolean; scope?: string | null; expanded?: boolean }>();
 const emit = defineEmits<{
+  selectScope: [repoId: string | null];
+  toggleInbox: [];
+  leaveReview: [];
+  selectMode: [mode: "pulls" | "explorer" | "changes" | "settings"];
   selectRepo: [repoId: string];
   selectWorktree: [path: string];
   selectPr: [prNumber: number];
@@ -38,8 +42,9 @@ const worktreeName = computed(() => selectedWorktree.value?.branch
   ?? (selectedWorktree.value === null ? null : basename(selectedWorktree.value.path))
   ?? null);
 
+defineExpose({ toggle: () => { open.value = !open.value; } });
 function close(): void { open.value = false; }
-function chooseRepo(repoId: string): void { emit("selectRepo", repoId); close(); }
+function chooseRepo(repoId: string): void { if (props.inboxMode) emit("selectScope", repoId); else emit("selectRepo", repoId); close(); }
 function chooseWorktree(path: string): void { emit("selectWorktree", path); close(); }
 function choosePr(prNumber: number): void { emit("selectPr", prNumber); close(); }
 function openFolder(): void { emit("openFolder"); close(); }
@@ -49,8 +54,12 @@ useDismissable(() => open.value, root, close);
 </script>
 
 <template>
-  <header ref="root" class="target-bar" :class="{ draggable: integratedTitleBar }">
+  <header ref="root" class="target-bar" :class="{ draggable: integratedTitleBar, 'inbox-mode': inboxMode }">
     <div v-if="integratedTitleBar" class="traffic-space" aria-hidden="true" />
+    <button v-if="inboxMode" class="target-trigger" aria-label="Pull Requests" :aria-expanded="expanded" @click="emit('toggleInbox')"><GitPullRequest :size="15" /> {{ expanded ? 'Compact queue' : 'Pull requests' }} <kbd>Q</kbd></button>
+    <button v-if="inboxMode" class="settings-trigger" aria-label="Explorer" title="Explorer" @click="emit('selectMode', 'explorer')"><FolderOpen :size="15" /></button>
+    <button v-if="inboxMode" class="settings-trigger" aria-label="Current Diff" title="Current Diff" @click="emit('selectMode', 'changes')"><GitBranch :size="15" /></button>
+    <div v-if="inboxMode" class="drag-fill" />
     <button
       class="target-trigger"
       type="button"
@@ -59,13 +68,13 @@ useDismissable(() => open.value, root, close);
       @click="open = !open"
     >
       <FolderGit2 :size="15" />
-      <strong>{{ repoName }}</strong>
-      <template v-if="openPr">
+      <strong>{{ inboxMode ? (scope ? basename(scope) : `All projects (${store.repos.length})`) : repoName }}</strong>
+      <template v-if="!inboxMode && openPr">
         <span class="separator">/</span>
         <GitPullRequest :size="14" />
         <span class="worktree-name">#{{ openPr.number }} {{ openPr.title }}</span>
       </template>
-      <template v-else-if="worktreeName">
+      <template v-else-if="!inboxMode && worktreeName">
         <span class="separator">/</span>
         <GitBranch :size="14" />
         <span class="worktree-name">{{ worktreeName }}</span>
@@ -73,18 +82,20 @@ useDismissable(() => open.value, root, close);
       <ChevronDown :size="14" class="chevron" />
     </button>
     <span v-if="store.busy" class="target-status" role="status">Working…</span>
-    <div class="drag-fill" />
+    <div v-if="!inboxMode" class="drag-fill" />
+    <button v-if="inboxMode" class="settings-trigger" aria-label="Editor settings" title="Editor settings" @click="emit('selectMode', 'settings')"><Settings :size="16" /></button>
 
     <div v-if="open" id="target-picker" class="target-picker">
       <section aria-labelledby="repositories-heading">
-        <h2 id="repositories-heading">Repositories</h2>
+        <h2 id="repositories-heading">Projects</h2>
+        <button v-if="inboxMode" class="picker-row" @click="emit('selectScope', null); close()"><FolderGit2 :size="15" /> All projects</button>
         <button
           v-for="repo in store.repos"
           :key="repo.repoId"
           class="picker-row"
-          :class="{ selected: repo.repoId === store.targetRepoId }"
+          :class="{ selected: repo.repoId === (inboxMode ? scope : store.targetRepoId) }"
           type="button"
-          :aria-current="repo.repoId === store.targetRepoId ? 'true' : undefined"
+          :aria-current="repo.repoId === (inboxMode ? scope : store.targetRepoId) ? 'true' : undefined"
           @click="chooseRepo(repo.repoId)"
         >
           <FolderGit2 :size="15" />
@@ -93,6 +104,7 @@ useDismissable(() => open.value, root, close);
         </button>
       </section>
 
+      <section v-if="inboxMode && scope && scope !== store.targetRepoId"><button class="repository-action" @click="emit('selectRepo', scope); close()"><FolderOpen :size="15" /> Open project workspace</button></section>
       <section v-if="store.targetRepoId" aria-labelledby="worktrees-heading">
         <h2 id="worktrees-heading">Worktrees</h2>
         <div v-for="worktree in store.worktrees" :key="worktree.path" class="row-pair">
@@ -121,6 +133,12 @@ useDismissable(() => open.value, root, close);
         <p v-if="store.worktrees.length === 0" class="picker-empty">No local worktrees are known for this repository.</p>
       </section>
 
+      <template v-if="inboxMode">
+        <button v-if="store.view" class="repository-action" @click="emit('leaveReview'); close()">Leave review</button>
+        <button class="repository-action" @click="emit('selectMode', 'explorer'); close()">Explorer</button>
+        <button class="repository-action" @click="emit('selectMode', 'changes'); close()">Current diff</button>
+        <button class="repository-action" @click="emit('selectMode', 'settings'); close()">Settings</button>
+      </template>
       <button class="open-folder" type="button" @click="openFolder">
         <FolderPlus :size="16" />
         Open repository folder…
@@ -171,4 +189,7 @@ useDismissable(() => open.value, root, close);
 .open-folder { grid-template-columns: 17px 1fr; margin-top: 7px; padding-block: 7px; border-top: 1px solid var(--workbench-border); color: var(--accent); }
 .repository-action { grid-template-columns: 17px 1fr; }
 .repository-action.danger { color: var(--danger); }
+.inbox-mode .target-trigger { min-width: 0; border: 0; background: transparent; }
+.inbox-mode .target-picker { inset-inline-start: auto; inset-inline-end: 26px; }
+.settings-trigger { border: 0; background: transparent; color: var(--muted-foreground); padding: 0 10px; cursor: pointer; -webkit-app-region: no-drag; }
 </style>
