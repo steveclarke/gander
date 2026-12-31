@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import type { ChangedFile, PrSummary, RepoEntry } from "@gander/shared";
 import type { InboxKey, InboxRefresh, InboxRow, InboxSnapshot, InboxSource } from "../inbox.js";
-import { getInboxPr, listInboxPrs, listOpenPrs, type GithubInboxPr } from "./github.js";
+import { getInboxPr, listInboxPrs, listOpenPrs, githubApiUrl, type GithubInboxPr } from "./github.js";
 import type { GitEngine } from "./git.js";
 import { inboxContent } from "./inbox-content.js";
 import { deriveInboxEntry } from "./inbox-eligibility.js";
@@ -66,7 +66,7 @@ export function createInboxCache(deps: InboxDeps) {
     deps.changed(snapshot());
   }
   function configIdentity(token: string, repos: RepoEntry[]) {
-    return createHash("sha256").update(JSON.stringify([token, repos.map(repo => [repo.repoId, repo.serverId, deps.connection(repo.repoId)])])).digest("hex");
+    return createHash("sha256").update(JSON.stringify([githubApiUrl(), token, repos.map(repo => [repo.repoId, repo.serverId, deps.connection(repo.repoId)])])).digest("hex");
   }
   function reset(next: string) {
     if (identity === next) return;
@@ -78,7 +78,6 @@ export function createInboxCache(deps: InboxDeps) {
     reviews = new Map();
     content = new Map();
     lastList = 0;
-    sequence++;
   }
 
   async function filesFor(repo: RepoEntry, pr: GithubInboxPr): Promise<ChangedFile[]> {
@@ -97,22 +96,31 @@ export function createInboxCache(deps: InboxDeps) {
     });
   }
 
-  async function run(kind: InboxRefresh): Promise<InboxSnapshot> {
-    const token = await deps.token();
+  async function run(kind: InboxRefresh, tick: number): Promise<InboxSnapshot> {
+    let token: string;
+    try { token = await deps.token(); }
+    catch (error) {
+      if (tick === sequence) {
+        rows = rows.map(row => ({ ...row, github: failed(row.github, error) }));
+        repositories = Object.fromEntries(deps.repos().map(repo => [repo.repoId, failed(repositories[repo.repoId] ?? missing(), error)]));
+        publish();
+      }
+      return snapshot();
+    }
+    if (tick !== sequence) return snapshot();
     const repos = deps.repos().map(repo => ({ ...repo }));
     const fingerprint = configIdentity(token, repos);
     reset(fingerprint);
-    const tick = ++sequence;
     const previous = new Map(rows.map(row => [inboxKey(row), row]));
     const nextGit = new Map(github);
     const nextReviews = new Map(reviews);
     const nextContent = new Map(content);
     const nextSources = { ...repositories };
     const nextServiceErrors = new Map<string, string>();
-    const rest = new Map<string, PrSummary>();
+    let enrichment: Promise<PrSummary[][]> | null = null;
     let nextViewer = viewer;
     const current = () => tick === sequence && fingerprint === configIdentity(token, deps.repos());
-    if (kind === "all" && Date.now() - lastList >= 30_000 || github.size === 0) {
+    if (!lastList || Date.now() - lastList >= (kind === "all" ? 30_000 : 120_000)) {
       lastList = Date.now();
       const listing = await listInboxPrs(repos.map(repo => repo.repoId), token);
       nextViewer = listing.viewer ?? viewer;
@@ -141,12 +149,12 @@ export function createInboxCache(deps: InboxDeps) {
         }
         for (const pr of source.prs) nextGit.set(inboxKey({ repoId: repo.repoId, prNumber: pr.number }), { pr, source: nextSources[repo.repoId]! });
       }
-      // REST enrichment is bounded to four workers and never drives readiness.
-      await mapWorkers(repos, 4, async repo => {
-        try {
-          for (const pr of await listOpenPrs(repo.repoId, token)) rest.set(inboxKey({ repoId: repo.repoId, prNumber: pr.number }), pr);
-        } catch (error) {
+      // Publish GraphQL and service facts independently of REST owner/stack enrichment.
+      enrichment = mapWorkers(repos, 4, async repo => {
+        try { return await listOpenPrs(repo.repoId, token); }
+        catch (error) {
           console.warn("Could not enrich inbox stack metadata", String(error));
+          return [];
         }
       });
     }
@@ -175,23 +183,23 @@ export function createInboxCache(deps: InboxDeps) {
       const previousRow = previous.get(key);
       const read = nextReviews.get(key);
       let files: ChangedFile[] = [];
-      let contentSource = previousRow?.content ?? missing();
+      let contentSource = missing();
       if (read && (read.entry.files.length || read.entry.finish)) {
         try {
           files = await filesFor(repo, value.pr);
           nextContent.set(key, { head: value.pr.headRefOid, base: value.pr.baseRefOid, files });
           contentSource = fresh();
         } catch (error) {
-          contentSource = failed(contentSource, error);
+          contentSource = failed(previousRow?.content ?? missing(), error);
         }
       }
       const serviceError = nextServiceErrors.get(key);
       const service = { observedAt: read?.observedAt ?? null, error: serviceError ?? null };
       const eligibility = !nextViewer || !read || serviceError || value.source.error || contentSource.error
-        ? deriveInboxEntry(null, previousRow)
+        ? deriveInboxEntry(null, previousRow && { needsYou: previousRow.needsYou, reason: previousRow.reason })
         : classify(value.pr, nextViewer, read, files);
-      const enrichment = rest.get(key) ?? previousRow?.pr;
-      const match = enrichment?.headSha === value.pr.headRefOid ? enrichment : undefined;
+      const prior = previousRow?.pr;
+      const match = prior?.headSha === value.pr.headRefOid ? prior : undefined;
       const commit = value.pr.commits.nodes[0]?.commit;
       return {
         repoId: repo.repoId, prNumber: value.pr.number, ...eligibility,
@@ -201,6 +209,7 @@ export function createInboxCache(deps: InboxDeps) {
         supportsFinish: read?.supportsFinish ?? false,
       };
     });
+    if (!current() || fingerprint !== configIdentity(await deps.token(), deps.repos())) return snapshot();
     if (!current()) return snapshot();
     github = nextGit;
     reviews = nextReviews;
@@ -208,6 +217,19 @@ export function createInboxCache(deps: InboxDeps) {
     viewer = nextViewer;
     repositories = nextSources;
     rows = orderInbox(nextRows);
+    if (enrichment) void enrichment.then(result => {
+      if (!current()) return;
+      const enriched = new Map<string, PrSummary>();
+      for (const [i, prs] of result.entries()) {
+        const repo = repos[i]!;
+        for (const pr of prs) enriched.set(inboxKey({ repoId: repo.repoId, prNumber: pr.number }), pr);
+      }
+      rows = orderInbox(rows.map(row => {
+        const pr = enriched.get(inboxKey(row));
+        return pr?.headSha === row.pr.headSha ? { ...row, pr: { ...row.pr, owner: pr.owner, body: pr.body, stack: pr.stack } } : row;
+      }));
+      publish();
+    });
     const keys = rows.filter(row => row.needsYou).map(({ repoId, prNumber }) => ({ repoId, prNumber }));
     candidates = { identity, keys };
     try { writeFileSync(deps.cachePath, JSON.stringify(candidates), { mode: 0o600 }); }
@@ -231,7 +253,7 @@ export function createInboxCache(deps: InboxDeps) {
 
   function refresh(kind: InboxRefresh = "all"): Promise<InboxSnapshot> {
     if (pending) return pending;
-    const task = run(kind).finally(() => { if (pending === task) pending = null; });
+    const task = run(kind, ++sequence).finally(() => { if (pending === task) pending = null; });
     pending = task;
     return task;
   }
@@ -256,7 +278,7 @@ export function createInboxCache(deps: InboxDeps) {
     const token = await deps.token();
     const fingerprint = configIdentity(token, deps.repos());
     const cached = candidates?.identity === fingerprint ? candidates.keys : [];
-    const live = rows.filter(row => row.needsYou).map(({ repoId, prNumber }) => ({ repoId, prNumber }));
+    const live = identity === fingerprint ? rows.filter(row => row.needsYou).map(({ repoId, prNumber }) => ({ repoId, prNumber })) : [];
     const unique = new Map([...cached, ...live].map(key => [inboxKey(key), key]));
     return [...unique.values()].filter(key => !scope || key.repoId === scope);
   }

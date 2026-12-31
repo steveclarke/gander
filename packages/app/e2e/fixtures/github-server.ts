@@ -26,6 +26,10 @@ export interface PullRequestFixture {
   baseRef?: string;
   headRef?: string;
   closedAs?: "merged" | "closed";
+  draft?: boolean;
+  updatedAt?: string;
+  requestedReviewers?: string[];
+  checks?: string | null;
   user?: GithubActorFixture;
   assignees?: GithubActorFixture[];
   stack?: { id: number; size: number; position: number };
@@ -47,6 +51,10 @@ export class GithubServer {
   readonly server: FastifyInstance;
   url = "";
   private readonly repositories = new Map<string, RepositoryResponse>();
+  beforeInboxList?: () => void | Promise<void>;
+  inboxListRequests = 0;
+  inboxCandidateRequests = 0;
+  unavailableRepositories = new Set<string>();
   beforeDetails?: (repoId: string, number: number) => void | Promise<void>;
   private viewedMutationGate: Promise<void> | null = null;
   private releaseViewedMutation: (() => void) | null = null;
@@ -54,11 +62,52 @@ export class GithubServer {
 
   private constructor() {
     this.server = Fastify({ logger: false });
-    this.server.post<{ Body: { query?: string; variables?: { ids?: string[]; input?: { pullRequestId?: string; path?: string } } } }>(
+    this.server.post<{ Body: { query?: string; variables?: { ids?: string[]; input?: { pullRequestId?: string; path?: string }; [key: string]: unknown } } }>(
       "/graphql",
       async (request, reply) => {
         if (request.headers.authorization !== `Bearer ${this.token}`) {
           return reply.code(401).send({ message: "Bad credentials" });
+        }
+        const variables = request.body.variables ?? {};
+        const rateLimit = { cost: 36, remaining: 4000, resetAt: "2026-12-31T00:00:00.000Z" };
+        const viewer = { login: "e2e-reviewer" };
+        if (request.body.query?.includes("query InboxListing")) {
+          this.inboxListRequests++;
+          // Capture responses before the gate so a late response can represent older facts.
+          const data: Record<string, unknown> = { viewer, rateLimit };
+          const errors: Array<{ message: string; path: string[] }> = [];
+          const offset = Number(variables.cursor ?? 0);
+          for (let index = 0; typeof variables[`owner${index}`] === "string"; index++) {
+            const repoId = `${variables[`owner${index}`]}/${variables[`name${index}`]}`;
+            const alias = `r${index}`;
+            const repo = this.repositories.get(repoId);
+            if (!repo || this.unavailableRepositories.has(repoId)) {
+              errors.push({ message: "Repository unavailable", path: [alias] });
+              data[alias] = null;
+              continue;
+            }
+            const prs = repo.pullRequests.filter(pr => !pr.closedAs);
+            data[alias] = { pullRequests: {
+              totalCount: prs.length, pageInfo: { hasNextPage: prs.length > offset + 100, endCursor: String(offset + 100) },
+              nodes: prs.slice(offset, offset + 100).map(pr => this.graphqlPr(repoId, pr)),
+            } };
+          }
+          await this.beforeInboxList?.();
+          return { data, errors };
+        }
+        if (request.body.query?.includes("query InboxCandidate")) {
+          this.inboxCandidateRequests++;
+          const repoId = `${variables.owner}/${variables.name}`;
+          const pr = this.repositories.get(repoId)?.pullRequests.find(pr => pr.number === variables.number);
+          if (!pr || this.unavailableRepositories.has(repoId)) return { errors: [{ message: "Pull request unavailable" }] };
+          return { data: { viewer, rateLimit, repository: { pullRequest: this.graphqlPr(repoId, pr) } } };
+        }
+        if (request.body.query?.includes("query InboxReviewRequests")) {
+          for (const [repoId, repo] of this.repositories) {
+            const pr = repo.pullRequests.find(pr => this.pullRequestId(repoId, pr.number) === variables.id);
+            if (pr) return { data: { rateLimit, node: { reviewRequests: this.graphqlRequests(pr, Number(variables.cursor ?? 0)) } } };
+          }
+          return { errors: [{ message: "Pull request unavailable" }] };
         }
         if (request.body.query?.includes("query PullRequestOwnerNames")) {
           const actors = [...this.repositories.values()].flatMap(({ pullRequests }) =>
@@ -180,13 +229,35 @@ export class GithubServer {
     };
   }
 
+  private graphqlRequests(pr: PullRequestFixture, offset = 0) {
+    const logins = pr.requestedReviewers ?? [];
+    return {
+      pageInfo: { hasNextPage: logins.length > offset + 20, endCursor: String(offset + 20) },
+      nodes: logins.slice(offset, offset + 20).map(login => ({ requestedReviewer: { login } })),
+    };
+  }
+
+  private graphqlPr(repoId: string, pr: PullRequestFixture) {
+    const author = pr.user ?? defaultAuthor;
+    return {
+      id: this.pullRequestId(repoId, pr.number), number: pr.number, title: pr.title,
+      headRefOid: pr.headSha, baseRefOid: pr.baseSha, headRefName: pr.headRef ?? "feature", baseRefName: pr.baseRef ?? "main",
+      state: pr.closedAs === "merged" ? "MERGED" : pr.closedAs === "closed" ? "CLOSED" : "OPEN",
+      isDraft: pr.draft ?? false, updatedAt: pr.updatedAt ?? "2026-01-01T00:00:00.000Z",
+      author: { login: author.login, __typename: author.type ?? "User" },
+      assignees: { nodes: (pr.assignees ?? []).map(actor => ({ login: actor.login, name: actor.name ?? null, avatarUrl: actor.avatarUrl ?? "" })) },
+      reviewRequests: this.graphqlRequests(pr),
+      commits: { nodes: [{ commit: { oid: pr.headSha, statusCheckRollup: pr.checks ? { state: pr.checks } : null } }] },
+    };
+  }
+
   private restPullRequest(repoId: string, pullRequest: PullRequestFixture) {
     return {
       node_id: this.pullRequestId(repoId, pullRequest.number),
       number: pullRequest.number,
       title: pullRequest.title,
       body: "",
-      draft: false,
+      draft: pullRequest.draft ?? false,
       user: restActor(pullRequest.user ?? defaultAuthor),
       assignees: (pullRequest.assignees ?? []).map(restActor),
       stack: pullRequest.stack,
