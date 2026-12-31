@@ -119,9 +119,10 @@ export function createInboxCache(deps: InboxDeps) {
     const nextServiceErrors = new Map<string, string>();
     let enrichment: Promise<PrSummary[][]> | null = null;
     let nextViewer = viewer;
+    let listed = false;
     const current = () => tick === sequence && fingerprint === configIdentity(token, deps.repos());
     if (!lastList || Date.now() - lastList >= (kind === "all" ? 30_000 : 120_000)) {
-      lastList = Date.now();
+      listed = true;
       const listing = await listInboxPrs(repos.map(repo => repo.repoId), token);
       nextViewer = listing.viewer ?? viewer;
       for (const repo of repos) {
@@ -211,6 +212,7 @@ export function createInboxCache(deps: InboxDeps) {
     });
     if (!current() || fingerprint !== configIdentity(await deps.token(), deps.repos())) return snapshot();
     if (!current()) return snapshot();
+    if (listed) lastList = Date.now();
     github = nextGit;
     reviews = nextReviews;
     content = nextContent;

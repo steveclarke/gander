@@ -334,6 +334,31 @@ const inboxFields = `id number title headRefOid baseRefOid headRefName baseRefNa
   reviewRequests(first: 20) { pageInfo { hasNextPage endCursor } nodes { requestedReviewer { ... on User { login } ... on Team { slug } } } }
   commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }`;
 
+interface InboxRateState {
+  rate: GithubInboxRate | null;
+  retryAt: number;
+  failures: number;
+}
+const inboxRateStates = new Map<string, InboxRateState>();
+
+function inboxRateState(token: string): InboxRateState {
+  const key = `${githubApiUrl()}|${createHash("sha256").update(token).digest("hex")}`;
+  const state = inboxRateStates.get(key) ?? { rate: null, retryAt: 0, failures: 0 };
+  inboxRateStates.set(key, state);
+  return state;
+}
+
+function requireInboxBudget(state: InboxRateState, estimatedCost: number) {
+  if (Date.now() < state.retryAt) throw new Error(`GitHub retry available at ${new Date(state.retryAt).toISOString()}`);
+  if (state.rate && Date.parse(state.rate.resetAt) > Date.now() && state.rate.remaining - estimatedCost < 200)
+    throw new Error(`GitHub rate limit reserve reached until ${state.rate.resetAt}`);
+}
+
+function recordInboxRate(state: InboxRateState, data: InboxGraphqlData | undefined) {
+  const rate = inboxRate.safeParse(data?.rateLimit);
+  if (rate.success) state.rate = rate.data;
+}
+
 interface InboxGraphqlData {
   viewer?: { login: string };
   rateLimit?: unknown;
@@ -365,25 +390,37 @@ async function inboxGraphql(query: string, variables: Record<string, unknown>, t
     method: "POST", headers: { ...githubHeaders(token), "Content-Type": "application/json" },
     body: JSON.stringify({ query, variables }), signal: AbortSignal.timeout(15_000),
   });
-  if (!res.ok) throw new GithubApiError(`GitHub API ${res.status}: ${await res.text()}`, retryableHttpError(res.status, ""));
+  if (!res.ok) {
+    const detail = await res.text();
+    const state = inboxRateState(token);
+    if (res.status === 403 || res.status === 429) {
+      const retryAfter = res.headers.get("retry-after");
+      const reset = res.headers.get("x-ratelimit-reset");
+      const retryTime = retryAfter === null ? 0 : /^\d+$/.test(retryAfter)
+        ? Date.now() + Number(retryAfter) * 1000 : Date.parse(retryAfter);
+      const resetTime = res.headers.get("x-ratelimit-remaining") === "0" && reset ? Number(reset) * 1000 : 0;
+      state.retryAt = Math.max(state.retryAt, retryTime || 0, resetTime || 0);
+    }
+    throw new GithubApiError(`GitHub API ${res.status}: ${detail}`, retryableHttpError(res.status, detail));
+  }
   return await res.json() as { data?: InboxGraphqlData; errors?: Array<{ message: string; path?: string[] }> };
 }
 
 export async function listInboxPrs(repoIds: readonly string[], token: string, fetchImpl: typeof fetch = fetch): Promise<GithubInboxListing> {
-  const listing: GithubInboxListing = { viewer: null, repositories: {}, rate: null };
+  const state = inboxRateState(token);
+  const listing: GithubInboxListing = { viewer: null, repositories: {}, rate: state.rate };
   function recordRate(data: InboxGraphqlData | undefined) {
     const rate = inboxRate.safeParse(data?.rateLimit);
-    if (rate.success) listing.rate = rate.data;
+    if (rate.success) { listing.rate = rate.data; state.rate = rate.data; }
     listing.viewer = data?.viewer?.login ?? listing.viewer;
   }
-  function requireBudget() {
-    if (listing.rate && listing.rate.remaining < 200) throw new Error(`GitHub rate limit reserve reached until ${listing.rate.resetAt}`);
-  }
+  function requireBudget(cost = 1) { requireInboxBudget(state, cost); }
   async function requestPage(ids: readonly string[], cursor: string | null = null) {
-    requireBudget();
+    requireBudget(ids.length * 3);
     const { query, variables } = inboxListingQuery(ids, cursor);
     const response = await inboxGraphql(query, variables, token, fetchImpl);
     recordRate(response.data);
+    state.failures = 0;
     return response;
   }
   function readPage(response: Awaited<ReturnType<typeof requestPage>>, alias: string) {
@@ -425,6 +462,11 @@ export async function listInboxPrs(repoIds: readonly string[], token: string, fe
         }
       }
     } catch (error) {
+      if (isRetryableGithubError(error) || error instanceof TypeError) {
+        state.failures++;
+        const delay = Math.min(300_000, 5_000 * 2 ** Math.min(state.failures, 6));
+        state.retryAt = Math.max(state.retryAt, Date.now() + Math.min(300_000, delay * (0.8 + Math.random() * 0.4)));
+      }
       for (const repoId of batch) listing.repositories[repoId] = { error: String(error) };
     }
   }
@@ -433,20 +475,25 @@ export async function listInboxPrs(repoIds: readonly string[], token: string, fe
 
 export async function getInboxPr(repoId: string, number: number, token: string, fetchImpl: typeof fetch = fetch): Promise<{ viewer: string; pr: GithubInboxPr }> {
   const [owner, name] = repoId.split("/");
+  const rateState = inboxRateState(token);
+  requireInboxBudget(rateState, 1);
   const response = await inboxGraphql(`query InboxCandidate($owner: String!, $name: String!, $number: Int!) {
     viewer { login }
     repository(owner: $owner, name: $name) { pullRequest(number: $number) { ${inboxFields} } }
     rateLimit { cost remaining resetAt }
   }`, { owner, name, number }, token, fetchImpl);
+  recordInboxRate(rateState, response.data);
   if (response.errors?.length) throw new Error(response.errors.map(e => e.message).join("\n"));
   const parsed = z.object({ viewer: z.object({ login: z.string() }), repository: z.object({ pullRequest: inboxPrSchema }) }).parse(response.data);
   const pr = parsed.repository.pullRequest;
   while (pr.reviewRequests.pageInfo.hasNextPage) {
+    requireInboxBudget(rateState, 1);
     const response = await inboxGraphql(`query InboxReviewRequests($id: ID!, $cursor: String) {
       node(id: $id) { ... on PullRequest { reviewRequests(first: 20, after: $cursor) {
         pageInfo { hasNextPage endCursor } nodes { requestedReviewer { ... on User { login } ... on Team { slug } } }
       } } } rateLimit { cost remaining resetAt }
     }`, { id: pr.id, cursor: pr.reviewRequests.pageInfo.endCursor }, token, fetchImpl);
+    recordInboxRate(rateState, response.data);
     if (response.errors?.length) throw new Error(response.errors.map(e => e.message).join("\n"));
     const page = z.object({ reviewRequests: inboxRequests }).parse(response.data?.node).reviewRequests;
     pr.reviewRequests.nodes.push(...page.nodes);
