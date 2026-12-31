@@ -1,7 +1,7 @@
-import { CheckConflict } from "./storage.js";
+import { CheckConflict, InboxConflict } from "./storage.js";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import type { ZodError } from "zod";
-import { type ClaimScope, claimsRemote, ConditionalUncheckSchema, NewNoteSchema, PrContextSchema, PutFileStateSchema, PutFileStatesSchema, UpdateNoteSchema } from "@gander/shared";
+import { type ClaimScope, claimsRemote, InboxRequestSchema, PutHandoffSchema, PutFinishSchema, RepoIdSchema, PrNumberSchema, RevisionSchema, ConditionalUncheckSchema, NewNoteSchema, PrContextSchema, PutFileStateSchema, PutFileStatesSchema, UpdateNoteSchema } from "@gander/shared";
 import { handleMcpRequest } from "./mcp.js";
 import type { Storage } from "./storage.js";
 
@@ -13,7 +13,7 @@ const FILE_SNAPSHOT_BODY_LIMIT = 16 * 1024 * 1024;
 /** Sends a 400 and returns undefined when the segment is not a positive integer. */
 function positiveInt(name: string, raw: string, reply: FastifyReply): number | undefined {
   const n = Number(raw);
-  if (!Number.isInteger(n) || n <= 0) {
+  if (!Number.isSafeInteger(n) || n <= 0) {
     reply.code(400).send({ error: `${name} must be a positive integer, got ${JSON.stringify(raw)}` });
     return undefined;
   }
@@ -36,7 +36,10 @@ export function buildServer(opts: {
   /** Called for each route as it is registered. The contract snapshot reads the route table this way. */
   onRoute?: (method: string, path: string) => void;
 }): FastifyInstance {
-  const app = Fastify({ logger: false });
+  const app = Fastify({ logger: false, rewriteUrl: req => {
+    // Proxies may decode an escaped repository slash before forwarding the request.
+    return (req.url ?? "").replace(/^\/api\/reviews\/([^/%?]+)\/([^/?]+)\/(\d+)(?=\/|\?|$)/, (_match, owner, name, pr) => `/api/reviews/${encodeURIComponent(`${owner}/${name}`)}/${pr}`);
+  } });
 
   // Added before any route, because the hook only sees registrations that follow it.
   if (opts.onRoute) {
@@ -203,6 +206,48 @@ export function buildServer(opts: {
       return note;
     },
   );
+
+  app.post("/api/inbox", async (req, reply) => {
+    const parsed = InboxRequestSchema.safeParse(req.body);
+    if (!parsed.success) return badRequest(reply, parsed.error);
+    reply.header("Cache-Control", "no-store");
+    return opts.storage.getInbox(parsed.data);
+  });
+
+  for (const [method, suffix] of [
+    ["PUT", "handoff"],
+    ["DELETE", "handoff"],
+    ["PUT", "finish"],
+  ] as const) {
+    app.route<{ Params: { repoId: string; prNumber: string }; Querystring: Record<string, unknown> }>({
+      method, url: `/api/reviews/:repoId/:prNumber/${suffix}`,
+      handler: async (req, reply) => {
+        const repo = RepoIdSchema.safeParse(req.params.repoId);
+        const pr = PrNumberSchema.safeParse(Number(req.params.prNumber));
+        if (!repo.success || !pr.success) return reply.code(400).send({ error: "Invalid repository or pull request number" });
+        try {
+          if (method === "DELETE") {
+            const raw = req.query.expectedRevision;
+            if (Object.keys(req.query).length !== 1 || typeof raw !== "string" || !/^\d+$/.test(raw) || req.body !== undefined) return reply.code(400).send({ error: "expectedRevision is required" });
+            const parsed = RevisionSchema.safeParse(Number(raw));
+            if (!parsed.success) return badRequest(reply, parsed.error);
+            return opts.storage.withdrawHandoff(repo.data, pr.data, parsed.data);
+          }
+          if (suffix === "handoff") {
+            const parsed = PutHandoffSchema.safeParse(req.body);
+            if (!parsed.success) return badRequest(reply, parsed.error);
+            return opts.storage.putHandoff(repo.data, pr.data, parsed.data);
+          }
+          const parsed = PutFinishSchema.safeParse(req.body);
+          if (!parsed.success) return badRequest(reply, parsed.error);
+          return opts.storage.finishReview(repo.data, pr.data, parsed.data);
+        } catch (error) {
+          if (error instanceof InboxConflict) return reply.code(409).send({ error: error.message, current: error.current });
+          throw error;
+        }
+      },
+    });
+  }
 
   // Agents reach the same notes the app writes, over MCP. Same bearer token as
   // /api — one credential per install, not two.
