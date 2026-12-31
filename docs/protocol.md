@@ -2,7 +2,7 @@
 
 The Gander app talks to a review server over HTTP, and agents talk to the same
 server over MCP. This document describes both, for anyone writing a server or a
-client. It describes contract **0.11.2**.
+client. It describes contract **0.11.3**.
 
 The source of truth is the code:
 
@@ -71,7 +71,7 @@ on) bumps the version in the same change, then `bin/contract-snapshot` records i
 
 | Method and path | Body | Answer |
 |---|---|---|
-| `GET /healthz` | | `{"ok": true, "version": "0.11.2"}`, without authentication |
+| `GET /healthz` | | `{"ok": true, "version": "0.11.3"}`, without authentication |
 | `GET /api/repositories/claim?remote=<git remote URL>` | | `{"claimed": true \| false}`; `400` when `remote` is missing |
 | `GET /api/reviews/:repoId` | | `ReviewState[]`: every pull request in the repository with checkoffs |
 | `GET /api/reviews/:repoId/:prNumber` | | `ReviewState` |
@@ -84,6 +84,10 @@ on) bumps the version in the same change, then `bin/contract-snapshot` records i
 | `POST /api/reviews/:repoId/:prNumber/notes` | `NewNote` | `201`, `Note` |
 | `PATCH /api/reviews/:repoId/:prNumber/notes/:id` | `UpdateNote` | `Note`; `404` when there is no such note |
 | `DELETE /api/reviews/:repoId/:prNumber/notes/:id` | | `204`; `404` when there is no such note |
+| `POST /api/inbox` | `InboxRequest` | `{"entries": InboxEntry[]}` |
+| `PUT /api/reviews/:repoId/:prNumber/handoff` | `PutHandoff` | `HandoffState`, or `409` |
+| `DELETE /api/reviews/:repoId/:prNumber/handoff?expectedRevision=1` | | `HandoffState`, or `409` |
+| `PUT /api/reviews/:repoId/:prNumber/finish` | `PutFinish` | `InboxEntry`, or `409` |
 | `/mcp` | | MCP, below |
 
 The app tests a connection by reading `GET /healthz`, then
@@ -237,18 +241,87 @@ answers `false`, not an error.
 The standalone service claims every repository unless `GANDER_CLAIM_OWNERS` lists
 the owners it covers (`docs/deploy.md`).
 
+### Review inbox and handoff (0.11.3)
+
+The inbox is a read-only POST with `Cache-Control: no-store`. It accepts
+`{"repositories":[{"repoId":"example/project","prNumbers":[1,2]}]}`. Send 1–50
+unique repositories and 1–500 PR numbers total, at least one per repository.
+Split larger requests. The response includes exactly one entry per key, sorted
+by repository and PR number, including empty entries for absent reviews. Each
+entry includes `repoId`, `prNumber`, `files` (existing FileCheckoff fields),
+`addressedNoteIds`, `inProgressNoteIds`, `waitingNoteIds`, `handoffState`,
+`finish`, and `reviewVersion`. Note IDs are sorted numerically. Waiting notes
+are in-progress notes with a nonnull `inProgressNote`. Each successful file,
+note, handoff or Finish mutation increments `reviewVersion` once. Context writes
+leave it alone. The initial version is zero.
+
+A handoff state is `{revision, handoff}`. The initial revision is zero and
+handoff is null. PUT takes `{expectedRevision, headSha, by, message}`, compares
+the revision and stores a record `{revision, headSha, by, at, message}` with
+server time and incremented revision. DELETE takes the expected revision in the
+query, rejects initial revision zero and otherwise stores null at the next
+revision. Both return `409 {error, current: HandoffState}` on conflict. A stale
+retry cannot overwrite a subsequent handoff or withdrawal. On a write timeout,
+read back the entry and confirm exactly the expected revision plus one and the
+requested fields (or null for withdrawal). Otherwise report uncertainty or
+conflict. Never retry with a newer revision automatically.
+
+SHA fields are full lowercase 40-character hexadecimal strings. Attribution
+`by` is 1–128 characters, `message` is 1–280 characters or null, and both reject
+leading/trailing whitespace and control characters. Repository identity uses
+the registered spelling, with case-insensitive lookup on the client. PR numbers,
+revisions and review versions are safe integers. The server validates syntax;
+the producer verifies the supplied head against the live open, non-draft GitHub
+PR. A later push makes the handoff outdated. Existing repository claims apply
+only to MCP coverage, and all well-formed repositories are accepted over HTTP.
+
+Finish takes `{expectedReviewVersion, headSha, baseSha, paths}`. Paths are the
+unique current diff paths (0–10,000), all of which must have checked file state.
+The client verifies the complete set of path hashes against the live PR. A stale
+version, missing or unchecked path, or remaining addressed note returns
+`409 {error, current: InboxEntry}` without changing state. The response contains
+`finish: {headSha, baseSha, handoffRevision, at, files}`, where files is the sorted
+manifest of `{path, baseHash, headHash}` taken from checked state. The recorded
+handoff revision matches the active handoff only when heads agree; otherwise it
+is null. Finish leaves notes and checkoffs intact. An active handoff is consumed
+only by a Finish with matching revision. On timeout, re-read and display current
+state without repeating the write or claiming confirmed completion.
+
+Clients use these routes only on 0.11.3 or newer patches of 0.11. Older clients
+continue to use the existing review and note shapes. Older services have no
+durable handoff or Finish support.
+
+### Headless handoff command
+
+After workspace dependency installation, run `bin/gander-handoff --repo
+example/project --pr 7 --head <sha> --by <agent> [--message <line>] [--again]`.
+Use `--show` or `--withdraw` in place of the write arguments. The command reads
+the registered server from `GANDER_CONFIG` or `~/.config/gander/config.json`,
+without modifying it or sourcing `.env`. Explicitly exported
+`GANDER_SERVICE_URL` and `GANDER_TOKEN` override the connection. It prints the
+server name and URL before connecting. It checks GitHub before a handoff, and
+an identical handoff is already confirmed unless `--again` is supplied. Show
+and withdraw work without GitHub. Exit codes are 0 confirmed, 2 invalid
+arguments or PR state/head, 3 missing assignment or incompatible service,
+4 conflict, and 1 other failure.
+
 ## MCP
 
 `/mcp` is an MCP server over streamable HTTP, stateless (no session id), with the
-same bearer token. It has five tools.
+same bearer token. It has eight tools.
 
 | Tool | Arguments | Does |
 |---|---|---|
+| `get_review_inbox` | `repositories` (same as HTTP inbox) | Reads batched entries |
+| `handoff_review` | `repoId`, `prNumber`, `expectedRevision`, `headSha`, `by`, `message` | Records exact-head readiness |
+| `withdraw_review_handoff` | `repoId`, `prNumber`, `expectedRevision` | Withdraws readiness |
 | `get_review_notes` | `repo` (required), `prNumber` or `branch`, `includeAddressed`, `includeResolved`, `since` | Lists notes; open and in-progress by default |
 | `mark_note_in_progress` | `id`, optional `note` | Claims a note; `note` says what it waits on |
 | `mark_note_addressed` | `id`, `summary`, optional `commitRef` | Records the outcome |
 | `resolve_note` | `id` | Resolves, only on the reviewer's word |
 | `reopen_note` | `id` | Reopens, only on the reviewer's word |
+
+The three inbox tools return structured content matching HTTP success and a JSON text block. Conflicts return `isError: true` with the same error JSON. Finish is a reviewer HTTP action.
 
 `get_review_notes` answers with one JSON text block:
 

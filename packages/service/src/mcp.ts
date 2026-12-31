@@ -1,8 +1,8 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
-import { type ClaimScope, claimsRepoId } from "@gander/shared";
-import type { Storage } from "./storage.js";
+import { type ClaimScope, claimsRepoId, InboxRequestSchema, HandoffReviewSchema, WithdrawHandoffSchema } from "@gander/shared";
+import { InboxConflict, type Storage } from "./storage.js";
 
 /** Which repositories this service covers, and where the rest are reviewed. */
 export interface Coverage {
@@ -232,6 +232,33 @@ export function buildMcpServer(storage: Storage, version: string, coverage: Cove
       return { content: [{ type: "text", text: `Note ${updated.number} ${state === "open" ? "reopened" : "resolved"}.` }] };
     });
   }
+
+  function jsonResult(payload: Record<string, unknown>, isError = false) {
+    return { content: [{ type: "text" as const, text: JSON.stringify(payload) }], structuredContent: payload, ...(isError ? { isError: true } : {}) };
+  }
+  function inboxAction(repos: string[], action: () => Record<string, unknown>) {
+    for (const repo of repos) {
+      const error = reviewedElsewhere(repo);
+      if (error) return jsonResult({ error }, true);
+    }
+    try { return jsonResult(action()); }
+    catch (error) {
+      if (error instanceof InboxConflict) return jsonResult({ error: error.message, current: error.current }, true);
+      throw error;
+    }
+  }
+  server.registerTool("get_review_inbox", {
+    description: "Read batched review inbox entries, including handoff and Finish state.",
+    inputSchema: InboxRequestSchema,
+  }, async input => inboxAction(input.repositories.map(repo => repo.repoId), () => storage.getInbox(input)));
+  server.registerTool("handoff_review", {
+    description: "Record readiness for the exact verified current open, non-draft pull request head.",
+    inputSchema: HandoffReviewSchema,
+  }, async ({ repoId, prNumber, ...input }) => inboxAction([repoId], () => storage.putHandoff(repoId, prNumber, input)));
+  server.registerTool("withdraw_review_handoff", {
+    description: "Retract readiness using the current handoff revision.",
+    inputSchema: WithdrawHandoffSchema,
+  }, async ({ repoId, prNumber, expectedRevision }) => inboxAction([repoId], () => storage.withdrawHandoff(repoId, prNumber, expectedRevision)));
 
   return server;
 }
