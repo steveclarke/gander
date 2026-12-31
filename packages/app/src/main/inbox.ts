@@ -1,5 +1,5 @@
 import type { InboxEntry, PrSummary, PrView } from "@gander/shared";
-import type { InboxKey, InboxRefresh } from "../inbox.js";
+import type { InboxKey, InboxPreview, InboxRefresh } from "../inbox.js";
 import { createInboxCache, type InboxDeps } from "./inbox-cache.js";
 import type { PreparedInboxContent } from "./inbox-content.js";
 import type { KnownShas } from "./git.js";
@@ -10,49 +10,67 @@ export interface InboxCandidateOptions {
   after?: InboxKey;
 }
 
+type Preview = (preview: InboxPreview) => void;
+
 export class Inbox {
   readonly #opening = new Map<string, Promise<PrView | null>>();
   readonly #cache: ReturnType<typeof createInboxCache>;
-  constructor(private readonly deps: InboxDeps & { open(key: InboxKey, revision: KnownShas, prepared?: PreparedInboxContent): Promise<PrView>; terminal?(key: InboxKey, pr: PrSummary, closedAs: "merged" | "closed"): Promise<PrView> }) {
+  constructor(private readonly deps: InboxDeps & { open(key: InboxKey, revision: KnownShas, prepared?: PreparedInboxContent, summary?: PrSummary, viewer?: string, stackPrs?: PrSummary[]): Promise<PrView>; terminal?(key: InboxKey, pr: PrSummary, closedAs: "merged" | "closed"): Promise<PrView> }) {
     this.#cache = createInboxCache(deps);
   }
 
   snapshot() { return this.#cache.snapshot(); }
+  hydrate() { return this.#cache.hydrate(); }
   refresh(kind?: InboxRefresh) { return this.#cache.refresh(kind); }
   invalidate() { this.#cache.invalidate(); }
   applyEntry(entry: InboxEntry) { this.#cache.applyEntry(entry); }
   applyLegacyFinish(key: InboxKey, headSha: string, baseSha: string) { this.#cache.applyLegacyFinish(key, headSha, baseSha); }
   prepareAfter(scope: string | undefined, key: InboxKey) { this.#cache.prepareAfter(scope, key); }
 
-  async #open(key: InboxKey, eligibleOnly: boolean): Promise<PrView | null> {
+  async #open(key: InboxKey, eligibleOnly: boolean, approved?: Promise<unknown>): Promise<PrView | null> {
     const verified = await this.#cache.verify(key, eligibleOnly);
     if (!verified) return null;
+    // Opening records context and can reconcile stale ticks. The next candidate may
+    // be read and checked speculatively, but these writes wait for Finish to commit.
+    if (approved) await approved;
     if (verified.pr.state !== "OPEN") return this.deps.terminal?.(key, verified.summary, verified.pr.state === "MERGED" ? "merged" : "closed") ?? null;
-    const view = await this.deps.open(key, { headSha: verified.pr.headRefOid, baseSha: verified.pr.baseRefOid }, verified.prepared);
+    const view = await this.deps.open(key, { headSha: verified.pr.headRefOid, baseSha: verified.pr.baseRefOid }, verified.prepared, verified.summary, verified.viewer, verified.stackPrs);
     if (view.serviceStateFresh === false || view.pr.headSha !== verified.pr.headRefOid || view.pr.baseSha !== verified.pr.baseRefOid || view.reviewHeadSha !== verified.pr.headRefOid)
       throw new Error("The pull request changed during verification. Try again.");
     if (eligibleOnly && view.pr.draft) return null;
     return view;
   }
 
-  async openPr(key: InboxKey): Promise<PrView> {
+  async #showPreview(key: InboxKey, preview: Preview | undefined, active: () => boolean) {
+    if (!preview) return;
+    try {
+      const view = await this.#cache.preview(key);
+      if (view && active()) preview({ key, view });
+    } catch (error) { console.warn("Could not prepare inbox preview", String(error)); }
+  }
+
+  async openPr(key: InboxKey, preview?: Preview): Promise<PrView> {
     const identity = JSON.stringify([key.repoId, key.prNumber, this.deps.connection(key.repoId), await this.deps.token()]);
     let pending = this.#opening.get(identity);
     if (!pending) {
       pending = this.#open(key, false).finally(() => this.#opening.delete(identity));
       this.#opening.set(identity, pending);
     }
-    const view = await pending;
+    let active = true;
+    void this.#showPreview(key, preview, () => active);
+    const view = await pending.finally(() => { active = false; });
     if (!view) throw new Error("This pull request could not be verified.");
     return view;
   }
 
-  async openCandidate({ scope, after }: InboxCandidateOptions = {}): Promise<{ key: InboxKey; view: PrView } | null> {
+  async openCandidate({ scope, after }: InboxCandidateOptions = {}, preview?: Preview, approved?: Promise<unknown>): Promise<{ key: InboxKey; view: PrView } | null> {
     let publications = 0;
     let finished = false;
+    let lastError: unknown;
     let wake = () => {};
     const unsubscribe = this.#cache.subscribe(() => { publications++; wake(); });
     const refreshing = this.#cache.refreshCurrent().catch(error => {
+      lastError = error;
       console.warn("Inbox refresh failed", String(error));
       return this.snapshot();
     }).finally(() => { finished = true; wake(); });
@@ -66,9 +84,13 @@ export class Inbox {
         if (tried.has(id)) continue;
         tried.add(id);
         try {
-          const view = await this.#open(key, true);
+          let active = true;
+          void this.#showPreview(key, preview, () => active);
+          const view = await this.#open(key, true, approved).finally(() => { active = false; });
           if (view) return { key, view };
         } catch (error) {
+          if (approved) await approved;
+          lastError = error;
           console.warn("Candidate verification failed", String(error));
         }
       }
@@ -80,7 +102,10 @@ export class Inbox {
         const candidate = await tryCandidates();
         if (candidate) return candidate;
         if (observed !== publications) continue;
-        if (finished) return null;
+        if (finished) {
+          if (lastError) throw lastError;
+          return null;
+        }
         if (observed === publications) await new Promise<void>(resolve => { wake = resolve; });
       }
     } finally {

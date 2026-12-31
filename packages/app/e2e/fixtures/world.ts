@@ -137,6 +137,17 @@ export class GanderWorld {
   }
 
   private inboxReadDelay = 0;
+  private serviceDelay = 0;
+  beforeFinishWrite?: () => void | Promise<void>;
+  private gitRemoteDelay = 0;
+
+  async useRealNetworkDelays(): Promise<void> {
+    this.github.graphqlDelay = 550;
+    this.github.restDelay = 1050;
+    this.serviceDelay = 220;
+    this.gitRemoteDelay = 1100;
+    await this.restartService();
+  }
 
   async stopService(): Promise<void> {
     if (!this.serviceRunning) return;
@@ -151,6 +162,12 @@ export class GanderWorld {
       token: options.token ?? this.serviceToken,
       version: options.version ?? SERVICE_VERSION,
       ...(options.claimScope ? { claimScope: options.claimScope } : {}),
+    });
+    this.service.addHook("preHandler", async request => {
+      if (request.method === "PUT" && request.url.endsWith("/finish")) await this.beforeFinishWrite?.();
+    });
+    if (this.serviceDelay) this.service.addHook("preHandler", async () => {
+      await new Promise(resolve => setTimeout(resolve, this.serviceDelay));
     });
     if (this.inboxReadDelay) this.service.addHook("preHandler", async request => {
       if (request.url === "/api/inbox") await new Promise(resolve => setTimeout(resolve, this.inboxReadDelay));
@@ -225,6 +242,8 @@ export class GanderWorld {
       GANDER_GITHUB_API_URL: this.github.url,
       GANDER_GITHUB_TOKEN: this.github.token,
       GANDER_APP_SOCKET: this.socketPath,
+      GANDER_E2E_GIT_REMOTE_DELAY_MS: String(this.gitRemoteDelay),
+      ...(this.gitRemoteDelay ? { GANDER_TRACE_FINISH: "1" } : {}),
       GIT_CONFIG_GLOBAL: join(this.root, "empty-gitconfig"),
       GIT_CONFIG_SYSTEM: join(this.root, "empty-gitconfig"),
       GIT_CONFIG_COUNT: String(this.repositories.length),

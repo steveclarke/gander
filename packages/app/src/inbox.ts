@@ -24,10 +24,13 @@ export interface InboxRow extends InboxKey, Eligibility {
 
 export interface InboxSnapshot {
   sequence: number;
+  refreshing?: boolean;
   viewer: string | null;
   rows: InboxRow[];
   repositories: Record<string, InboxSource>;
 }
+
+export interface InboxPreview { key: InboxKey; view: PrView; }
 
 export type InboxRefresh = "all" | "service";
 

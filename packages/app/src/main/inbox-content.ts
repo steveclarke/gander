@@ -37,8 +37,13 @@ export async function inboxContent(git: GitEngine, repoId: string, url: string, 
   const baseSha = pr.baseRefOid;
   finishTrace("content.git.start", key);
   const clone = await git.ensureClone(repoId, url);
-  await git.fetchPr(clone, pr.number, pr.baseRefName, { headSha, baseSha });
-  const mergeBase = await git.mergeBase(clone, baseSha, headSha);
+  // Immutable objects can already be in the clone through another PR or branch.
+  let mergeBase: string;
+  try { mergeBase = await git.mergeBase(clone, baseSha, headSha); }
+  catch {
+    await git.fetchPr(clone, pr.number, pr.baseRefName, { headSha, baseSha });
+    mergeBase = await git.mergeBase(clone, baseSha, headSha);
+  }
   finishTrace("content.git.end", key);
   return { repoId, clone, mergeBase, headSha, baseSha, files: await readReviewFiles(git, clone, mergeBase, headSha, key, "content") };
 }

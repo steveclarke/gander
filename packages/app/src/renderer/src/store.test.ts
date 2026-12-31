@@ -42,6 +42,7 @@ function fakeApi(overrides: Partial<GanderApi> = {}): GanderApi {
     openInboxCandidate: async () => null,
     finishInbox: async () => ({ finished: null, next: null }),
     openInboxPr: async () => prView(),
+    onInboxPreview: () => () => {},
     onInboxChanged: () => () => {},
     cachedPr: async () => null,
     openPr: async () => prView(),

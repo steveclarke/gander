@@ -1,9 +1,10 @@
 import { finishTrace } from "./finish-trace.js";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import type { ChangedFile, PrSummary, RepoEntry } from "@gander/shared";
+import type { ChangedFile, PrSummary, PrView, RepoEntry } from "@gander/shared";
 import type { InboxKey, InboxRefresh, InboxRow, InboxSnapshot, InboxSource } from "../inbox.js";
 import { getInboxPr, listInboxPrs, listOpenPrs, githubApiUrl, InboxGithubPrSchema, type GithubInboxPr } from "./github.js";
+import type { ServiceClient } from "./service-client.js";
 import type { GitEngine } from "./git.js";
 import { inboxContent, type PreparedInboxContent } from "./inbox-content.js";
 import { deriveInboxEntry } from "./inbox-eligibility.js";
@@ -13,6 +14,7 @@ import { inboxKey, mapWorkers, readInbox, type InboxConnection, type InboxRead }
 export interface InboxDeps {
   repos(): RepoEntry[];
   connection(repoId: string): InboxConnection;
+  serviceClient?(repoId: string): ServiceClient;
   token(): Promise<string>;
   git: GitEngine;
   cachePath: string;
@@ -26,6 +28,7 @@ interface CachedCandidateList {
   github?: Array<[string, GithubFacts]>;
   viewer?: string | null;
   repositories?: Record<string, InboxSource>;
+  rows?: InboxRow[];
 }
 
 type GithubFacts = { pr: GithubInboxPr; source: InboxSource };
@@ -42,9 +45,9 @@ function summary(pr: GithubInboxPr, enriched?: PrSummary): PrSummary {
   const owner = assignee ? { login: assignee.login, name: assignee.name ?? assignee.login, avatarUrl: assignee.avatarUrl, isBot: false }
     : author ? { login: author.login, name: author.name ?? author.login, avatarUrl: author.avatarUrl || null, isBot: author.__typename === "Bot" } : null;
   return {
-    githubId: pr.id, number: pr.number, title: pr.title, body: enriched?.body ?? "",
+    githubId: pr.id, number: pr.number, title: pr.title, body: pr.body ?? enriched?.body ?? "",
     draft: pr.isDraft, baseRef: pr.baseRefName, headRef: pr.headRefName,
-    baseSha: pr.baseRefOid, headSha: pr.headRefOid, stack: enriched?.stack ?? null, owner: enriched?.owner ?? owner,
+    baseSha: pr.baseRefOid, headSha: pr.headRefOid, stack: enriched?.stack ?? null, owner,
   };
 }
 
@@ -57,6 +60,7 @@ export function createInboxCache(deps: InboxDeps) {
   let repositories: Record<string, InboxSource> = {};
   let github = new Map<string, GithubFacts>();
   const enrichmentByKey = new Map<string, PrSummary>();
+  const enrichmentRequests = new Map<string, Promise<PrSummary[]>>();
   const legacyFinished = new Map<string, { headSha: string; baseSha: string }>();
   const seenOpen = new Set<string>();
   let reviews = new Map<string, InboxRead>();
@@ -65,10 +69,14 @@ export function createInboxCache(deps: InboxDeps) {
   // survives service invalidations, and a foreground open shares any preparation in flight.
   const prepared = new Map<string, PreparedInboxContent>();
   const preparing = new Map<string, Promise<PreparedInboxContent>>();
+  const oversized = new Set<string>();
+  const preparedBytes = (value: PreparedInboxContent) => value.files.reduce((total, file) => total + 2 * ((file.headContent?.length ?? 0) + (file.baseContent?.length ?? 0)), 0);
+  const preparedBudget = 80 * 1024 * 1024;
   let preparationGeneration = 0;
   let activePreparation: { scope?: string; after?: InboxKey } = {};
   let lastList = 0;
   let pending: Promise<InboxSnapshot> | null = null;
+  let refreshing = false;
   const listeners = new Set<() => void>();
   const backgroundGitWaiters: Array<() => void> = [];
   let backgroundGit = 0;
@@ -90,7 +98,7 @@ export function createInboxCache(deps: InboxDeps) {
   } catch { /* A first launch has no saved candidate list. */ }
 
   function snapshot(): InboxSnapshot {
-    return { sequence, viewer, rows, repositories };
+    return { sequence, viewer, rows, repositories, refreshing };
   }
   function publish() {
     deps.changed(snapshot());
@@ -118,6 +126,7 @@ export function createInboxCache(deps: InboxDeps) {
     preparationGeneration++;
     prepared.clear();
     preparing.clear();
+    oversized.clear();
     activePreparation = {};
     lastList = 0;
     if (candidates?.identity === next) {
@@ -127,6 +136,25 @@ export function createInboxCache(deps: InboxDeps) {
       }
       viewer = candidates.viewer ?? null;
       repositories = candidates.repositories ?? {};
+      if (Array.isArray(candidates.rows)) {
+        rows = candidates.rows.filter(row => row?.pr && github.has(inboxKey(row))).map(row => ({ ...row, review: null }));
+        for (const row of rows) if (row.reason !== "Refreshing") enrichmentByKey.set(inboxKey(row), row.pr);
+      } else {
+        // Earlier caches saved the GitHub facts and ordered candidate keys. Restore
+        // those rows too, leaving authored reasons unknown until the service answers.
+        const ready = new Set(candidates.keys.map(inboxKey));
+        rows = [...github].map(([key, { pr, source }]) => {
+          const commit = pr.commits.nodes[0]?.commit;
+          return {
+            repoId: key.slice(0, key.lastIndexOf("#")), prNumber: pr.number,
+            pr: summary(pr), updatedAt: pr.updatedAt, needsYou: ready.has(key), reason: pr.isDraft ? "Draft" : "Refreshing",
+            checks: commit?.oid === pr.headRefOid ? commit.statusCheckRollup?.state ?? null : "unknown",
+            review: null, github: source, service: missing(), content: missing(), supportsFinish: false,
+          };
+        });
+        const restored = new Map(rows.map(row => [inboxKey(row), row]));
+        rows = candidates.keys.flatMap(key => restored.get(inboxKey(key)) ?? []).concat(orderInbox(rows.filter(row => !ready.has(inboxKey(row)))));
+      }
     }
   }
 
@@ -138,7 +166,7 @@ export function createInboxCache(deps: InboxDeps) {
       return row && row.needsYou === null;
     }) : [];
     const keys = [...new Map([...ready, ...unknown].map(key => [inboxKey(key), key])).values()];
-    candidates = { identity, keys, github: [...github].filter(([, value]) => value.pr.state === "OPEN"), viewer, repositories };
+    candidates = { identity, keys, github: [...github].filter(([, value]) => value.pr.state === "OPEN"), viewer, repositories, rows: rows.filter(row => github.get(inboxKey(row))?.pr.state === "OPEN").map(row => ({ ...row, review: null })) };
     try { writeFileSync(deps.cachePath, JSON.stringify(candidates), { mode: 0o600 }); }
     catch (error) { console.warn("Unable to save inbox candidates", String(error)); }
     return keys;
@@ -165,8 +193,11 @@ export function createInboxCache(deps: InboxDeps) {
     finishTrace("content.miss", key);
     const task = (background ? withBackgroundGit(read) : read()).then(result => {
       if (generation === preparationGeneration) {
-        prepared.set(id, result);
-        while (prepared.size > 40) prepared.delete(prepared.keys().next().value!);
+        if (preparedBytes(result) > preparedBudget) oversized.add(id);
+        else {
+          prepared.set(id, result);
+          while (prepared.size > 40 || [...prepared.values()].reduce((total, value) => total + preparedBytes(value), 0) > preparedBudget) prepared.delete(prepared.keys().next().value!);
+        }
       }
       return result;
     }).finally(() => { if (preparing.get(id) === task) preparing.delete(id); });
@@ -186,6 +217,17 @@ export function createInboxCache(deps: InboxDeps) {
     });
   }
 
+  function readStackMetadata(repoId: string, token: string, fresh = false): Promise<PrSummary[]> {
+    if (fresh) return listOpenPrs(repoId, token, fetch, true, false);
+    const id = JSON.stringify([repoId, token]);
+    const pending = enrichmentRequests.get(id);
+    if (pending) return pending;
+    // GraphQL already has the owner names and body. REST supplies the stack membership.
+    const task = listOpenPrs(repoId, token, fetch, true, false).finally(() => enrichmentRequests.delete(id));
+    enrichmentRequests.set(id, task);
+    return task;
+  }
+
   async function run(kind: InboxRefresh, tick: number): Promise<InboxSnapshot> {
     let token: string;
     try { token = await deps.token(); }
@@ -201,6 +243,12 @@ export function createInboxCache(deps: InboxDeps) {
     const repos = deps.repos().map(repo => ({ ...repo }));
     const fingerprint = configIdentity(token, repos);
     reset(fingerprint);
+    if (rows.length) publish();
+    // On the first launch there is no saved candidate. Prepare the first repositories alongside
+    // the listing; subsequent launches prepare the first remembered candidate.
+    if (!lastList && !github.size) {
+      for (const repo of repos.slice(0, 2)) void withBackgroundGit(() => deps.git.ensureClone(repo.repoId, repo.url)).catch(error => console.warn("Could not prepare initial repository", String(error)));
+    }
     const previous = new Map(rows.map(row => [inboxKey(row), row]));
     const nextGit = new Map(github);
     const nextReviews = new Map(reviews);
@@ -266,9 +314,24 @@ export function createInboxCache(deps: InboxDeps) {
         candidates = { ...candidates, keys: candidates.keys.filter(key => !absentSinceLaunch.has(inboxKey(key))) };
         for (const listener of listeners) listener();
       }
+      // Start the likely first candidates' immutable Git reads while the review
+      // servers are answering. Final eligibility still comes from the live join.
+      if (current()) {
+        const likely = [...nextGit.entries()].filter(([, value]) => value.pr.state === "OPEN" && !value.pr.isDraft)
+          .sort(([leftKey, left], [rightKey, right]) => {
+            const saved = candidates?.keys ?? [];
+            const rank = (key: string, value: GithubFacts) => saved.some(candidate => inboxKey(candidate) === key) ? 0 :
+              value.pr.reviewRequests.nodes.some(node => node.requestedReviewer?.login === nextViewer) ? 1 : 2;
+            return rank(leftKey, left) - rank(rightKey, right) || left.pr.updatedAt.localeCompare(right.pr.updatedAt);
+          }).slice(0, 2);
+        for (const [key, value] of likely) {
+          const repo = repos.find(repo => key.startsWith(repo.repoId + "#"));
+          if (repo) void filesFor(repo, value.pr, true).catch(error => console.warn("Could not prepare inbox preview", String(error)));
+        }
+      }
       // Publish GraphQL and service facts independently of REST owner/stack enrichment.
       enrichment = mapWorkers(repos, 4, async repo => {
-        try { return await listOpenPrs(repo.repoId, token, fetch, true); }
+        try { return await readStackMetadata(repo.repoId, token); }
         catch (error) {
           console.warn("Could not enrich inbox stack metadata", String(error));
           return [];
@@ -368,7 +431,7 @@ export function createInboxCache(deps: InboxDeps) {
       for (const [key, pr] of enriched) enrichmentByKey.set(key, pr);
       rows = orderInbox(rows.map(row => {
         const pr = enriched.get(inboxKey(row));
-        return pr?.headSha === row.pr.headSha ? { ...row, pr: { ...row.pr, owner: pr.owner, body: pr.body, stack: pr.stack } } : row;
+        return pr?.headSha === row.pr.headSha ? { ...row, pr: { ...row.pr, body: pr.body, stack: pr.stack } } : row;
       }));
       saveCandidates();
       publish();
@@ -376,7 +439,7 @@ export function createInboxCache(deps: InboxDeps) {
     // A matching-head metadata update may have arrived during this service read.
     rows = orderInbox(rows.map(row => {
       const pr = enrichmentByKey.get(inboxKey(row));
-      return pr?.headSha === row.pr.headSha ? { ...row, pr: { ...row.pr, owner: pr.owner, body: pr.body, stack: pr.stack } } : row;
+      return pr?.headSha === row.pr.headSha ? { ...row, pr: { ...row.pr, body: pr.body, stack: pr.stack } } : row;
     }));
     saveCandidates();
     publish();
@@ -388,7 +451,8 @@ export function createInboxCache(deps: InboxDeps) {
 
   function refresh(kind: InboxRefresh = "all"): Promise<InboxSnapshot> {
     if (pending) return pending;
-    const task = run(kind, ++sequence).finally(() => { if (pending === task) pending = null; });
+    refreshing = true;
+    const task = run(kind, ++sequence).finally(() => { if (pending === task) { pending = null; refreshing = false; publish(); } }).then(() => snapshot());
     pending = task;
     return task;
   }
@@ -407,28 +471,71 @@ export function createInboxCache(deps: InboxDeps) {
     }
   }
 
-  async function verify(key: InboxKey, eligibleOnly: boolean): Promise<{ pr: GithubInboxPr; eligible: boolean; summary: PrSummary; prepared?: PreparedInboxContent } | null> {
+  async function hydrate(): Promise<InboxSnapshot> {
+    const token = await deps.token();
+    reset(configIdentity(token, deps.repos()));
+    return snapshot();
+  }
+
+  async function preview(key: InboxKey): Promise<PrView | null> {
+    await hydrate();
+    const repo = deps.repos().find(repo => repo.repoId === key.repoId);
+    const facts = github.get(inboxKey(key));
+    if (!repo || !facts || facts.pr.state !== "OPEN") return null;
+    const generation = preparationGeneration;
+    const prepared = await filesFor(repo, facts.pr);
+    if (generation !== preparationGeneration || identity !== configIdentity(await deps.token(), deps.repos())) return null;
+    const pr = summary(facts.pr, enrichmentByKey.get(inboxKey(key)));
+    const saved = reviews.get(inboxKey(key))?.entry.files ?? [];
+    const files = prepared.files.map(file => {
+      const checkoff = saved.find(checkoff => checkoff.path === file.path);
+      const matches = checkoff?.baseHash === file.baseHash && checkoff?.headHash === file.headHash;
+      return { ...file, checked: !!checkoff?.checked && matches, changedSince: !!checkoff && !matches, checkoff: checkoff ?? null };
+    });
+    return { pr, files, notes: [], reviewHeadSha: prepared.headSha, serviceStateFresh: false };
+  }
+
+  async function verify(key: InboxKey, eligibleOnly: boolean): Promise<{ pr: GithubInboxPr; eligible: boolean; summary: PrSummary; viewer: string; prepared?: PreparedInboxContent; stackPrs?: PrSummary[] } | null> {
     const token = await deps.token();
     const repos = deps.repos();
     const repo = repos.find(repo => repo.repoId === key.repoId);
     if (!repo) return null;
     const fingerprint = configIdentity(token, repos);
     finishTrace("verify.live.start", inboxKey(key));
-    const [live, reads] = await Promise.all([getInboxPr(key.repoId, key.prNumber, token), readInbox(deps.connection(key.repoId), [key]).then(value => ({ value }), error => ({ error }))]);
+    const known = enrichmentByKey.get(inboxKey(key));
+    const sharedStackRead = !known && enrichmentRequests.has(JSON.stringify([key.repoId, token]));
+    const stackRead = !known || known.stack ? readStackMetadata(key.repoId, token, !!known?.stack).then(value => ({ value }), error => ({ error })) : undefined;
+    const [live, reads, stack] = await Promise.all([getInboxPr(key.repoId, key.prNumber, token), readInbox(deps.connection(key.repoId), [key], deps.serviceClient?.(key.repoId)).then(value => ({ value }), error => ({ error })), stackRead]);
     finishTrace("verify.live.end", inboxKey(key));
-    const display = summary(live.pr, enrichmentByKey.get(inboxKey(key)));
+    const stackPrs = stack && "value" in stack ? stack.value : undefined;
+    const metadata = stackPrs?.find(pr => pr.number === key.prNumber && pr.headSha === live.pr.headRefOid) ?? known;
+    const display = summary(live.pr, metadata);
+    if (stack && "error" in stack && !known) console.warn("Could not enrich the selected PR stack metadata", String(stack.error));
     if (live.pr.state !== "OPEN") {
       if (eligibleOnly || fingerprint !== configIdentity(await deps.token(), deps.repos())) return null;
-      return { pr: live.pr, eligible: false, summary: display };
+      return { pr: live.pr, eligible: false, summary: display, viewer: live.viewer };
     }
+    if (stack && "error" in stack && known?.stack) throw stack.error;
     if ("error" in reads) throw reads.error;
     const review = reads.value.get(inboxKey(key));
     if (!review) return null;
     const prepared = await filesFor(repo, live.pr);
     if (fingerprint !== configIdentity(await deps.token(), deps.repos())) return null;
-    const eligible = classify(live.pr, live.viewer, review, prepared.files).needsYou === true;
+    const eligibility = classify(live.pr, live.viewer, review, prepared.files);
+    const row = rows.find(row => inboxKey(row) === inboxKey(key));
+    // A saved list can be visible long before its bulk refresh finishes. Publish the
+    // targeted review version and handoff before the verified view unlocks Finish.
+    if (row && row.pr.headSha === live.pr.headRefOid && row.pr.baseSha === live.pr.baseRefOid &&
+      (row.review?.reviewVersion ?? 0) <= review.entry.reviewVersion) {
+      reviews.set(inboxKey(key), review);
+      // A click completing must not move the rows in a list the reviewer has since
+      // reopened. The bulk refresh owns their classification and ordering.
+      rows = rows.map(current => current === row ? { ...row, review: review.entry, supportsFinish: review.supportsFinish } : current);
+      publish();
+    }
+    const eligible = eligibility.needsYou === true;
     if (eligibleOnly && !eligible) return null;
-    return { pr: live.pr, eligible, summary: display, prepared };
+    return { pr: live.pr, eligible, summary: display, viewer: live.viewer, prepared, stackPrs: sharedStackRead ? undefined : stackPrs };
   }
 
   async function candidateKeys(scope?: string, after?: InboxKey): Promise<InboxKey[]> {
@@ -450,13 +557,14 @@ export function createInboxCache(deps: InboxDeps) {
     if (options !== activePreparation) return;
     const generation = preparationGeneration;
     const repos = deps.repos();
-    const next = keys.slice(0, 3);
+    const ready = new Set(keys.map(inboxKey));
+    const next = [...keys, ...rows.filter(row => !ready.has(inboxKey(row)) && (!options.after || inboxKey(row) !== inboxKey(options.after))).map(({ repoId, prNumber }) => ({ repoId, prNumber }))];
     finishTrace("prepare.batch", options.after ? inboxKey(options.after) : "startup", { keys: next.map(inboxKey), scope: options.scope });
     await mapWorkers(next, 2, async key => {
       if (generation !== preparationGeneration || options !== activePreparation) return;
       const repo = repos.find(repo => repo.repoId === key.repoId);
       const pr = github.get(inboxKey(key))?.pr;
-      if (!repo || !pr || pr.state !== "OPEN" || pr.isDraft) return;
+      if (!repo || !pr || pr.state !== "OPEN" || oversized.has(preparedKey(repo, pr))) return;
       try {
         finishTrace("prepare.start", inboxKey(key));
         const result = await filesFor(repo, pr, true);
@@ -473,6 +581,7 @@ export function createInboxCache(deps: InboxDeps) {
   function invalidate() {
     sequence++;
     pending = null;
+    refreshing = false;
   }
   function applyEntry(entry: import("@gander/shared").InboxEntry) {
     invalidate();
@@ -505,5 +614,5 @@ export function createInboxCache(deps: InboxDeps) {
     rows = orderInbox(rows.map(current => inboxKey(current) === id ? { ...current, needsYou: false, reason: "Reviewed" } : current));
     publish();
   }
-  return { snapshot, refresh, refreshCurrent, verify, candidateKeys, prepareAfter, invalidate, applyEntry, applyLegacyFinish, subscribe };
+  return { snapshot, hydrate, preview, refresh, refreshCurrent, verify, candidateKeys, prepareAfter, invalidate, applyEntry, applyLegacyFinish, subscribe };
 }

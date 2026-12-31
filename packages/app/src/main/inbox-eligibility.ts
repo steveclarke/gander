@@ -2,7 +2,7 @@ import type { ChangedFile, InboxEntry } from "@gander/shared";
 
 export type InboxReason = "Note answered" | "Agent handed off" | "Changed since your review" | "Review requested"
   | "Merged" | "Closed" | "Draft" | "Waiting for current handoff" | "Handoff withdrawn"
-  | "Reviewed" | "Note in progress" | "Waiting" | "Source unavailable";
+  | "Reviewed" | "Note in progress" | "Waiting" | "Source unavailable" | "Refreshing";
 
 export interface Eligibility {
   needsYou: boolean | null;

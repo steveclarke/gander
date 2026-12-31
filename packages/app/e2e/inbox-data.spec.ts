@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { join } from "node:path";
+import { readFile, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import type { GanderApi } from "../src/api.js";
 import { expect, test } from "./fixtures/test.js";
@@ -29,11 +30,20 @@ test("warm scratch launch verifies and prepares a candidate while the global lis
   for (const repo of [repository, second]) {
     const clone = join(world.clonesPath, repo.repoId.replace("/", "__") + ".git");
     await expect.poll(async () => {
-      try { return (await git("git", ["-C", clone, "rev-parse", "refs/gander/pr/1"])).stdout.trim(); }
+      try {
+        await git("git", ["-C", clone, "cat-file", "-e", `${repo.baseSha}^{commit}`]);
+        return (await git("git", ["-C", clone, "rev-parse", `${repo.headSha}^{commit}`])).stdout.trim();
+      }
       catch { return null; }
     }).toBe(repo.headSha);
   }
   await app.close(false);
+  // An upgrade also has the previous format, which saved facts and candidate keys
+  // but did not yet persist the derived row list.
+  const cachePath = join(world.userDataPath, "inbox-candidates.json");
+  const cached = JSON.parse(await readFile(cachePath, "utf8"));
+  delete cached.rows;
+  await writeFile(cachePath, JSON.stringify(cached));
 
   const timings: number[] = [];
   for (let run = 0; run < runs; run++) {
@@ -51,6 +61,9 @@ test("warm scratch launch verifies and prepares a candidate while the global lis
     const priorListRequests = world.github.inboxListRequests;
     const started = performance.now();
     await app.launch();
+    const saved = await app.page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.inboxSnapshot());
+    expect(saved.rows.length).toBe(12);
+    expect(saved.refreshing).toBe(true);
     const candidate = await app.page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.openInboxCandidate());
     const elapsed = performance.now() - started;
     expect(candidate?.key).toEqual({ repoId: expected.repoId, prNumber: expected.number });

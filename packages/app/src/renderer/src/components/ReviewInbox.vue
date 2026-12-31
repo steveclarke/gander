@@ -102,7 +102,7 @@ watch(() => props.snapshot, snapshot => { if (explicitRefresh) { explicitRefresh
 
 <template>
   <aside class="review-inbox" :class="{ expanded }" :style="{ width: `${panelWidth}px` }" aria-label="Pull Requests" @pointerenter="pointer = true; hold()" @pointerleave="pointer = false; release()" @focusin="focused = true; hold()" @focusout="onFocusOut" @keydown="onKey">
-    <header><strong>{{ expanded ? 'Pull requests' : 'Needs you' }}</strong><button :class="{ failed: unavailable.length || rowUnavailable || serviceUnavailable }" aria-label="Refresh pull requests" :title="unavailable.length || rowUnavailable || serviceUnavailable ? 'Some projects unavailable; retry' : 'Refresh pull requests'" @click="refreshNow"><CircleAlert v-if="unavailable.length || rowUnavailable || serviceUnavailable" :size="13" /><RefreshCw v-else :size="13" /></button><button @click="emit('toggle')" :aria-label="expanded ? 'Close full list' : 'Show all pull requests'">Q</button></header>
+    <header><strong>{{ expanded ? 'Pull requests' : 'Needs you' }}</strong><span v-if="snapshot?.refreshing" class="refreshing" role="status" title="Refreshing pull requests">Refreshing…</span><button :class="{ failed: unavailable.length || rowUnavailable || serviceUnavailable }" aria-label="Refresh pull requests" :title="unavailable.length || rowUnavailable || serviceUnavailable ? 'Some projects unavailable; retry' : 'Refresh pull requests'" @click="refreshNow"><CircleAlert v-if="unavailable.length || rowUnavailable || serviceUnavailable" :size="13" /><RefreshCw v-else :size="13" /></button><button @click="emit('toggle')" :aria-label="expanded ? 'Close full list' : 'Show all pull requests'">Q</button></header>
     <div v-if="expanded" class="inbox-filters"><button :aria-pressed="!readyOnly" @click="readyOnly = false">All PRs</button><button :aria-pressed="readyOnly" @click="readyOnly = true">Needs you</button></div>
     
     <div ref="list" class="inbox-list" role="listbox" aria-label="Open pull requests">
@@ -132,6 +132,7 @@ watch(() => props.snapshot, snapshot => { if (explicitRefresh) { explicitRefresh
 <style scoped>
 .review-inbox { flex: none; width: 205px; display: flex; flex-direction: column; background: var(--panel-background); border-right: 1px solid var(--workbench-border); min-height: 0; }
 .review-inbox.expanded { width: min(440px, 40vw); }
+.refreshing { font-size: 10px; color: var(--muted); }
 header { height: 34px; flex: none; display: flex; align-items: center; gap: 5px; padding: 0 9px; border-bottom: 1px solid var(--workbench-border); }
 header strong { margin-right: auto; }
 header button, .inbox-filters button, .source-warning button { background: transparent; border: 1px solid var(--workbench-border); border-radius: var(--radius-sm); color: inherit; cursor: pointer; padding: 3px 6px; }

@@ -52,6 +52,8 @@ export class GithubServer {
   readonly server: FastifyInstance;
   url = "";
   private readonly repositories = new Map<string, RepositoryResponse>();
+  graphqlDelay = 0;
+  restDelay = 0;
   beforeInboxList?: () => void | Promise<void>;
   beforeInboxCandidate?: () => void | Promise<void>;
   inboxListRequests = 0;
@@ -65,6 +67,10 @@ export class GithubServer {
 
   private constructor() {
     this.server = Fastify({ logger: false });
+    this.server.addHook("preHandler", async request => {
+      const delay = request.url === "/graphql" ? this.graphqlDelay : this.restDelay;
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    });
     this.server.post<{ Body: { query?: string; variables?: { ids?: string[]; input?: { pullRequestId?: string; path?: string }; [key: string]: unknown } } }>(
       "/graphql",
       async (request, reply) => {
@@ -102,6 +108,10 @@ export class GithubServer {
           this.inboxCandidateRequests++;
           await this.beforeInboxCandidate?.();
           const repoId = `${variables.owner}/${variables.name}`;
+          const number = Number(variables.number);
+          const repo = this.repositories.get(repoId);
+          if (repo) repo.detailsCount.set(number, (repo.detailsCount.get(number) ?? 0) + 1);
+          await this.beforeDetails?.(repoId, number);
           const pr = this.repositories.get(repoId)?.pullRequests.find(pr => pr.number === variables.number);
           if (!pr || this.unavailableRepositories.has(repoId)) return { errors: [{ message: "Pull request unavailable" }] };
           return { data: { viewer, rateLimit, repository: { pullRequest: this.graphqlPr(repoId, pr) } } };

@@ -42,6 +42,7 @@ export function useWorkbench(store: Store, api: GanderApi): Workbench {
   const modeBeforeSettings = shallowRef<Exclude<WorkbenchMode, "settings">>("pulls");
   const settingsCategory = shallowRef<SettingsCategory>("workbench");
   const unconfigured = shallowRef(false);
+  let modeGeneration = 0;
 
   const surfaceMode = computed(() => (
     activeMode.value === "settings" ? modeBeforeSettings.value : activeMode.value
@@ -54,6 +55,7 @@ export function useWorkbench(store: Store, api: GanderApi): Workbench {
   }
 
   function openSettings(category: SettingsCategory = "workbench"): void {
+    modeGeneration++;
     if (activeMode.value !== "settings") modeBeforeSettings.value = activeMode.value;
     settingsCategory.value = category;
     activeMode.value = "settings";
@@ -84,7 +86,10 @@ export function useWorkbench(store: Store, api: GanderApi): Workbench {
   }
 
   async function openExternalTarget(target: OpenTarget): Promise<void> {
+    const generation = ++modeGeneration;
+    if (target.prNumber !== null) activeMode.value = "pulls";
     await store.openTarget(target);
+    if (generation !== modeGeneration) return;
     if (target.prNumber === null && store.targetRepoId === target.repoId) {
       activeMode.value = "pulls";
       await store.openInbox(undefined, target.repoId);
@@ -106,6 +111,7 @@ export function useWorkbench(store: Store, api: GanderApi): Workbench {
   }
 
   async function selectRepo(repoId: string): Promise<void> {
+    modeGeneration++;
     await store.selectRepo(repoId);
     const contextError = store.error;
     if (!store.targetWorktreePath) {
@@ -117,6 +123,7 @@ export function useWorkbench(store: Store, api: GanderApi): Workbench {
 
   /** Register a repository from a folder on disk, and open its checkout. `repoId` names the one the reviewer is being asked to locate. */
   async function chooseRepo(repoId?: string): Promise<void> {
+    modeGeneration++;
     if (!await store.chooseLocalRepo(repoId)) return;
     const contextError = store.error;
     if (!store.targetWorktreePath) {
@@ -127,6 +134,7 @@ export function useWorkbench(store: Store, api: GanderApi): Workbench {
   }
 
   async function removeRepo(repoId: string): Promise<void> {
+    modeGeneration++;
     await store.removeRepo(repoId);
     activeMode.value = "explorer";
     const next = store.repos[0];
@@ -134,6 +142,7 @@ export function useWorkbench(store: Store, api: GanderApi): Workbench {
   }
 
   async function selectWorktree(path: string): Promise<void> {
+    modeGeneration++;
     const nextMode = activeMode.value === "changes" ? "changes" : "explorer";
     await store.openLocal(path);
     if (store.error) return;
@@ -142,6 +151,7 @@ export function useWorkbench(store: Store, api: GanderApi): Workbench {
   }
 
   async function selectMode(mode: WorkbenchMode): Promise<void> {
+    modeGeneration++;
     if (mode === "settings") {
       openSettings();
       return;
@@ -163,13 +173,14 @@ export function useWorkbench(store: Store, api: GanderApi): Workbench {
   }
 
   async function openPr(prNumber: number): Promise<void> {
+    modeGeneration++;
     activeMode.value = "pulls";
     await store.openPr(prNumber);
   }
 
   /** What the window opens with: the target named on the command line, or the last repository. */
   async function start(): Promise<void> {
-    await refreshConnectionState();
+    void refreshConnectionState();
     await store.loadRepos();
 
     const target = await api.initialTarget();

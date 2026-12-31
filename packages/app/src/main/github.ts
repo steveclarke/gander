@@ -205,7 +205,7 @@ function restInboxBudget(apiUrl: string, token: string): RestInboxBudget {
   return state;
 }
 
-export async function listOpenPrs(repoId: string, token: string, fetchImpl: typeof fetch = fetch, conditional = false): Promise<PrSummary[]> {
+export async function listOpenPrs(repoId: string, token: string, fetchImpl: typeof fetch = fetch, conditional = false, includeOwnerNames = true): Promise<PrSummary[]> {
   const headers = githubHeaders(token);
   const apiUrl = githubApiUrl();
   const budget = conditional ? restInboxBudget(apiUrl, token) : null;
@@ -244,7 +244,7 @@ export async function listOpenPrs(repoId: string, token: string, fetchImpl: type
     page += 1;
   }
   const owners = all.map((pr) => pr.assignees?.[0] ?? pr.user ?? null);
-  const names = await lookupOwnerNames(owners, repoId, apiUrl, token, fetchImpl);
+  const names = includeOwnerNames ? await lookupOwnerNames(owners, repoId, apiUrl, token, fetchImpl) : new Map<string, string>();
   return all.map((p, index) => {
     const owner = owners[index];
     return {
@@ -341,7 +341,7 @@ const inboxRequests = z.object({
   nodes: z.array(z.object({ requestedReviewer: z.object({ login: z.string().optional() }).nullable() })),
 });
 export const InboxGithubPrSchema = z.object({
-  id: z.string(), number: z.number().int(), title: z.string(),
+  id: z.string(), number: z.number().int(), title: z.string(), body: z.string().optional(),
   headRefOid: z.string(), baseRefOid: z.string(), headRefName: z.string(), baseRefName: z.string(),
   state: z.enum(["OPEN", "CLOSED", "MERGED"]), isDraft: z.boolean(), updatedAt: z.string(),
   author: z.object({ login: z.string(), __typename: z.string(), name: z.string().nullable().optional(), avatarUrl: z.string().optional() }).nullable(),
@@ -364,7 +364,7 @@ export interface GithubInboxListing {
   rate: GithubInboxRate | null;
 }
 
-const inboxFields = `id number title headRefOid baseRefOid headRefName baseRefName state isDraft updatedAt
+const inboxFields = `id number title body headRefOid baseRefOid headRefName baseRefName state isDraft updatedAt
   author { login __typename avatarUrl ... on User { name } }
   assignees(first: 1) { nodes { login name avatarUrl } }
   reviewRequests(first: 20) { pageInfo { hasNextPage endCursor } nodes { requestedReviewer { ... on User { login } ... on Team { slug } } } }

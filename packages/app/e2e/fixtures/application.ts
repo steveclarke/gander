@@ -40,6 +40,21 @@ export class GanderApplication {
     return this;
   }
 
+  prepared(repoId: string, number: number): boolean {
+    const key = `${repoId}#${number}`;
+    return this.output.some(chunk => chunk.includes(`"stage":"prepare.end","key":"${key}"`));
+  }
+
+  async residentMemoryMb(): Promise<number> {
+    if (!this.electronApp) throw new Error("Gander has not been launched");
+    return this.electronApp.evaluate(({ app }) => app.getAppMetrics().reduce((total, process) => total + process.memory.workingSetSize, 0) / 1024);
+  }
+
+  async requestQuit(): Promise<void> {
+    if (!this.electronApp) throw new Error("Gander has not been launched");
+    await this.electronApp.evaluate(({ app }) => app.quit());
+  }
+
   async isVisible(): Promise<boolean> {
     if (!this.electronApp) throw new Error("Gander has not been launched");
     return this.electronApp.evaluate(({ BrowserWindow }) => (
@@ -60,7 +75,7 @@ export class GanderApplication {
     const child = app.process();
     child.stdout?.on("data", (chunk: Buffer | string) => {
       this.output.push(`[stdout] ${chunk.toString()}`);
-      if (this.environment.GANDER_TRACE_FINISH === "1") process.stdout.write(chunk);
+      if (process.env.GANDER_TRACE_FINISH === "1") process.stdout.write(chunk);
     });
     child.stderr?.on("data", (chunk: Buffer | string) => this.output.push(`[stderr] ${chunk.toString()}`));
   }
@@ -71,6 +86,7 @@ export class GanderApplication {
     if (!app) return;
     this.electronApp = null;
     this.currentPage = null;
+    if (page?.isClosed() || app.process().exitCode !== null) return;
 
     if (failed) {
       if (page && !page.isClosed()) {

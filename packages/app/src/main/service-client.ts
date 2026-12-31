@@ -85,6 +85,7 @@ async function describeFailure(res: Response, method: string, baseUrl: string, p
 export function createServiceClient(connection: Connection): ServiceClient {
   let checkedConnection: { url: string; status: ServiceStatus } | null = null;
   let recoveryGeneration = 0;
+  let pendingStatus: { url: string; result: Promise<ServiceStatus> } | null = null;
   const reviewsReadSinceRecovery = new Set<string>();
   const reviewKey = (repoId: string, prNumber: number): string => `${repoId}#${prNumber}`;
 
@@ -103,7 +104,12 @@ export function createServiceClient(connection: Connection): ServiceClient {
 
   async function serviceStatus(): Promise<ServiceStatus> {
     const { url } = connection();
-    return recordStatus(url, await checkServiceStatus(url));
+    if (pendingStatus?.url === url) return pendingStatus.result;
+    const result = checkServiceStatus(url).then(status => recordStatus(url, status)).finally(() => {
+      if (pendingStatus?.result === result) pendingStatus = null;
+    });
+    pendingStatus = { url, result };
+    return result;
   }
 
   async function ensureCompatible(baseUrl: string, method: string): Promise<Extract<ServiceStatus, { state: "connected" | "newer" }>> {

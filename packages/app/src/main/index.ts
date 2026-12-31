@@ -1,6 +1,6 @@
 import { finishTrace } from "./finish-trace.js";
 import { Inbox } from "./inbox.js";
-import type { FinishInboxRequest, FinishInboxResult, InboxKey, InboxRefresh } from "../inbox.js";
+import type { FinishInboxRequest, FinishInboxResult, InboxKey, InboxPreview, InboxRefresh } from "../inbox.js";
 import type { FileCheckoff, PrFile } from "@gander/shared";
 import { randomUUID } from "node:crypto";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, type WebContents } from "electron";
@@ -43,6 +43,7 @@ const debugPort = process.env.GANDER_DEBUG_PORT;
 if (debugPort && !app.isPackaged) app.commandLine.appendSwitch("remote-debugging-port", debugPort);
 
 let zoomController: ZoomController;
+const pendingFinishes = new Map<number, Promise<unknown>>();
 const localWatchers = new Map<number, LocalViewWatcher>();
 const localViews = new Map<number, LocalView>();
 const localOpenGenerations = new Map<number, number>();
@@ -142,8 +143,11 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
   });
 
   const inbox = new Inbox({
-    repos: () => cfg.repos, connection: repoId => resolveServiceConnection(cfg, repoId),
-    token: githubToken, git, open: (key, revision, prepared) => viewOnServer(key.repoId, reviewer => reviewer.openVerifiedPr(key.repoId, key.prNumber, revision, prepared)), cachePath: join(app.getPath("userData"), "inbox-candidates.json"),
+    repos: () => cfg.repos, connection: repoId => resolveServiceConnection(cfg, repoId), serviceClient: repoId => routing(repoId).service,
+    token: githubToken, git, open: (key, revision, prepared, summary, viewer, stackPrs) => {
+      if (viewer) activeAccount = { login: viewer, apiUrl: githubApiUrl() };
+      return viewOnServer(key.repoId, reviewer => reviewer.openVerifiedPr(key.repoId, key.prNumber, revision, prepared, summary, stackPrs));
+    }, cachePath: join(app.getPath("userData"), "inbox-candidates.json"),
     terminal: async (key, pr, closedAs) => {
       const { reviewer, sessionId, serverKey } = routing(key.repoId);
       const view = await reviewer.retainedTerminalPr(key.repoId, pr, closedAs);
@@ -154,6 +158,10 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     },
   });
   let inboxActive = false;
+  if (launchTarget === null && cfg.repos.length) {
+    inboxActive = true;
+    void inbox.refresh().catch(error => console.warn("Inbox refresh failed", String(error)));
+  }
   function refreshInboxAfterWrite() {
     if (!inboxActive) return;
     inbox.invalidate();
@@ -295,7 +303,7 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     return view;
   }
   ipcMain.handle("gander:openPr", (event, repoId: string, n: number) => openReview(event.sender.id, repoId, n));
-  ipcMain.handle("gander:inboxSnapshot", () => { inboxActive = true; return inbox.snapshot(); });
+  ipcMain.handle("gander:inboxSnapshot", () => { inboxActive = true; return inbox.hydrate().catch(() => inbox.snapshot()); });
   ipcMain.handle("gander:refreshInbox", (_event, kind?: InboxRefresh) => { inboxActive = true; return inbox.refresh(kind); });
   function recordInboxOpen(senderId: number, generation: number, key: InboxKey, scope?: string) {
     if (localOpenGenerations.get(senderId) !== generation) return;
@@ -304,41 +312,61 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     saveConfig(cfg);
     inbox.prepareAfter(scope, key);
   }
-  ipcMain.handle("gander:openInboxPr", async (event, key: InboxKey, scope?: string) => {
+  function sendInboxPreview(sender: WebContents, generation: number, previewId?: number) {
+    return ({ key, view }: InboxPreview) => {
+      if (previewId === undefined || sender.isDestroyed() || localOpenGenerations.get(sender.id) !== generation) return;
+      const { reviewer, sessionId, serverKey } = routing(key.repoId);
+      const cached = reviewer.cachedPr(key.repoId, key.prNumber);
+      const saved = cached && !cached.closedAs && (cached.reviewHeadSha ?? cached.pr.headSha) === view.pr.headSha && cached.pr.baseSha === view.pr.baseSha ? cached : view;
+      sender.send("gander:inboxPreview", previewId, { key, view: { ...saved, serviceStateFresh: false, reviewSessionId: sessionId, reviewServerKey: serverKey } });
+    };
+  }
+  ipcMain.handle("gander:openInboxPr", async (event, key: InboxKey, scope?: string, previewId?: number) => {
     inboxActive = true;
     const generation = nextLocalOpenGeneration(event.sender.id);
-    const view = await inbox.openPr(key);
+    const view = await inbox.openPr(key, sendInboxPreview(event.sender, generation, previewId));
     recordInboxOpen(event.sender.id, generation, key, scope);
     return view;
   });
-  ipcMain.handle("gander:openInboxCandidate", async (event, scope?: string, after?: InboxKey) => {
+  ipcMain.handle("gander:openInboxCandidate", async (event, scope?: string, after?: InboxKey, previewId?: number) => {
     inboxActive = true;
     const generation = nextLocalOpenGeneration(event.sender.id);
-    const result = await inbox.openCandidate({ scope, after });
+    const result = await inbox.openCandidate({ scope, after }, sendInboxPreview(event.sender, generation, previewId));
     if (result) recordInboxOpen(event.sender.id, generation, result.key, scope);
     return result;
   });
-  ipcMain.handle("gander:finishInbox", async (event, request: FinishInboxRequest): Promise<FinishInboxResult> => {
+  ipcMain.handle("gander:finishInbox", async (event, request: FinishInboxRequest, previewId?: number): Promise<FinishInboxResult> => {
     const { key, scope } = request;
     const traceKey = `${key.repoId}#${key.prNumber}`;
     finishTrace("ipc.start", traceKey);
     const generation = nextLocalOpenGeneration(event.sender.id);
-    const { result: finished } = await withReviewSession(routing, key.repoId,
+    const senderId = event.sender.id;
+    if (pendingFinishes.has(senderId)) throw new Error("A review is already being finished.");
+    const write = withReviewSession(routing, key.repoId,
       reviewer => reviewer.finishReview(request), requireSession(request.reviewSessionId));
+    pendingFinishes.set(senderId, write);
+    // Start the next live check and preview while the current review is being saved.
+    // The next view remains read only until both operations have succeeded.
+    const approved = write.then(() => {
+      if (localOpenGenerations.get(senderId) !== generation) throw new Error("Next review superseded.");
+    });
+    // The candidate search can take longer than the write. Attach a rejection handler
+    // immediately; opening still awaits its actual result.
+    void approved.catch(() => {});
+    const nextRead = inbox.openCandidate({ scope, after: key }, sendInboxPreview(event.sender, generation, previewId), approved)
+      .then(next => ({ next }), error => ({ next: null, nextError: (error as Error).message }));
+    let finished;
+    try { ({ result: finished } = await write); }
+    finally { pendingFinishes.delete(senderId); }
     finishTrace("ipc.finish.end", traceKey);
     if (finished) inbox.applyEntry(finished);
     else if (request.files.length === 0) inbox.applyLegacyFinish(key, request.headSha, request.baseSha);
-    if (localOpenGenerations.get(event.sender.id) !== generation) return { finished, next: null };
-    try {
-      finishTrace("ipc.next.start", traceKey);
-      const next = await inbox.openCandidate({ scope, after: key });
-      finishTrace("ipc.next.end", traceKey, { next: next && `${next.key.repoId}#${next.key.prNumber}`, files: next?.view.files.length });
-      if (next) recordInboxOpen(event.sender.id, generation, next.key, scope);
-      finishTrace("ipc.send", traceKey);
-      return { finished, next };
-    } catch (error) {
-      return { finished, next: null, nextError: (error as Error).message };
-    }
+    void inbox.refresh("service").catch(error => console.warn("Inbox refresh failed", String(error)));
+    if (localOpenGenerations.get(senderId) !== generation) return { finished, next: null };
+    const result = await nextRead;
+    if (result.next) recordInboxOpen(senderId, generation, result.next.key, scope);
+    finishTrace("ipc.send", traceKey);
+    return { finished, ...result };
   });
   ipcMain.handle("gander:refreshPr", async (_e, repoId: string, n: number, sessionId?: string) => viewOnServer(repoId, (reviewer) => reviewer.refreshPr(repoId, n), sessionId));
   ipcMain.handle("gander:setChecked", async (_e, repoId: string, n: number, path: string, checked: boolean, sessionId: string, displayed?: PrFile[]) => checkOnServer(repoId, (reviewer) => reviewer.setChecked(repoId, n, path, checked, displayed), requireSession(sessionId)));
@@ -538,6 +566,12 @@ async function createWindow(cfg: GanderConfig): Promise<void> {
   // reviewed files — so a window this preload is attached to must never be allowed to
   // navigate away or spawn a same-preload child window. Electron would otherwise carry the
   // `window.gander` bridge (git + GitHub + service client) to whatever page loads next.
+  win.on("close", event => {
+    const pending = pendingFinishes.get(win.webContents.id);
+    if (!pending) return;
+    event.preventDefault();
+    void pending.then(() => { if (!win.isDestroyed()) win.close(); }, () => {});
+  });
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith("http://") || url.startsWith("https://")) void shell.openExternal(url);
     return { action: "deny" };
@@ -615,5 +649,10 @@ app.whenReady().then(async () => {
     // Losing the socket costs `bin/gander`, not the app. Reviewing by hand still works.
     console.error(`Could not listen for open requests: ${(err as Error).message}`);
   }
+});
+app.on("before-quit", event => {
+  if (!pendingFinishes.size) return;
+  event.preventDefault();
+  void Promise.all([...pendingFinishes.values()]).then(() => app.quit(), () => {});
 });
 app.on("window-all-closed", () => app.quit());
