@@ -45,8 +45,11 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
   // The half-typed jump is about what is on screen right now, so changing the surface,
   // changing which pull request is open, or hiding the tree all retire it.
   watch(
-    [surface.mode, () => `${store.currentRepoId ?? ""}#${store.view?.pr.number ?? ""}`, surface.treeVisible],
-    () => treeJump.cancel(),
+    [surface.mode, () => JSON.stringify([store.view?.reviewServerKey, store.currentRepoId, store.view?.pr.number]), surface.treeVisible],
+    ([, identity], [, previousIdentity]) => {
+      treeJump.cancel();
+      if (identity !== previousIdentity) cursor.value = store.selectedPath;
+    },
   );
 
   function isTyping(target: HTMLElement | null): boolean {
@@ -174,7 +177,12 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
   function onKey(event: KeyboardEvent): void {
     if (event.isComposing || isTyping(event.target as HTMLElement | null)) return;
     if (event.key === " " && (event.target as HTMLElement | null)?.closest("[role=checkbox]")) return;
-    if ((event.target as HTMLElement | null)?.closest(".review-inbox") && ["j", "k", "ArrowDown", "ArrowUp"].includes(event.key)) return;
+    if ((event.target as HTMLElement | null)?.closest(".review-inbox")) {
+      // Native button activation opens the focused inbox row. File review commands
+      // belong to the tree or diff, never to the queue that changes the review.
+      if ([" ", "Enter", "j", "k", "ArrowDown", "ArrowUp"].includes(event.key)) return;
+      if (["m", "c", "J", "K", "f"].includes(event.key)) { event.preventDefault(); event.stopPropagation(); return; }
+    }
     if (event.repeat && event.key === "f") return;
     if (treeJump.active.value && treeJump.handleKey(event)) {
       event.preventDefault();

@@ -143,6 +143,11 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
   const inbox = new Inbox({
     repos: () => cfg.repos, connection: repoId => resolveServiceConnection(cfg, repoId),
     token: githubToken, git, open: (key, revision) => viewOnServer(key.repoId, reviewer => reviewer.openVerifiedPr(key.repoId, key.prNumber, revision)), cachePath: join(app.getPath("userData"), "inbox-candidates.json"),
+    terminal: (key, pr, closedAs) => {
+      const { reviewer, sessionId, serverKey } = routing(key.repoId);
+      const cached = reviewer.cachedPr(key.repoId, key.prNumber);
+      return { ...(cached ?? { pr, files: [], notes: [] }), closedAs, serviceStateFresh: false, reviewSessionId: sessionId, reviewServerKey: serverKey };
+    },
     changed: snapshot => {
       for (const window of BrowserWindow.getAllWindows()) window.webContents.send("gander:inboxChanged", snapshot);
     },

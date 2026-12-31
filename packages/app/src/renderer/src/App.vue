@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, shallowRef, watch } from "vue";
 import { X } from "@lucide/vue";
-import type { InboxKey, InboxSnapshot } from "../../inbox.js";
+import type { InboxKey, InboxRow, InboxSnapshot } from "../../inbox.js";
 import ReviewFooter from "./components/ReviewFooter.vue";
 import ReviewInbox from "./components/ReviewInbox.vue";
 import { api } from "./api.js";
@@ -57,7 +57,7 @@ const inbox = shallowRef<InboxSnapshot | null>(null);
 const scope = ref<string | null>(null);
 const expanded = ref(false);
 const projectPicker = ref<InstanceType<typeof TargetBar> | null>(null);
-const selectedInboxKey = computed<InboxKey | null>(() => store.currentRepoId && store.view ? { repoId: store.currentRepoId, prNumber: store.view.pr.number } : null);
+const selectedInboxKey = computed<InboxKey | null>(() => store.inboxPreview?.key ?? (store.currentRepoId && store.view ? { repoId: store.currentRepoId, prNumber: store.view.pr.number } : null));
 function applyInbox(snapshot: InboxSnapshot): void {
   if (inbox.value && snapshot.sequence < inbox.value.sequence) return;
   const previous = inbox.value?.rows.find(row => row.repoId === store.currentRepoId && row.prNumber === store.view?.pr.number);
@@ -76,9 +76,10 @@ async function selectScope(repoId: string | null): Promise<void> {
   scope.value = repoId;
   if (!store.view) await store.openInbox(undefined, repoId ?? undefined);
 }
-async function selectInbox(key: InboxKey): Promise<void> {
-  await store.openInbox(key);
-  if (store.currentRepoId === key.repoId && store.view?.pr.number === key.prNumber) expanded.value = false;
+async function selectInbox(row: InboxRow): Promise<void> {
+  const key = { repoId: row.repoId, prNumber: row.prNumber };
+  expanded.value = false;
+  await store.openInbox(key, undefined, undefined, row.pr);
 }
 const selectedRow = computed(() => inbox.value?.rows.find(row => row.repoId === selectedInboxKey.value?.repoId && row.prNumber === selectedInboxKey.value.prNumber));
 const readyNext = computed(() => inbox.value?.rows.some(row => row.needsYou && (!scope.value || row.repoId === scope.value) && row !== selectedRow.value));
@@ -104,23 +105,24 @@ const finishDetail = computed(() => {
   if (store.view.files.some(file => !file.checked)) return "Review remaining files";
   return "";
 });
-const finishDisabled = computed(() => !store.view || store.busy || store.writingReview ||
+const finishDisabled = computed(() => !store.view || store.busy || store.openingPrNumber !== null || store.writingReview ||
   (finishedCurrent.value && !readyNext.value && !store.error) ||
   (store.view.notes.some(note => note.state === "addressed") ? false : !!finishDetail.value && !finishedCurrent.value));
 async function finishReview(): Promise<void> {
+  if (store.openingPrNumber !== null) return;
   if (noteDraft.value || store.view?.notes.some(note => note.state === "addressed")) { drawerOpen.value = true; return; }
   if (finishDisabled.value || !store.view || !selectedInboxKey.value || !store.view.reviewSessionId) return;
+  expanded.value = false;
   const key = selectedInboxKey.value;
   const current = reviewKey.value;
-  if (finishedCurrent.value) { await store.openInbox(undefined, scope.value ?? undefined, key); return; }
+  if (finishedCurrent.value || store.view.closedAs) { await store.openInbox(undefined, scope.value ?? undefined, key); return; }
   const view = store.view;
   const version = selectedRow.value?.review?.reviewVersion ?? 0;
   const request = { key, reviewSessionId: view.reviewSessionId!, headSha: view.reviewHeadSha ?? view.pr.headSha, baseSha: view.pr.baseSha,
     reviewVersion: version, handoffRevision: selectedRow.value?.review?.handoffState.revision ?? 0, notes: JSON.parse(JSON.stringify(view.notes)), scope: scope.value ?? undefined, files: JSON.parse(JSON.stringify(view.files)) };
   if (await store.finishInbox(request)) {
     if (current) completed.value = { key: current, headSha: request.headSha, baseSha: request.baseSha, handoffRevision: request.handoffRevision };
-    expanded.value = false;
-  } else {
+  } else if (reviewKey.value === current) {
     await store.refresh();
     void refreshInbox();
   }

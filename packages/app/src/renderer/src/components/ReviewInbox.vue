@@ -7,7 +7,7 @@ import { compactInboxWidth, fullInboxWidth } from "../layout.js";
 import type { InboxKey, InboxRow, InboxSnapshot } from "../../../inbox.js";
 
 const props = defineProps<{ snapshot: InboxSnapshot | null; scope: string | null; selected: InboxKey | null; expanded: boolean; serviceUnavailable?: boolean; closedAs?: "merged" | "closed" }>();
-const emit = defineEmits<{ select: [key: InboxKey]; toggle: []; refresh: [] }>();
+const emit = defineEmits<{ select: [row: InboxRow]; toggle: []; refresh: [] }>();
 const readyOnly = ref(false);
 const pointer = ref(false);
 let explicitRefresh = false;
@@ -78,7 +78,7 @@ async function release(): Promise<void> {
   if (replacement && list.value) list.value.scrollTop = replacement.offsetTop - offset;
 }
 function select(row: InboxRow): void {
-  emit("select", { repoId: row.repoId, prNumber: row.prNumber });
+  emit("select", row);
   frozen.value = null;
 }
 function onFocusOut(event: FocusEvent): void {

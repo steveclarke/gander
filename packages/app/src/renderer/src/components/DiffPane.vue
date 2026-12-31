@@ -24,6 +24,7 @@ const view = ref<"diff" | "full" | "since">("diff");
 // round trip to the service and only the delta tab needs it.
 const snapshot = ref<string | null>(null);
 const snapshotFor = ref<string | null>(null);
+let snapshotRequest = 0;
 const imagePreview = shallowRef<ImagePreview | null>(null);
 const imageLoading = shallowRef(false);
 const imageError = shallowRef<string | null>(null);
@@ -69,9 +70,15 @@ const headLabel = computed(() => props.store.localView ? "Working tree" : "Head"
 const baseBinary = computed(() => current.value !== null && current.value.baseContent === null && current.value.baseHash !== null);
 const headBinary = computed(() => current.value !== null && current.value.headContent === null && current.value.headHash !== null);
 const isBinary = computed(() => baseBinary.value || headBinary.value);
+const contextKey = computed(() => JSON.stringify([props.store.view?.reviewServerKey, props.store.view?.reviewSessionId, props.store.currentRepoId, props.store.view?.pr.number, props.store.localView?.worktree.path]));
+const snapshotKey = computed(() => {
+  const file = currentReviewFile.value;
+  return file ? JSON.stringify([contextKey.value, file.path, file.checkoff?.baseHash, file.checkoff?.headHash, file.checkoff?.checkedAt]) : null;
+});
+watch(contextKey, () => { pendingReveal.value = null; });
 const imageKey = computed(() => {
   const file = current.value;
-  return file && isBinary.value ? `${file.path}#${file.baseHash ?? ""}#${file.headHash ?? ""}` : null;
+  return file && isBinary.value ? JSON.stringify([contextKey.value, file.path, file.baseHash, file.headHash]) : null;
 });
 
 /** The editor holding the head revision: the diff editor's right-hand side, or the full file. */
@@ -148,7 +155,7 @@ function render(): void {
   dispose();
   const file = current.value;
   if (!file || isBinary.value) return; // no `host` element in the DOM for a binary file — see template
-  if (!host.value) return;
+  if (!host.value || (view.value === "since" && snapshotFor.value !== snapshotKey.value)) return;
   const lang = languageForPath(file.path);
   if (view.value === "full") {
     const model = monaco.editor.createModel(file.headContent ?? "", lang);
@@ -205,21 +212,22 @@ const renderKey = computed(() => {
   // The delta tab renders the snapshot, which arrives a round trip after the tab is
   // clicked. Holding the key back until it is in hand avoids building the diff against
   // an empty original first, which reads as the whole file having been added.
-  if (view.value === "since" && snapshotFor.value !== file.path) return null;
-  return `${props.store.currentRepoId ?? ""}#${props.store.view?.pr.number ?? ""}#${file.path}#${file.baseHash ?? ""}#${file.headHash ?? ""}#${view.value}#${snapshotFor.value ?? ""}`;
+  if (view.value === "since" && snapshotFor.value !== snapshotKey.value) return null;
+  return JSON.stringify([contextKey.value, file.path, file.baseHash, file.headHash, view.value, snapshotFor.value]);
 });
 
-// Fetch the snapshot when the delta tab is opened, once per file.
-watch([() => current.value?.path, view], async ([path]) => {
-  if (view.value !== "since" || !path) return;
-  if (snapshotFor.value === path) return;
-  if (isBinary.value) {
+// The saved blob belongs to a specific review and checkoff, even when paths coincide.
+watch([snapshotKey, view], async ([key]) => {
+  const request = ++snapshotRequest;
+  if (snapshotFor.value !== key) {
     snapshot.value = null;
-    snapshotFor.value = path;
-    return;
+    snapshotFor.value = null;
   }
-  snapshot.value = await props.store.reviewedSnapshot(path);
-  snapshotFor.value = path;
+  if (view.value !== "since" || !key || !current.value || snapshotFor.value === key) return;
+  const saved = isBinary.value ? null : await props.store.reviewedSnapshot(current.value.path);
+  if (request !== snapshotRequest || key !== snapshotKey.value || view.value !== "since") return;
+  snapshot.value = saved;
+  snapshotFor.value = key;
 }, { immediate: true });
 
 // A file that has not moved since review has nothing to show here; fall back rather

@@ -31,10 +31,11 @@ const emit = defineEmits<{
 }>();
 
 const diffPane = ref<InstanceType<typeof DiffPane> | null>(null);
+const displayPr = computed(() => props.store.inboxPreview?.pr ?? props.store.view?.pr ?? null);
 const owner = ref<PrOwner | null>(null);
-const reviewIdentity = computed(() => `${props.store.currentRepoId ?? ""}#${props.store.view?.pr.number ?? ""}`);
+const reviewIdentity = computed(() => `${props.store.currentRepoId ?? ""}#${displayPr.value?.number ?? ""}`);
 watch([reviewIdentity, () => props.inboxRow?.pr.owner], ([identity, rowOwner], previous) => {
-  if (identity !== previous?.[0]) owner.value = rowOwner ?? props.store.view?.pr.owner ?? null;
+  if (identity !== previous?.[0]) owner.value = rowOwner ?? displayPr.value?.owner ?? null;
   else if (!owner.value && rowOwner) owner.value = rowOwner;
 }, { immediate: true });
 const noteCount = computed(() => props.store.view?.notes.length ?? 0);
@@ -55,31 +56,32 @@ defineExpose({
 </script>
 
 <template>
-  <header v-if="store.view && store.currentRepoId === store.targetRepoId" class="context-toolbar review-context">
+  <header v-if="displayPr && store.currentRepoId === store.targetRepoId" class="context-toolbar review-context">
     <div class="context-title">
-      <div class="context-top"><span>{{ repoName }} #{{ store.view.pr.number }}</span><span v-if="store.view.pr.stack"><StackPosition :position="store.view.pr.stack.position" :size="store.view.pr.stack.size" /></span></div>
-      <button class="review-title" popovertarget="full-pr-title" :title="store.view.pr.title">{{ store.view.pr.title }}</button>
-      <div id="full-pr-title" popover="auto" class="full-pr-title">{{ store.view.pr.title }}</div>
+      <div class="context-top"><span>{{ repoName }} #{{ displayPr.number }}</span><span v-if="displayPr.stack"><StackPosition :position="displayPr.stack.position" :size="displayPr.stack.size" /></span></div>
+      <button class="review-title" popovertarget="full-pr-title" :title="displayPr.title">{{ displayPr.title }}</button>
+      <div id="full-pr-title" popover="auto" class="full-pr-title">{{ displayPr.title }}</div>
       <div class="review-meta">
         <span v-if="owner" class="review-owner">{{ owner.name }}</span>
-        <span v-if="store.view.closedAs" role="status">{{ store.view.closedAs === "merged" ? "Merged" : "Closed" }}</span>
+        <span v-if="store.view?.closedAs" role="status">{{ store.view?.closedAs === "merged" ? "Merged" : "Closed" }}</span>
         <span v-else-if="inboxRow" :title="[inboxRow.review?.handoffState.handoff?.by, inboxRow.review?.handoffState.handoff?.at, inboxRow.review?.handoffState.handoff?.message].filter(Boolean).join(' · ')">{{ inboxRow.reason }}</span>
         <span v-if="inboxRow?.checks === 'FAILURE' || inboxRow?.checks === 'ERROR'" class="failed">Checks failed</span>
         <span v-else-if="inboxRow?.checks === 'PENDING'">Checks running</span>
         <span v-else-if="inboxRow?.checks === 'SUCCESS'">Checks passed</span>
-        <span class="progress">{{ store.progress().done }}/{{ store.progress().total }} reviewed</span>
-        <a v-if="store.currentRepoId" class="pr-link" :href="`https://github.com/${store.currentRepoId}/pull/${store.view.pr.number}`" target="_blank" rel="noopener">GitHub</a>
+        <span v-if="store.view" class="progress">{{ store.progress().done }}/{{ store.progress().total }} reviewed</span>
+        <a v-if="store.currentRepoId" class="pr-link" :href="`https://github.com/${store.currentRepoId}/pull/${displayPr.number}`" target="_blank" rel="noopener">GitHub</a>
       </div>
     </div>
     <div class="review-actions">
-      <button :disabled="store.openingPrNumber !== null || store.view.serviceStateFresh === false || store.view.diffOutdated" aria-label="Add note (N)" title="Add note (N)" @click="emit('addNote')"><Plus :size="14" /> Note</button>
-      <button aria-label="Notes" :title="`Notes (${noteCount})`" @click="emit('update:drawerOpen', !drawerOpen)"><MessageSquare :size="15" /> Notes <span v-if="noteCount">{{ noteCount }}</span></button>
+      <button :disabled="!store.view || store.openingPrNumber !== null || store.view?.serviceStateFresh === false || store.view?.diffOutdated" aria-label="Add note (N)" title="Add note (N)" @click="emit('addNote')"><Plus :size="14" /> Note</button>
+      <button :disabled="!store.view || store.openingPrNumber !== null" aria-label="Notes" :title="`Notes (${noteCount})`" @click="emit('update:drawerOpen', !drawerOpen)"><MessageSquare :size="15" /> Notes <span v-if="noteCount">{{ noteCount }}</span></button>
       <button :disabled="store.busy" aria-label="Fetch origin" title="Fetch origin" @click="store.fetchNow()"><RefreshCw :size="14" :class="{spin: store.busy}" /></button>
 
     </div>
   </header>
   <section class="work-surface">
-    <p v-if="store.busy && !store.view" class="empty"><span class="spinner spin" />Opening pull request…</p>
+    <p v-if="(store.busy || store.openingPrNumber !== null) && !store.view" class="empty"><span class="spinner spin" />Opening pull request…</p>
+    <EmptyState v-else-if="store.inboxPreview && !store.view" title="Pull request unavailable" detail="Select it again to retry." />
     <EmptyState v-else-if="inboxEmpty && store.repos.length" title="No review open" detail="Choose a pull request from the list." />
     <EmptyState
       v-else-if="!store.targetRepoId"
@@ -93,6 +95,7 @@ defineExpose({
       title="Select a pull request"
       detail="Choose a pull request or stack from the sidebar to begin reviewing."
     />
+    <EmptyState v-else-if="store.view.closedAs && !store.view.files.length" :title="store.view.closedAs === 'merged' ? 'Merged pull request' : 'Closed pull request'" detail="No saved diff is available in this session." />
     <div v-else class="review-body">
       <div class="workspace" :class="notesDock">
       <DiffPane ref="diffPane" :store="store" :editor-settings="editorSettings" class="diff" @add-note="emit('addNote', $event)" />

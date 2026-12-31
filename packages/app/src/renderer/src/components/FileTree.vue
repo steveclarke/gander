@@ -68,7 +68,7 @@ function dirAriaChecked(node: TreeNode & { type: "dir" }): boolean | "mixed" {
 // Directory paths carry no PR identity, and `store.openPr` reassigns `view` in one step
 // (never through a null in between), so switching PRs within the same repo never unmounts
 // this component. Clear stale collapse state whenever the reviewed PR changes.
-const prIdentity = computed(() => `${props.store.currentRepoId ?? ""}#${props.store.view?.pr.number ?? props.store.localView?.worktree.path ?? ""}`);
+const prIdentity = computed(() => JSON.stringify([props.store.view?.reviewServerKey, props.store.currentRepoId, props.store.view?.pr.number, props.store.localView?.worktree.path]));
 watch(prIdentity, () => { if (depth.value === 0) collapsedDirs.clear(); });
 
 function checkDir(node: TreeNode & { type: "dir" }) {

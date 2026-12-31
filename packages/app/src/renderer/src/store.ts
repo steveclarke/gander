@@ -3,7 +3,7 @@ import type { NoteTarget } from "./selection.js";
 import { reactive, ref } from "vue";
 import { isUnreachableReason } from "@gander/shared";
 import { isReviewConnectionError, STALE_SERVICE_DATA_WRITE_ERROR, UNSAVED_CHANGE } from "../../service-errors.js";
-import type { ChangedFile, LocalFile, LocalFileEntry, LocalView, LocalWorktree, NoteState, OpenTarget, PrListItem, PrView, RepoEntry } from "@gander/shared";
+import type { ChangedFile, LocalFile, LocalFileEntry, LocalView, LocalWorktree, NoteState, OpenTarget, PrListItem, PrSummary, PrView, RepoEntry } from "@gander/shared";
 import type { GanderApi } from "./api.js";
 import type { GithubViewedSyncStatus, ImagePreview, ServiceStatus } from "../../api.js";
 import { parentDirectory } from "./paths.js";
@@ -30,6 +30,8 @@ export interface Store {
   /** Pull request the Pull Requests mode returns to after visiting a local worktree. */
   selectedPrNumber: number | null;
   openingPrNumber: number | null;
+  /** Immediate, non-authoritative navigation target while live verification runs. */
+  inboxPreview: { key: InboxKey; pr: PrSummary } | null;
   view: PrView | null;
   localView: LocalView | null;
   selectedPath: string | null;
@@ -65,7 +67,7 @@ export interface Store {
   openTarget(target: OpenTarget): Promise<void>;
   selectRepo(repoId: string): Promise<void>;
   openPr(prNumber: number): Promise<void>;
-  openInbox(key?: InboxKey, scope?: string, after?: InboxKey): Promise<void>;
+  openInbox(key?: InboxKey, scope?: string, after?: InboxKey, summary?: PrSummary): Promise<void>;
   leaveReview(): void;
   openLocal(path: string): Promise<void>;
   loadLocalDirectory(directory: string): Promise<void>;
@@ -115,6 +117,7 @@ export function createStore(api: GanderApi): Store {
   let localContextGeneration = 0;
   let checkoffGeneration = 0;
   let targetContextRequest = 0;
+  let contextsRepo: string | null = null;
   let serviceStatusRequest = 0;
   const busyActions = ref(0);
   const reviewWrites = ref(0);
@@ -159,6 +162,7 @@ export function createStore(api: GanderApi): Store {
     targetWorktreePath: null,
     selectedPrNumber: null,
     openingPrNumber: null,
+    inboxPreview: null,
     view: null,
     localView: null,
     selectedPath: null,
@@ -273,30 +277,68 @@ export function createStore(api: GanderApi): Store {
     },
     leaveReview() {
       localContextGeneration++;
+      store.openingPrNumber = null;
       store.view = null;
+      store.inboxPreview = null;
       store.selectedPrNumber = null;
       store.selectedPath = null;
     },
-    async openInbox(key, scope, after) {
+    async openInbox(key, scope, after, summary) {
+      if (key && summary) {
+        await userAction(() => guard(async () => {
+          const generation = ++localContextGeneration;
+          const sameReview = store.currentRepoId === key.repoId && store.view?.pr.number === key.prNumber;
+          const previousPath = sameReview ? store.selectedPath : null;
+          if (store.targetRepoId !== key.repoId) {
+            clearPrSource(true);
+            store.worktrees = [];
+            store.targetWorktreePath = null;
+          }
+          store.inboxPreview = { key, pr: summary };
+          store.currentRepoId = key.repoId;
+          store.targetRepoId = key.repoId;
+          store.selectedPrNumber = key.prNumber;
+          store.openingPrNumber = key.prNumber;
+          store.localView = null;
+          if (sameReview && store.view) store.view = { ...store.view, serviceStateFresh: false };
+          else { store.view = null; store.selectedPath = null; }
+          // Start the saved and authoritative reads together. Only the latter can
+          // unlock writes, and an older click must never replace the current one.
+          void api.cachedPr(key.repoId, key.prNumber).then(cached => {
+            if (!cached || generation !== localContextGeneration || store.openingPrNumber === null) return;
+            store.view = { ...cached, serviceStateFresh: false };
+            store.selectedPath = cached.files.find(file => file.path === previousPath)?.path ?? cached.files.find(file => !file.checked)?.path ?? cached.files[0]?.path ?? null;
+          }, () => { /* The verified read reports failures. */ });
+          try {
+            const view = await api.openInboxPr(key);
+            if (generation !== localContextGeneration) return;
+            const selected = store.selectedPath;
+            applyInboxView(key, view, selected);
+          } catch (error) {
+            if (generation === localContextGeneration) throw error;
+          } finally {
+            if (generation === localContextGeneration) store.openingPrNumber = null;
+          }
+        }));
+        return;
+      }
       await withBusy(() => guard(async () => {
         const generation = ++localContextGeneration;
-        store.openingPrNumber = key?.prNumber ?? null;
-        try {
-          const candidate = key ? { key, view: await api.openInboxPr(key) } : await api.openInboxCandidate(scope, after);
-          if (!candidate || generation !== localContextGeneration) return;
-          applyInboxView(candidate.key, candidate.view);
-        } finally {
-          if (generation === localContextGeneration) store.openingPrNumber = null;
-        }
+        store.inboxPreview = null;
+        store.openingPrNumber = null;
+        const candidate = key ? { key, view: await api.openInboxPr(key) } : await api.openInboxCandidate(scope, after);
+        if (!candidate || generation !== localContextGeneration) return;
+        applyInboxView(candidate.key, candidate.view);
       }));
     },
     async finishInbox(request) {
+      if (store.openingPrNumber !== null || store.view?.serviceStateFresh === false || store.writingReview) return false;
       let finished = false;
       await withBusy(() => guard(async () => {
         const generation = ++localContextGeneration;
         const result = await api.finishInbox(request);
-        if (generation !== localContextGeneration) return;
         finished = true;
+        if (generation !== localContextGeneration) return;
         if (result.next) applyInboxView(result.next.key, result.next.view);
         if (result.nextError) store.error = result.nextError;
       }));
@@ -370,6 +412,7 @@ export function createStore(api: GanderApi): Store {
       serviceStatusRequest++;
       store.openingPrNumber = null;
       store.view = null;
+      store.inboxPreview = null;
       store.selectedPrNumber = null;
       if (!store.localView) store.selectedPath = null;
       await withBusy(() => guard(async () => {
@@ -407,11 +450,13 @@ export function createStore(api: GanderApi): Store {
           applyLocalView(refreshed);
           await refreshExplorer();
         } else if (store.currentRepoId && store.view) {
+          if (store.view.closedAs && store.view.serviceStateFresh === false) return;
           const previousError = store.error;
           const generation = checkoffGeneration;
           const view = await currentReview((context) => api.refreshPr(context.repoId, context.prNumber, context.reviewSessionId));
           if (!view || generation !== checkoffGeneration) return;
           store.view = view;
+          if (view.serviceStateFresh !== false) store.inboxPreview = null;
           syncCurrentProgress();
           if (view.serviceStateFresh !== false && previousError !== null
             && store.error === previousError && isReviewConnectionError(previousError)) {
@@ -593,6 +638,7 @@ export function createStore(api: GanderApi): Store {
 
   function clearPrSource(loading: boolean): void {
     targetContextRequest++;
+    contextsRepo = null;
     store.prsSourceGeneration++;
     store.prs = [];
     store.prsLoading = loading;
@@ -602,6 +648,7 @@ export function createStore(api: GanderApi): Store {
   async function loadContexts(repoId: string): Promise<void> {
     if (store.targetRepoId !== repoId) return;
     const request = ++targetContextRequest;
+    contextsRepo = repoId;
     store.prsLoading = true;
     const [prs, worktrees] = await Promise.allSettled([api.listPrs(repoId), api.listWorktrees(repoId)]);
     if (request !== targetContextRequest || store.targetRepoId !== repoId) return;
@@ -656,20 +703,27 @@ export function createStore(api: GanderApi): Store {
     return currentReview(action).finally(() => { reviewWrites.value--; });
   }
 
-  function applyInboxView(selected: InboxKey, view: PrView): void {
+  function applyInboxView(selected: InboxKey, view: PrView, previousPath?: string | null): void {
+    const changedProject = store.targetRepoId !== selected.repoId;
+    const needsContexts = changedProject || contextsRepo !== selected.repoId || store.prsError !== null;
+    store.inboxPreview = null;
     store.targetRepoId = selected.repoId;
     store.currentRepoId = selected.repoId;
     store.selectedPrNumber = selected.prNumber;
     store.view = view;
     store.localView = null;
-    store.selectedPath = view.files.find(file => !file.checked)?.path ?? view.files[0]?.path ?? null;
+    store.selectedPath = view.files.find(file => file.path === previousPath)?.path ?? view.files.find(file => !file.checked)?.path ?? view.files[0]?.path ?? null;
     store.lastFetchAt = new Date().toISOString();
-    clearPrSource(true);
-    store.worktrees = [];
-    store.targetWorktreePath = null;
+    if (changedProject) {
+      clearPrSource(true);
+      store.worktrees = [];
+      store.targetWorktreePath = null;
+    }
     void guard(async () => {
-      await loadContexts(selected.repoId);
-      if (store.targetRepoId === selected.repoId) store.targetWorktreePath = preferredWorktreePath(selected.repoId);
+      if (needsContexts) {
+        await loadContexts(selected.repoId);
+        if (store.targetRepoId === selected.repoId) store.targetWorktreePath = preferredWorktreePath(selected.repoId);
+      }
       await store.checkService();
     });
   }
@@ -688,6 +742,7 @@ export function createStore(api: GanderApi): Store {
 
   /** Opens a pull request and lands the view on it, unless a later open superseded this one. */
   async function applyOpenedPr(repoId: string, prNumber: number, generation: number): Promise<void> {
+    store.inboxPreview = null;
     store.selectedPrNumber = prNumber;
     store.openingPrNumber = prNumber;
     let freshArrived = false;
@@ -739,6 +794,7 @@ export function createStore(api: GanderApi): Store {
 
   async function clearLoadedView(): Promise<void> {
     localContextGeneration++;
+    store.inboxPreview = null;
     store.openingPrNumber = null;
     localFileRequest++;
     await api.closeLocal();

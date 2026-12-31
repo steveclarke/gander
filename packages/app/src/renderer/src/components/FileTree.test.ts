@@ -38,6 +38,7 @@ function fakeStore(view: PrView): { store: Store; calls: Calls } {
     targetWorktreePath: null,
     selectedPrNumber: 1,
     openingPrNumber: null,
+    inboxPreview: null,
     view,
     localView: null,
     selectedPath: view.files[0]!.path,

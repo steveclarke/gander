@@ -383,20 +383,26 @@ export function createInboxCache(deps: InboxDeps) {
     }
   }
 
-  async function verify(key: InboxKey, eligibleOnly: boolean): Promise<{ pr: GithubInboxPr; eligible: boolean } | null> {
+  async function verify(key: InboxKey, eligibleOnly: boolean): Promise<{ pr: GithubInboxPr; eligible: boolean; summary: PrSummary } | null> {
     const token = await deps.token();
     const repos = deps.repos();
     const repo = repos.find(repo => repo.repoId === key.repoId);
     if (!repo) return null;
     const fingerprint = configIdentity(token, repos);
-    const [live, reads] = await Promise.all([getInboxPr(key.repoId, key.prNumber, token), readInbox(deps.connection(key.repoId), [key])]);
-    const review = reads.get(inboxKey(key));
-    if (!review || live.pr.state !== "OPEN") return null;
+    const [live, reads] = await Promise.all([getInboxPr(key.repoId, key.prNumber, token), readInbox(deps.connection(key.repoId), [key]).then(value => ({ value }), error => ({ error }))]);
+    const display = summary(live.pr, enrichmentByKey.get(inboxKey(key)));
+    if (live.pr.state !== "OPEN") {
+      if (eligibleOnly || fingerprint !== configIdentity(await deps.token(), deps.repos())) return null;
+      return { pr: live.pr, eligible: false, summary: display };
+    }
+    if ("error" in reads) throw reads.error;
+    const review = reads.value.get(inboxKey(key));
+    if (!review) return null;
     const files = await filesFor(repo, live.pr);
     if (fingerprint !== configIdentity(await deps.token(), deps.repos())) return null;
     const eligible = classify(live.pr, live.viewer, review, files).needsYou === true;
     if (eligibleOnly && !eligible) return null;
-    return { pr: live.pr, eligible };
+    return { pr: live.pr, eligible, summary: display };
   }
 
   async function candidateKeys(scope?: string): Promise<InboxKey[]> {

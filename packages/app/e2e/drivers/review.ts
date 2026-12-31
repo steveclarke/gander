@@ -23,6 +23,7 @@ export class ReviewDriver {
     await this.workbench.openPullRequests();
     await this.pullRequest(title).click();
     await expect(this.page.locator(".context-toolbar").filter({ hasText: title })).toBeVisible();
+    await expect(this.page.getByText(/Opening #\d+…/)).toHaveCount(0);
   }
 
   async selectFile(path: string): Promise<void> {

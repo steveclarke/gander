@@ -1,4 +1,4 @@
-import type { InboxEntry, PrView } from "@gander/shared";
+import type { InboxEntry, PrSummary, PrView } from "@gander/shared";
 import type { InboxKey, InboxRefresh } from "../inbox.js";
 import { createInboxCache, type InboxDeps } from "./inbox-cache.js";
 import type { KnownShas } from "./git.js";
@@ -12,7 +12,7 @@ export interface InboxCandidateOptions {
 export class Inbox {
   readonly #opening = new Map<string, Promise<PrView | null>>();
   readonly #cache: ReturnType<typeof createInboxCache>;
-  constructor(private readonly deps: InboxDeps & { open(key: InboxKey, revision: KnownShas): Promise<PrView> }) {
+  constructor(private readonly deps: InboxDeps & { open(key: InboxKey, revision: KnownShas): Promise<PrView>; terminal?(key: InboxKey, pr: PrSummary, closedAs: "merged" | "closed"): PrView }) {
     this.#cache = createInboxCache(deps);
   }
 
@@ -25,6 +25,7 @@ export class Inbox {
   async #open(key: InboxKey, eligibleOnly: boolean): Promise<PrView | null> {
     const verified = await this.#cache.verify(key, eligibleOnly);
     if (!verified) return null;
+    if (verified.pr.state !== "OPEN") return this.deps.terminal?.(key, verified.summary, verified.pr.state === "MERGED" ? "merged" : "closed") ?? null;
     const view = await this.deps.open(key, { headSha: verified.pr.headRefOid, baseSha: verified.pr.baseRefOid });
     if (view.serviceStateFresh === false || view.pr.headSha !== verified.pr.headRefOid || view.pr.baseSha !== verified.pr.baseRefOid || view.reviewHeadSha !== verified.pr.headRefOid)
       throw new Error("The pull request changed during verification. Try again.");

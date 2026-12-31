@@ -94,7 +94,7 @@ test("a banner and a focus refresh leave the PR under the pointer", async ({ wor
   await expect(review.pullRequest("Newly opened review")).toBeVisible();
 });
 
-test("verifies selection live, retains the active diff while opening, and keeps the latest click", async ({ world }, testInfo) => {
+test("selects immediately, shows cached files while refreshing, and keeps the latest click", async ({ world }, testInfo) => {
   const { first, second } = await twoPullRequests(world);
   const { page } = await world.launch();
   const review = new ReviewDriver(page);
@@ -106,13 +106,21 @@ test("verifies selection live, retains the active diff while opening, and keeps 
   const repeatGate = deferred();
   let gate = firstGate;
   world.github.beforeDetails = (_repo, number) => number === first.number ? gate.wait : undefined;
+  const listCalls = world.github.requestsFor(first.repoId);
+  const detailsCalls = world.github.detailRequestsFor(first.repoId, first.number);
   try {
-    const progressMs = await timeFromClick(firstRow, ".fetch", "Opening #1…");
-    expect(progressMs).toBeLessThan(150);
+    const unselectedBackground = await firstRow.evaluate(row => getComputedStyle(row).backgroundColor);
+    const selectedMs = await timeFromClick(firstRow, `.inbox-row[aria-selected="true"][data-inbox-key='${JSON.stringify([first.repoId, first.number])}']`);
+    expect(selectedMs).toBeLessThan(100);
+    expect(await firstRow.evaluate(row => getComputedStyle(row).backgroundColor)).not.toBe(unselectedBackground);
+    await expect.poll(() => world.github.detailRequestsFor(first.repoId, first.number)).toBe(detailsCalls + 1);
     await expect(page.getByText("Opening #1…")).toBeVisible();
-    await expect(review.file("second.txt")).toBeVisible();
+    await expect(page.locator(".context-title")).toContainText(first.title);
+    await expect(review.file("second.txt")).toHaveCount(0);
+    await review.workbench.openPullRequests();
     await secondRow.click();
     await expect(review.file("second.txt")).toBeVisible();
+    await expect(page.getByText("Opening #2…")).toHaveCount(0);
     firstGate.release();
     await expect.poll(() => page.evaluate(async ({ repoId, number }) => {
       const api = (window as unknown as { gander: GanderApi }).gander;
@@ -121,23 +129,99 @@ test("verifies selection live, retains the active diff while opening, and keeps 
     await expect(page.locator(".context-title")).toContainText(second.title);
     await review.open(first.title);
     await expect(review.file("a.rb")).toBeVisible();
+    await review.checkFile("a.rb");
+    await review.checkFile("b.rb");
     await review.open(second.title);
     world.uncheckFileInService(first, "a.rb");
     gate = repeatGate;
     await review.workbench.openPullRequests();
-    await firstRow.click();
+    const cachedMs = await timeFromClick(firstRow, '.tnode .fname', 'a.rb');
+    expect(cachedMs).toBeLessThan(200);
     await expect(page.getByText("Opening #1…")).toBeVisible();
-    await expect(review.file("second.txt")).toBeVisible();
     await expect(page.getByRole("button", { name: "Add note (N)" })).toBeDisabled();
+    const checkbox = review.file("a.rb").getByRole("checkbox");
+    await expect(checkbox).toHaveAttribute("aria-checked", "true");
+    await checkbox.focus();
+    await page.keyboard.press("f");
+    await expect(page.locator(".context-title")).toContainText(first.title);
+    await expect(page.locator(".review-footer button")).toBeDisabled();
+    await checkbox.click();
+    await expect(page.locator(".error-banner")).toContainText("showing cached service data");
+    await expect(checkbox).toHaveAttribute("aria-checked", "true");
+    const response = await fetch(`${world.serviceUrl}/api/inbox`, { method: "POST", headers: { Authorization: `Bearer ${world.serviceToken}`, "Content-Type": "application/json" }, body: JSON.stringify({ repositories: [{ repoId: first.repoId, prNumbers: [first.number] }] }) });
+    const { entries } = await response.json();
+    expect(entries[0].finish).toBeNull();
+    await review.workbench.openPullRequests();
+    const rows = () => page.locator(".inbox-row").evaluateAll(elements => elements.map(element => {
+      const rect = element.getBoundingClientRect();
+      return [element.getAttribute("data-inbox-key"), rect.x, rect.y, rect.width, rect.height];
+    }));
+    const before = await rows();
     repeatGate.release();
-    await expect(review.file("a.rb")).toBeVisible();
-    await expect(review.file("a.rb").getByRole("checkbox")).toHaveAttribute("aria-checked", "false");
+    await expect(page.getByText("Opening #1…")).toHaveCount(0);
+    await expect(page.locator(".review-inbox")).toHaveClass(/expanded/);
+    expect(await rows()).toEqual(before);
+    await expect(checkbox).toHaveAttribute("aria-checked", "false");
     await review.checkFile("a.rb");
-    await testInfo.attach("switch timings", { body: JSON.stringify({ progressMs }), contentType: "application/json" });
+    expect(world.github.requestsFor(first.repoId)).toBe(listCalls);
+    await testInfo.attach("switch timings", { body: JSON.stringify({ selectedMs, cachedMs }), contentType: "application/json" });
   } finally {
     firstGate.release();
     repeatGate.release();
   }
+});
+
+test("a held open cannot close a full inbox reopened by the reviewer", async ({ world }) => {
+  const { first, second } = await twoPullRequests(world);
+  const { page } = await world.launch();
+  const review = new ReviewDriver(page);
+  await review.open(second.title);
+  const gate = deferred();
+  world.github.beforeDetails = (_repo, number) => number === first.number ? gate.wait : undefined;
+  try {
+    await review.workbench.openPullRequests();
+    await review.pullRequest(first.title).click();
+    await expect(page.getByText("Opening #1…")).toBeVisible();
+    await review.workbench.openPullRequests();
+    await review.pullRequest(second.title).hover();
+    const rows = () => page.locator(".inbox-row").evaluateAll(elements => elements.map(element => {
+      const rect = element.getBoundingClientRect();
+      return [element.getAttribute("data-inbox-key"), rect.x, rect.y, rect.width, rect.height];
+    }));
+    const before = await rows();
+    gate.release();
+    await expect(page.getByText("Opening #1…")).toHaveCount(0);
+    await expect(page.locator(".review-inbox")).toHaveClass(/expanded/);
+    expect(await rows()).toEqual(before);
+  } finally { gate.release(); }
+});
+
+test("a held Finish cannot close a full inbox reopened by the reviewer", async ({ world }) => {
+  const { first, second } = await twoPullRequests(world);
+  const { page } = await world.launch();
+  const review = new ReviewDriver(page);
+  await review.open(first.title);
+  await review.checkFile("a.rb");
+  await review.checkFile("b.rb");
+  const gate = deferred();
+  const details = world.github.detailRequestsFor(first.repoId, first.number);
+  world.github.beforeDetails = (_repo, number) => number === first.number ? gate.wait : undefined;
+  try {
+    await review.workbench.openPullRequests();
+    await page.locator(".review-footer button").click();
+    await expect.poll(() => world.github.detailRequestsFor(first.repoId, first.number)).toBeGreaterThan(details);
+    await review.workbench.openPullRequests();
+    await review.pullRequest(second.title).hover();
+    const rows = () => page.locator(".inbox-row").evaluateAll(elements => elements.map(element => {
+      const rect = element.getBoundingClientRect();
+      return [element.getAttribute("data-inbox-key"), rect.x, rect.y, rect.width, rect.height];
+    }));
+    const before = await rows();
+    gate.release();
+    await expect(page.locator(".review-footer")).toContainText("Review finished");
+    await expect(page.locator(".review-inbox")).toHaveClass(/expanded/);
+    expect(await rows()).toEqual(before);
+  } finally { gate.release(); }
 });
 
 test("keeps separate drafts across cached failures, modes, and command-line targets", async ({ world }) => {
@@ -169,13 +253,13 @@ test("keeps separate drafts across cached failures, modes, and command-line targ
     await review.workbench.openPullRequests();
     await row.click();
     await expect(page.getByText("Opening #2…")).toBeVisible();
-    await expect(title).toContainText(first.title);
-    await expect(draft).toHaveValue(text);
+    await expect(title).toContainText(second.title);
+    await expect(composer).toHaveCount(0);
 
     failing.release();
     await expect(page.locator(".error-banner")).toContainText("failed after displaying");
-    await expect(title).toContainText(first.title);
-    await expect(draft).toHaveValue(text);
+    await expect(title).toContainText(second.title);
+    await expect(composer).toHaveCount(0);
 
     world.github.beforeDetails = undefined;
     await review.workbench.openPullRequests();
@@ -300,3 +384,84 @@ for (const closedAs of ["merged", "closed"] as const) {
     }
   });
 }
+
+
+test("inbox keyboard focus opens rows without mutating the active review", async ({ world }) => {
+  const { first, second } = await twoPullRequests(world);
+  const { page } = await world.launch();
+  const review = new ReviewDriver(page);
+  await review.open(first.title);
+  await review.workbench.openPullRequests();
+  const row = review.pullRequest(second.title);
+  await row.focus();
+  for (const key of ["m", "c", "J", "K", "f"]) await page.keyboard.press(key);
+  await expect(review.file("a.rb").getByRole("checkbox")).toHaveAttribute("aria-checked", "false");
+  await expect(page.locator(".context-title")).toContainText(first.title);
+  await row.press("Space");
+  await expect(page.locator(".context-title")).toContainText(second.title);
+  await expect(page.getByText("Opening #2…")).toHaveCount(0);
+  await review.workbench.openPullRequests();
+  await review.pullRequest(first.title).press("Enter");
+  await expect(page.locator(".context-title")).toContainText(first.title);
+  await expect(page.getByText("Opening #1…")).toHaveCount(0);
+  await expect(review.file("a.rb").getByRole("checkbox")).toHaveAttribute("aria-checked", "false");
+});
+
+test("opens terminal pull requests read only, including those without a saved diff", async ({ world }) => {
+  const { first, second } = await twoPullRequests(world);
+  const { page } = await world.launch();
+  const review = new ReviewDriver(page);
+  await review.open(first.title);
+  world.github.updatePullRequest(first.repoId, { ...first, closedAs: "merged" });
+  world.github.updatePullRequest(first.repoId, { ...second, closedAs: "closed" });
+  await review.open(first.title);
+  await expect(page.locator(".review-meta")).toContainText("Merged");
+  await expect(review.file("a.rb")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add note (N)" })).toBeDisabled();
+  await review.workbench.openPullRequests();
+  await review.pullRequest(second.title).click();
+  await expect(page.getByText("Closed pull request", { exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "GitHub" })).toHaveAttribute("href", /pull\/2$/);
+  await expect(page.locator(".error-banner")).toHaveCount(0);
+});
+
+test("Since uses the saved content of the current PR even when the file path is identical", async ({ world }) => {
+  const first = await world.addRepository({ repoId: "acme/same-path", title: "First snapshot", featureFiles: { "a.rb": "first_saved\n" } });
+  const { checkout } = first;
+  await checkout.git(["checkout", "-b", "second", "main"]);
+  await writeFile(join(checkout.dir, "a.rb"), "second_saved\n");
+  await checkout.git(["add", "a.rb"]);
+  await checkout.git(["commit", "-m", "Second snapshot"]);
+  const second = { ...first, number: 2, title: "Second snapshot", headSha: await checkout.git(["rev-parse", "HEAD"]), headRef: "second" };
+  await checkout.git(["update-ref", "refs/pull/2/head", second.headSha]);
+  await checkout.git(["checkout", "main"]);
+  world.github.addPullRequest(first.repoId, second);
+  const { page } = await world.launch();
+  const review = new ReviewDriver(page);
+  await review.open(first.title);
+  await review.checkFile("a.rb");
+  await review.open(second.title);
+  await review.checkFile("a.rb");
+  await world.rewritePullRequest(first, { "a.rb": "first_current\n" });
+  await checkout.git(["checkout", "second"]);
+  await writeFile(join(checkout.dir, "a.rb"), "second_current\n");
+  await checkout.git(["add", "a.rb"]);
+  await checkout.git(["commit", "-m", "Second current"]);
+  second.headSha = await checkout.git(["rev-parse", "HEAD"]);
+  await checkout.git(["update-ref", "refs/pull/2/head", second.headSha]);
+  await checkout.git(["checkout", "main"]);
+  world.github.updatePullRequest(first.repoId, second);
+  await review.fetchOrigin();
+  const since = page.getByRole("tab", { name: "Changes since your review" });
+  await expect(since).toBeVisible();
+  await review.open(first.title);
+  await review.selectFile("a.rb");
+  await since.click();
+  const original = page.locator(".original-in-monaco-diff-editor .view-lines");
+  await expect(original).toContainText("first_saved");
+  await world.runCli(second);
+  await expect(page.locator(".context-title")).toContainText(second.title);
+  await expect(since).toHaveAttribute("aria-selected", "true");
+  await expect(original).toContainText("second_saved");
+  await expect(original).not.toContainText("first_saved");
+});

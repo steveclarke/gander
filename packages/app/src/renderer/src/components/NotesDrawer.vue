@@ -25,7 +25,9 @@ const notes = computed(() => props.store.view?.notes ?? []);
 // Disclosure belongs to the drawer so bulk actions include notes hidden by a filter.
 // Keep each choice stable across status changes and service refreshes.
 const expandedNotes = reactive(new Map<number, boolean>());
-watch(notes, (current) => {
+const reviewIdentity = computed(() => JSON.stringify([props.store.view?.reviewServerKey, props.store.currentRepoId, props.store.view?.pr.number]));
+watch([notes, reviewIdentity], ([current, identity], previous) => {
+  if (identity !== previous?.[1]) expandedNotes.clear();
   const ids = new Set(current.map((note) => note.id));
   for (const id of expandedNotes.keys()) {
     if (!ids.has(id)) expandedNotes.delete(id);
@@ -69,6 +71,7 @@ const noteRows = computed<NoteRow[]>(() => noteGroups.value.flatMap((group) => [
 ]));
 const copiedNoteId = shallowRef<number | null>(null);
 const copiedAll = shallowRef(false);
+watch(reviewIdentity, () => { copiedNoteId.value = null; copiedAll.value = false; });
 
 function countNotes(state: NoteState): number {
   return notes.value.filter((note) => note.state === state).length;
