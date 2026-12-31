@@ -1,8 +1,9 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
-import { type ClaimScope, claimsRepoId } from "@gander/shared";
-import type { Storage } from "./storage.js";
+import { CallToolRequestSchema, isJSONRPCRequest, isJSONRPCResultResponse } from "@modelcontextprotocol/sdk/types.js";
+import { type ClaimScope, claimsRepoId, InboxRequestSchema, HandoffReviewSchema, WithdrawHandoffSchema } from "@gander/shared";
+import { InboxConflict, type Storage } from "./storage.js";
 
 /** Which repositories this service covers, and where the rest are reviewed. */
 export interface Coverage {
@@ -233,6 +234,33 @@ export function buildMcpServer(storage: Storage, version: string, coverage: Cove
     });
   }
 
+  function jsonResult(payload: Record<string, unknown>, isError = false) {
+    return { content: [{ type: "text" as const, text: JSON.stringify(payload) }], structuredContent: payload, ...(isError ? { isError: true } : {}) };
+  }
+  function inboxAction(repos: string[], action: () => Record<string, unknown>) {
+    for (const repo of repos) {
+      const error = reviewedElsewhere(repo);
+      if (error) return jsonResult({ error }, true);
+    }
+    try { return jsonResult(action()); }
+    catch (error) {
+      if (error instanceof InboxConflict) return jsonResult({ error: error.message, current: error.current }, true);
+      throw error;
+    }
+  }
+  server.registerTool("get_review_inbox", {
+    description: "Read batched review inbox entries, including handoff and Finish state.",
+    inputSchema: InboxRequestSchema,
+  }, async input => inboxAction(input.repositories.map(repo => repo.repoId), () => storage.getInbox(input)));
+  server.registerTool("handoff_review", {
+    description: "Record readiness for the exact verified current open, non-draft pull request head.",
+    inputSchema: HandoffReviewSchema,
+  }, async ({ repoId, prNumber, ...input }) => inboxAction([repoId], () => storage.putHandoff(repoId, prNumber, input)));
+  server.registerTool("withdraw_review_handoff", {
+    description: "Retract readiness using the current handoff revision.",
+    inputSchema: WithdrawHandoffSchema,
+  }, async ({ repoId, prNumber, expectedRevision }) => inboxAction([repoId], () => storage.withdrawHandoff(repoId, prNumber, expectedRevision)));
+
   return server;
 }
 
@@ -250,6 +278,26 @@ export async function handleMcpRequest(
   body: unknown,
 ): Promise<void> {
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  // The SDK validates input before calling the tool and otherwise returns a plain
+  // text error. Preserve its validation and transport behavior while giving the new
+  // tools the same JSON error envelope as their HTTP counterparts.
+  if (isJSONRPCRequest(body)) {
+    const call = CallToolRequestSchema.safeParse(body);
+    const schemas = { get_review_inbox: InboxRequestSchema, handoff_review: HandoffReviewSchema, withdraw_review_handoff: WithdrawHandoffSchema };
+    if (call.success && Object.hasOwn(schemas, call.data.params.name)) {
+      const schema = schemas[call.data.params.name as keyof typeof schemas];
+      const parsed = schema.safeParse(call.data.params.arguments ?? {});
+      const send = transport.send.bind(transport);
+      transport.send = (message, options) => {
+        if (isJSONRPCResultResponse(message) && message.id === body.id && message.result.isError === true && message.result.structuredContent === undefined) {
+          const error = parsed.success ? "Review inbox tool failed" : parsed.error.issues.map(issue => `${issue.path.join(".")}: ${issue.message}`).join("; ");
+          const payload = { error };
+          return send({ ...message, result: { ...message.result, content: [{ type: "text", text: JSON.stringify(payload) }], structuredContent: payload } }, options);
+        }
+        return send(message, options);
+      };
+    }
+  }
   res.on("close", () => void transport.close());
   const server = buildMcpServer(storage, version, coverage);
   await server.connect(transport);

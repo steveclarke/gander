@@ -1,6 +1,30 @@
 import Database from "better-sqlite3";
 import { gzipSync, gunzipSync } from "node:zlib";
-import type { ConditionalUncheck, FileCheckoff, MarkAddressed, MarkInProgress, NewNote, PrContext, PutFileState, Note, ReviewState, UpdateNote } from "@gander/shared";
+import type { InboxRequest, InboxEntry, HandoffState, PutHandoff, PutFinish, Finish, ConditionalUncheck, FileCheckoff, MarkAddressed, MarkInProgress, NewNote, PrContext, PutFileState, Note, ReviewState, UpdateNote } from "@gander/shared";
+
+const INBOX_TABLES = `
+CREATE TABLE IF NOT EXISTS review_handoffs (
+  review_id INTEGER PRIMARY KEY REFERENCES reviews(id),
+  revision INTEGER NOT NULL,
+  head_sha TEXT,
+  by_name TEXT,
+  at TEXT,
+  message TEXT
+);
+CREATE TABLE IF NOT EXISTS review_finishes (
+  review_id INTEGER PRIMARY KEY REFERENCES reviews(id),
+  head_sha TEXT NOT NULL,
+  base_sha TEXT NOT NULL,
+  handoff_revision INTEGER,
+  at TEXT NOT NULL,
+  files TEXT NOT NULL
+);
+`;
+
+const NOTE_INDEXES = `
+CREATE INDEX IF NOT EXISTS notes_by_review ON notes(review_id);
+CREATE UNIQUE INDEX IF NOT EXISTS note_numbers_by_review ON notes(review_id, review_number);
+`;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS reviews (
@@ -14,6 +38,7 @@ CREATE TABLE IF NOT EXISTS reviews (
   stack_id INTEGER,
   stack_size INTEGER,
   stack_position INTEGER,
+  inbox_revision INTEGER NOT NULL DEFAULT 0,
   next_note_number INTEGER NOT NULL DEFAULT 1,
   UNIQUE(repo_id, pr_number)
 );
@@ -43,9 +68,82 @@ CREATE TABLE IF NOT EXISTS notes (
   addressed_at TEXT,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
-CREATE INDEX IF NOT EXISTS notes_by_review ON notes(review_id);
-CREATE UNIQUE INDEX IF NOT EXISTS note_numbers_by_review ON notes(review_id, review_number);
+${NOTE_INDEXES}
+${INBOX_TABLES}
 `;
+
+/** Upgrade a stored review schema in release order before current-schema indexes are created. */
+export function migrateSchema(db: Database.Database): void {
+  db.transaction(() => {
+    const reviewColumns = new Set((db.pragma("table_info(reviews)") as Array<{ name: string }>).map(column => column.name));
+    if (!reviewColumns.size) return; // A new database gets SCHEMA on first open.
+    const noteColumns = new Set((db.pragma("table_info(notes)") as Array<{ name: string }>).map(column => column.name));
+
+    // 0.8.0 introduced permanent per-review note numbers.
+    const missingCounter = !reviewColumns.has("next_note_number");
+    const missingNumber = noteColumns.size > 0 && !noteColumns.has("review_number");
+    if (missingCounter) db.exec("ALTER TABLE reviews ADD COLUMN next_note_number INTEGER NOT NULL DEFAULT 1");
+    if (missingNumber) {
+      // Rebuilding makes both identities explicit invariants: global ids never recycle,
+      // and every note has one immutable number within its pull-request review.
+      db.exec(`
+        CREATE TABLE notes_0_8_0 (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          review_id INTEGER NOT NULL REFERENCES reviews(id),
+          review_number INTEGER NOT NULL,
+          path TEXT,
+          line INTEGER,
+          text TEXT NOT NULL,
+          state TEXT NOT NULL DEFAULT 'open',
+          head_sha TEXT,
+          source_context TEXT,
+          in_progress_note TEXT,
+          commit_ref TEXT,
+          summary TEXT,
+          addressed_at TEXT,
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+        );
+        INSERT INTO notes_0_8_0 (
+          id, review_id, review_number, path, line, text, state, head_sha,
+          source_context, in_progress_note, commit_ref, summary, addressed_at, created_at
+        )
+        SELECT
+          note.id,
+          note.review_id,
+          (
+            SELECT COUNT(*)
+            FROM notes AS earlier
+            WHERE earlier.review_id = note.review_id AND earlier.id <= note.id
+          ),
+          note.path, note.line, note.text, note.state, note.head_sha,
+          note.source_context, note.in_progress_note, note.commit_ref, note.summary,
+          note.addressed_at, note.created_at
+        FROM notes AS note
+        ORDER BY note.id;
+        DROP TABLE notes;
+        ALTER TABLE notes_0_8_0 RENAME TO notes;
+      `);
+    }
+    if (noteColumns.size > 0) db.exec(NOTE_INDEXES);
+    if (noteColumns.size > 0 && (missingCounter || missingNumber)) {
+      // Only initialise counters during the migration. A current counter may be
+      // ahead of the largest remaining note after the reviewer deletes a note.
+      db.exec(`
+        UPDATE reviews
+        SET next_note_number = MAX(next_note_number, COALESCE(
+          (SELECT MAX(note.review_number) + 1 FROM notes AS note WHERE note.review_id = reviews.id),
+          1
+        ))
+      `);
+    }
+
+    // 0.11.3 introduced the inbox revision, handoff and Finish records.
+    if (!reviewColumns.has("inbox_revision")) {
+      db.exec("ALTER TABLE reviews ADD COLUMN inbox_revision INTEGER NOT NULL DEFAULT 0");
+    }
+    db.exec(INBOX_TABLES);
+  }).immediate();
+}
 
 export class CheckConflict extends Error {
   constructor(readonly path: string, readonly current: FileCheckoff | null) {
@@ -53,7 +151,15 @@ export class CheckConflict extends Error {
   }
 }
 
+export class InboxConflict extends Error {
+  constructor(message: string, readonly current: HandoffState | InboxEntry) { super(message); }
+}
+
 export interface Storage {
+  getInbox(input: InboxRequest): { entries: InboxEntry[] };
+  putHandoff(repoId: string, prNumber: number, input: PutHandoff): HandoffState;
+  withdrawHandoff(repoId: string, prNumber: number, expectedRevision: number): HandoffState;
+  finishReview(repoId: string, prNumber: number, input: PutFinish): InboxEntry;
   getReview(repoId: string, prNumber: number): ReviewState;
   /** Reviews with file state, fetched together for repository-level progress summaries. */
   listReviews(repoId: string): ReviewState[];
@@ -110,6 +216,7 @@ export function openStorage(dbPath: string): Storage {
   const db = new Database(dbPath);
   db.pragma("foreign_keys = ON");
   db.pragma("journal_mode = WAL");
+  migrateSchema(db);
   db.exec(SCHEMA);
 
   const reviewId = (repoId: string, prNumber: number): number => {
@@ -156,7 +263,77 @@ export function openStorage(dbPath: string): Storage {
     return rowToCheckoff(row);
   }
 
+  const bump = (rid: number) => db.prepare("UPDATE reviews SET inbox_revision = inbox_revision + 1 WHERE id = ?").run(rid);
+  const bumpNote = (id: number) => db.prepare("UPDATE reviews SET inbox_revision = inbox_revision + 1 WHERE id = (SELECT review_id FROM notes WHERE id = ?)").run(id);
+
+  const getInbox = db.transaction((input: InboxRequest): { entries: InboxEntry[] } => {
+    const keys = input.repositories.flatMap(({ repoId, prNumbers }) => prNumbers.map(prNumber => ({ repoId, prNumber })));
+    const entries = keys.sort((a, b) => a.repoId < b.repoId ? -1 : a.repoId > b.repoId ? 1 : a.prNumber - b.prNumber).map(key => ({
+      ...key, files: [], addressedNoteIds: [], inProgressNoteIds: [], waitingNoteIds: [],
+      handoffState: { revision: 0, handoff: null }, finish: null, reviewVersion: 0,
+    } as InboxEntry));
+    const byKey = new Map(entries.map(entry => [JSON.stringify([entry.repoId, entry.prNumber]), entry]));
+    const ids = new Map<number, InboxEntry>();
+    const rows = db.prepare(`SELECT r.id, r.repo_id, r.pr_number, r.inbox_revision, h.revision, h.head_sha AS handoff_head, h.by_name, h.at AS handoff_at, h.message,
+      f.head_sha AS finish_head, f.base_sha, f.handoff_revision, f.at AS finish_at, f.files
+      FROM reviews r LEFT JOIN review_handoffs h ON h.review_id = r.id
+      LEFT JOIN review_finishes f ON f.review_id = r.id
+      WHERE (r.repo_id, r.pr_number) IN (SELECT json_extract(value, '$.repoId'), json_extract(value, '$.prNumber') FROM json_each(?))
+    `).all(JSON.stringify(keys)) as Array<{ id: number; repo_id: string; pr_number: number; inbox_revision: number; revision: number | null; handoff_head: string | null; by_name: string | null; handoff_at: string | null; message: string | null; finish_head: string | null; base_sha: string | null; handoff_revision: number | null; finish_at: string | null; files: string | null }>;
+    for (const row of rows) {
+      const entry = byKey.get(JSON.stringify([row.repo_id, row.pr_number]))!;
+      entry.reviewVersion = row.inbox_revision;
+      entry.handoffState = { revision: row.revision ?? 0, handoff: row.handoff_head === null ? null : { revision: row.revision!, headSha: row.handoff_head, by: row.by_name!, at: row.handoff_at!, message: row.message } };
+      entry.finish = row.finish_head === null ? null : { headSha: row.finish_head, baseSha: row.base_sha!, handoffRevision: row.handoff_revision, at: row.finish_at!, files: JSON.parse(row.files!) };
+      ids.set(row.id, entry);
+    }
+    const idList = JSON.stringify([...ids.keys()]);
+    const files = db.prepare(`SELECT review_id, ${FILE_STATE_COLUMNS} FROM file_states WHERE review_id IN (SELECT value FROM json_each(?)) ORDER BY path`).all(idList) as Array<FileStateRow & { review_id: number }>;
+    for (const row of files) ids.get(row.review_id)!.files.push(rowToCheckoff(row));
+    const notes = db.prepare(`SELECT review_id, id, state, in_progress_note FROM notes WHERE review_id IN (SELECT value FROM json_each(?)) AND state IN ('addressed', 'in_progress') ORDER BY id`).all(idList) as Array<{ review_id: number; id: number; state: string; in_progress_note: string | null }>;
+    for (const note of notes) {
+      const entry = ids.get(note.review_id)!;
+      const destination = note.state === "addressed" ? entry.addressedNoteIds : note.in_progress_note === null ? entry.inProgressNoteIds : entry.waitingNoteIds;
+      destination.push(note.id);
+    }
+    return { entries };
+  });
+  const entryFor = (repoId: string, prNumber: number) => getInbox({ repositories: [{ repoId, prNumbers: [prNumber] }] }).entries[0]!;
+  const mutateHandoff = db.transaction((repoId: string, prNumber: number, expected: number, input: PutHandoff | null): HandoffState => {
+    const current = entryFor(repoId, prNumber).handoffState;
+    if (current.revision !== expected || (input === null && expected === 0)) throw new InboxConflict("Handoff revision no longer matches", current);
+    const revision = expected + 1;
+    const handoff = input === null ? null : { revision, headSha: input.headSha, by: input.by, message: input.message, at: new Date().toISOString() };
+    const rid = reviewId(repoId, prNumber);
+    db.prepare(`INSERT INTO review_handoffs (review_id, revision, head_sha, by_name, at, message) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(review_id) DO UPDATE SET revision = excluded.revision, head_sha = excluded.head_sha, by_name = excluded.by_name, at = excluded.at, message = excluded.message`).run(rid, revision, handoff?.headSha ?? null, handoff?.by ?? null, handoff?.at ?? null, handoff?.message ?? null);
+    bump(rid);
+    return { revision, handoff };
+  });
+
   return {
+    getInbox,
+    putHandoff(repoId, prNumber, input) { return mutateHandoff.immediate(repoId, prNumber, input.expectedRevision, input); },
+    withdrawHandoff(repoId, prNumber, expectedRevision) { return mutateHandoff.immediate(repoId, prNumber, expectedRevision, null); },
+    finishReview(repoId, prNumber, input) {
+      return db.transaction(() => {
+        const current = entryFor(repoId, prNumber);
+        if (current.reviewVersion !== input.expectedReviewVersion || current.addressedNoteIds.length) throw new InboxConflict("Review changed or addressed notes remain", current);
+        const checked = new Map(current.files.filter(file => file.checked).map(file => [file.path, file]));
+        const files = [...input.paths].sort().map(path => {
+          const file = checked.get(path);
+          if (!file) throw new InboxConflict(`File is not checked: ${path}`, current);
+          return { path, baseHash: file.baseHash, headHash: file.headHash };
+        });
+        const active = current.handoffState.handoff;
+        const finish: Finish = { headSha: input.headSha, baseSha: input.baseSha, handoffRevision: active?.headSha === input.headSha ? active.revision : null, at: new Date().toISOString(), files };
+        const rid = reviewId(repoId, prNumber);
+        db.prepare(`INSERT INTO review_finishes (review_id, head_sha, base_sha, handoff_revision, at, files) VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT(review_id) DO UPDATE SET head_sha = excluded.head_sha, base_sha = excluded.base_sha, handoff_revision = excluded.handoff_revision, at = excluded.at, files = excluded.files`).run(rid, finish.headSha, finish.baseSha, finish.handoffRevision, finish.at, JSON.stringify(finish.files));
+        bump(rid);
+        return entryFor(repoId, prNumber);
+      }).immediate();
+    },
     getReview(repoId, prNumber) {
       const rid = reviewId(repoId, prNumber);
       const rows = db.prepare(`SELECT ${FILE_STATE_COLUMNS} FROM file_states WHERE review_id = ? ORDER BY path`).all(rid) as FileStateRow[];
@@ -197,7 +374,9 @@ export function openStorage(dbPath: string): Storage {
             throw new CheckConflict(input.path, stored);
           }
         }
-        return inputs.map((input) => writeFileState(repoId, prNumber, input));
+        const result = inputs.map((input) => writeFileState(repoId, prNumber, input));
+        bump(reviewId(repoId, prNumber));
+        return result;
       }).immediate();
     },
 
@@ -208,6 +387,7 @@ export function openStorage(dbPath: string): Storage {
           || current.checkedAt !== expected.checkedAt || current.machine !== expected.machine) {
           return { applied: false, current };
         }
+        bump(reviewId(repoId, prNumber));
         return { applied: true, current: writeFileState(repoId, prNumber, { path: expected.path, checked: false }) };
       }).immediate();
     },
@@ -268,28 +448,34 @@ export function openStorage(dbPath: string): Storage {
     },
 
     markNoteInProgress(id, input) {
-      // Calling the claim tool again updates whether already-started work is active or
-      // waiting, without manufacturing another state transition.
-      const changed = db.prepare(`
-        UPDATE notes
-        SET state = 'in_progress', in_progress_note = ?
-        WHERE id = ? AND state IN ('open', 'in_progress')
-      `).run(input.note, id).changes;
-      if (changed === 0) return null;
-      return rowToNote(db.prepare(`SELECT ${NOTE_COLUMNS} FROM notes WHERE id = ?`).get(id) as NoteRow);
+      return db.transaction(() => {
+        // Calling the claim tool again updates whether already-started work is active or
+        // waiting, without manufacturing another state transition.
+        const changed = db.prepare(`
+          UPDATE notes
+          SET state = 'in_progress', in_progress_note = ?
+          WHERE id = ? AND state IN ('open', 'in_progress')
+        `).run(input.note, id).changes;
+        if (changed === 0) return null;
+        bumpNote(id);
+        return rowToNote(db.prepare(`SELECT ${NOTE_COLUMNS} FROM notes WHERE id = ?`).get(id) as NoteRow);
+      }).immediate();
     },
 
     markNoteAddressed(id, input) {
-      // Claiming is useful for work that spans time, but a note handled in one exchange
-      // can go straight from open to addressed. Agents can correct the recorded outcome
-      // until the reviewer resolves it; neither path may undo reviewer resolution.
-      const changed = db.prepare(`
-        UPDATE notes
-        SET state = 'addressed', in_progress_note = NULL, commit_ref = ?, summary = ?, addressed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-        WHERE id = ? AND state IN ('open', 'in_progress', 'addressed')
-      `).run(input.commitRef, input.summary, id).changes;
-      if (changed === 0) return null;
-      return rowToNote(db.prepare(`SELECT ${NOTE_COLUMNS} FROM notes WHERE id = ?`).get(id) as NoteRow);
+      return db.transaction(() => {
+        // Claiming is useful for work that spans time, but a note handled in one exchange
+        // can go straight from open to addressed. Agents can correct the recorded outcome
+        // until the reviewer resolves it; neither path may undo reviewer resolution.
+        const changed = db.prepare(`
+          UPDATE notes
+          SET state = 'addressed', in_progress_note = NULL, commit_ref = ?, summary = ?, addressed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+          WHERE id = ? AND state IN ('open', 'in_progress', 'addressed')
+        `).run(input.commitRef, input.summary, id).changes;
+        if (changed === 0) return null;
+        bumpNote(id);
+        return rowToNote(db.prepare(`SELECT ${NOTE_COLUMNS} FROM notes WHERE id = ?`).get(id) as NoteRow);
+      }).immediate();
     },
 
     listNotes(repoId, prNumber) {
@@ -299,8 +485,9 @@ export function openStorage(dbPath: string): Storage {
     },
 
     addNote(repoId, prNumber, input) {
-      const rid = reviewId(repoId, prNumber);
       return db.transaction(() => {
+        const rid = reviewId(repoId, prNumber);
+        bump(rid);
         const counter = db.prepare("SELECT next_note_number FROM reviews WHERE id = ?").get(rid) as { next_note_number: number };
         db.prepare("UPDATE reviews SET next_note_number = next_note_number + 1 WHERE id = ?").run(rid);
         const { lastInsertRowid } = db
@@ -308,27 +495,30 @@ export function openStorage(dbPath: string): Storage {
           .run(rid, counter.next_note_number, input.path, input.line, input.text, input.headSha, input.sourceContext === null ? null : JSON.stringify(input.sourceContext));
         const row = db.prepare(`SELECT ${NOTE_COLUMNS} FROM notes WHERE id = ?`).get(lastInsertRowid) as NoteRow;
         return rowToNote(row);
-      })();
+      }).immediate();
     },
 
     updateNote(repoId, prNumber, id, input) {
-      const rid = reviewId(repoId, prNumber);
-      const assignments: string[] = [];
-      const values: Array<string | number> = [];
-      if (input.text !== undefined) {
-        assignments.push("text = ?");
-        values.push(input.text);
-      }
-      if (input.state !== undefined) {
-        assignments.push("state = ?");
-        values.push(input.state);
-        if (input.state !== "in_progress") assignments.push("in_progress_note = NULL");
-      }
-      if (assignments.length === 0) return null;
-      const changed = db.prepare(`UPDATE notes SET ${assignments.join(", ")} WHERE id = ? AND review_id = ?`)
-        .run(...values, id, rid).changes;
-      if (changed === 0) return null;
-      return rowToNote(db.prepare(`SELECT ${NOTE_COLUMNS} FROM notes WHERE id = ?`).get(id) as NoteRow);
+      return db.transaction(() => {
+        const rid = reviewId(repoId, prNumber);
+        const assignments: string[] = [];
+        const values: Array<string | number> = [];
+        if (input.text !== undefined) {
+          assignments.push("text = ?");
+          values.push(input.text);
+        }
+        if (input.state !== undefined) {
+          assignments.push("state = ?");
+          values.push(input.state);
+          if (input.state !== "in_progress") assignments.push("in_progress_note = NULL");
+        }
+        if (assignments.length === 0) return null;
+        const changed = db.prepare(`UPDATE notes SET ${assignments.join(", ")} WHERE id = ? AND review_id = ?`)
+          .run(...values, id, rid).changes;
+        if (changed === 0) return null;
+        bumpNote(id);
+        return rowToNote(db.prepare(`SELECT ${NOTE_COLUMNS} FROM notes WHERE id = ?`).get(id) as NoteRow);
+      }).immediate();
     },
 
     setNoteState(id, state) {
@@ -341,9 +531,13 @@ export function openStorage(dbPath: string): Storage {
     },
 
     deleteNote(repoId, prNumber, id) {
-      // Scoped to the review so an id from one pull request cannot delete another's.
-      const rid = reviewId(repoId, prNumber);
-      return db.prepare("DELETE FROM notes WHERE id = ? AND review_id = ?").run(id, rid).changes > 0;
+      return db.transaction(() => {
+        // Scoped to the review so an id from one pull request cannot delete another's.
+        const rid = reviewId(repoId, prNumber);
+        const deleted = db.prepare("DELETE FROM notes WHERE id = ? AND review_id = ?").run(id, rid).changes > 0;
+        if (deleted) bump(rid);
+        return deleted;
+      }).immediate();
     },
 
     close() { db.close(); },
