@@ -70,7 +70,7 @@ export function createGanderApi(
     listPrs: (repoId) => call("listPrs", repoId),
     inboxSnapshot: () => call("inboxSnapshot"),
     refreshInbox: (kind) => call("refreshInbox", kind),
-    openInboxCandidate: (scope) => call("openInboxCandidate", scope),
+    openInboxCandidate: (scope, after) => call("openInboxCandidate", scope, after),
     openInboxPr: (key) => call("openInboxPr", key),
     onInboxChanged: (listener) => subscribe("gander:inboxChanged", listener),
     lastReview: () => call("lastReview"),
