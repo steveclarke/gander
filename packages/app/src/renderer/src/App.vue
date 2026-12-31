@@ -79,7 +79,7 @@ async function selectScope(repoId: string | null): Promise<void> {
 async function selectInbox(row: InboxRow): Promise<void> {
   const key = { repoId: row.repoId, prNumber: row.prNumber };
   expanded.value = false;
-  await store.openInbox(key, undefined, undefined, row.pr);
+  await store.openInbox(key, scope.value ?? undefined, undefined, row.pr);
 }
 const selectedRow = computed(() => inbox.value?.rows.find(row => row.repoId === selectedInboxKey.value?.repoId && row.prNumber === selectedInboxKey.value.prNumber));
 const readyNext = computed(() => inbox.value?.rows.some(row => row.needsYou && (!scope.value || row.repoId === scope.value) && row !== selectedRow.value));
@@ -95,27 +95,39 @@ const finishedCurrent = computed(() => {
 watch([reviewKey, finishedCurrent], ([key, finished]) => {
   if (!finished && key && completed.value?.key === key) completed.value = null;
 });
-const finishDetail = computed(() => {
-  if (!store.view) return "";
-  if (finishedCurrent.value) return "Review finished";
-  if (noteDraft.value) return "Save or dismiss the note first";
-  if (store.view.closedAs) return "";
-  if (store.view.notes.some(note => note.state === "addressed")) return "Confirm answered notes";
-  if (store.view.serviceStateFresh === false || store.view.diffOutdated) return "Refresh the review";
-  if (store.view.files.some(file => !file.checked)) return "Review remaining files";
-  return "";
+type CompletionAction = "finish" | "next" | "notes" | "none";
+const completion = computed<{ label: string; detail: string; action: CompletionAction }>(() => {
+  const view = store.view;
+  const next = !!readyNext.value;
+  const label = view?.closedAs || finishedCurrent.value
+    ? finishedCurrent.value && !next ? "Review finished" : "Next review"
+    : next ? "Finish & next" : "Finish review";
+  const blocked = (detail: string) => ({ label, detail, action: "none" as const });
+  if (!view || !view.reviewSessionId || !selectedInboxKey.value) return blocked("");
+  if (store.openingPrNumber !== null) return blocked("Opening pull request…");
+  if (store.busy || store.writingReview) return blocked("Working…");
+  // A terminal review has no writable state. Advancing never requires its old draft or
+  // addressed notes to be resolved, and a completed review needs no second Finish.
+  if (view.closedAs || finishedCurrent.value) {
+    return next ? { label, detail: "", action: "next" } : blocked(finishedCurrent.value ? "Review finished" : "No reviews need you");
+  }
+  if (store.serviceStatus.state === "unreachable" || store.serviceStatus.state === "incompatible" ||
+      view.serviceStateFresh === false || view.diffOutdated || selectedRow.value?.github.error || selectedRow.value?.content.error) {
+    return blocked("Refresh the review");
+  }
+  if (noteDraft.value) return blocked("Save or dismiss the note first");
+  if (view.notes.some(note => note.state === "addressed")) return { label: "Confirm answered notes", detail: "", action: "notes" };
+  if (view.files.some(file => !file.checked)) return blocked("Review remaining files");
+  return { label, detail: "", action: "finish" };
 });
-const finishDisabled = computed(() => !store.view || store.busy || store.openingPrNumber !== null || store.writingReview ||
-  (finishedCurrent.value && !readyNext.value && !store.error) ||
-  (store.view.notes.some(note => note.state === "addressed") ? false : !!finishDetail.value && !finishedCurrent.value));
 async function finishReview(): Promise<void> {
-  if (store.openingPrNumber !== null) return;
-  if (noteDraft.value || store.view?.notes.some(note => note.state === "addressed")) { drawerOpen.value = true; return; }
-  if (finishDisabled.value || !store.view || !selectedInboxKey.value || !store.view.reviewSessionId) return;
-  expanded.value = false;
+  const action = completion.value.action;
   const key = selectedInboxKey.value;
+  if (action === "none" || !store.view || !key) return;
+  if (action === "notes") { drawerOpen.value = true; return; }
+  expanded.value = false;
   const current = reviewKey.value;
-  if (finishedCurrent.value || store.view.closedAs) { await store.openInbox(undefined, scope.value ?? undefined, key); return; }
+  if (action === "next") { await store.openInbox(undefined, scope.value ?? undefined, key); return; }
   const view = store.view;
   const version = selectedRow.value?.review?.reviewVersion ?? 0;
   const request = { key, reviewSessionId: view.reviewSessionId!, headSha: view.reviewHeadSha ?? view.pr.headSha, baseSha: view.pr.baseSha,
@@ -339,7 +351,7 @@ async function confirmRemoveRepo(): Promise<void> {
             />
           </template>
         </ReviewSurface>
-        <ReviewFooter v-if="surfaceMode === 'pulls' && store.view" :done="store.progress().done" :total="store.progress().total" :disabled="finishDisabled" :detail="finishDetail" :label="finishedCurrent && !readyNext && !store.error ? 'Review finished' : store.view.closedAs || finishedCurrent ? 'Next review' : readyNext ? 'Finish & next' : 'Finish review'" @finish="finishReview" />
+        <ReviewFooter v-if="surfaceMode === 'pulls' && store.view" :done="store.progress().done" :total="store.progress().total" :disabled="completion.action === 'none'" :detail="completion.detail" :label="completion.label" @finish="finishReview" />
         <div v-if="store.error" class="error-banner" role="alert">
           <span>{{ store.error }}</span>
           <button aria-label="Dismiss" title="Dismiss" @click="store.dismissError()"><X :size="14" /></button>

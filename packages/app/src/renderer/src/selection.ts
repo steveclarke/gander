@@ -27,8 +27,8 @@ export interface NoteDraft {
 }
 
 /** A line the reader asked to jump to, consumed and cleared by DiffPane. */
-export const pendingReveal = ref<number | null>(null);
+export const pendingReveal = ref<{ path: string; line: number } | null>(null);
 
-export function revealLine(line: number): void {
-  pendingReveal.value = line;
+export function revealLine(path: string, line: number): void {
+  pendingReveal.value = { path, line };
 }

@@ -52,9 +52,36 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
     },
   );
 
+  const controlSelector = 'button, a[href], summary, input[type="button"], input[type="submit"], input[type="reset"], input[type="checkbox"], input[type="radio"], [role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"], [role="tab"], [role="switch"]';
+  const controlAt = (target: EventTarget | null): HTMLElement | null => target instanceof Element ? target.closest<HTMLElement>(controlSelector) : null;
+  let pointerSelect: HTMLSelectElement | null = null;
+
+  function onPointerDown(event: PointerEvent): void {
+    pointerSelect = event.target instanceof HTMLSelectElement ? event.target : null;
+  }
+
+  function onChange(event: Event): void {
+    if (pointerSelect && event.target === pointerSelect) {
+      pointerSelect.blur();
+      pointerSelect = null;
+    }
+  }
+
+  function onClick(event: MouseEvent): void {
+    const control = controlAt(event.target);
+    if (event.detail === 0 || !control) return;
+    const previous = document.activeElement;
+    // A pointer click must leave Space available to the review cursor. Preserve focus
+    // that the action intentionally moves to a different control or a text input.
+    queueMicrotask(() => {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && (active === control || (active === previous && controlAt(active)))) active.blur();
+    });
+  }
+
   function isTyping(target: HTMLElement | null): boolean {
     if (target === null) return false;
-    if (target.closest("[data-app-typing='true']") !== null) return true;
+    if (target.closest("[data-app-typing='true'], select") !== null) return true;
     if (target.closest(".monaco-editor") !== null) return false;
     return (target.tagName === "INPUT" && (target as HTMLInputElement).type !== "checkbox") || target.tagName === "TEXTAREA" || target.isContentEditable;
   }
@@ -175,8 +202,19 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
   let pending: Prefix | null = null;
 
   function onKey(event: KeyboardEvent): void {
+    pointerSelect = null;
     if (event.isComposing || isTyping(event.target as HTMLElement | null)) return;
-    if (event.key === " " && (event.target as HTMLElement | null)?.closest("[role=checkbox]")) return;
+    const control = controlAt(event.target);
+    if (control && (event.key === " " || event.key === "Enter")) {
+      pending = null;
+      // Buttons and custom controls own their activation keys. Links also accept Space,
+      // which otherwise scrolls the window instead of following the link.
+      if (event.key === " " && control.matches('a[href], [role="link"]')) {
+        event.preventDefault();
+        if (!event.repeat) control.click();
+      }
+      return;
+    }
     if ((event.target as HTMLElement | null)?.closest(".review-inbox")) {
       // Native button activation opens the focused inbox row. File review commands
       // belong to the tree or diff, never to the queue that changes the review.
@@ -209,7 +247,15 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
   }
 
   window.addEventListener("keydown", onKey, true);
-  onBeforeUnmount(() => { window.removeEventListener("keydown", onKey, true); });
+  window.addEventListener("pointerdown", onPointerDown, true);
+  window.addEventListener("change", onChange, true);
+  window.addEventListener("click", onClick, true);
+  onBeforeUnmount(() => {
+    window.removeEventListener("keydown", onKey, true);
+    window.removeEventListener("pointerdown", onPointerDown, true);
+    window.removeEventListener("change", onChange, true);
+    window.removeEventListener("click", onClick, true);
+  });
 
   return treeJump;
 }

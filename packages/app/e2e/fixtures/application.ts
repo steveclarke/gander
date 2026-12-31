@@ -58,7 +58,10 @@ export class GanderApplication {
 
   private captureProcessOutput(app: ElectronApplication): void {
     const child = app.process();
-    child.stdout?.on("data", (chunk: Buffer | string) => this.output.push(`[stdout] ${chunk.toString()}`));
+    child.stdout?.on("data", (chunk: Buffer | string) => {
+      this.output.push(`[stdout] ${chunk.toString()}`);
+      if (this.environment.GANDER_TRACE_FINISH === "1") process.stdout.write(chunk);
+    });
     child.stderr?.on("data", (chunk: Buffer | string) => this.output.push(`[stderr] ${chunk.toString()}`));
   }
 

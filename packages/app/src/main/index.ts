@@ -1,3 +1,4 @@
+import { finishTrace } from "./finish-trace.js";
 import { Inbox } from "./inbox.js";
 import type { FinishInboxRequest, FinishInboxResult, InboxKey, InboxRefresh } from "../inbox.js";
 import type { PrFile } from "@gander/shared";
@@ -142,7 +143,7 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
 
   const inbox = new Inbox({
     repos: () => cfg.repos, connection: repoId => resolveServiceConnection(cfg, repoId),
-    token: githubToken, git, open: (key, revision) => viewOnServer(key.repoId, reviewer => reviewer.openVerifiedPr(key.repoId, key.prNumber, revision)), cachePath: join(app.getPath("userData"), "inbox-candidates.json"),
+    token: githubToken, git, open: (key, revision, prepared) => viewOnServer(key.repoId, reviewer => reviewer.openVerifiedPr(key.repoId, key.prNumber, revision, prepared)), cachePath: join(app.getPath("userData"), "inbox-candidates.json"),
     terminal: (key, pr, closedAs) => {
       const { reviewer, sessionId, serverKey } = routing(key.repoId);
       const cached = reviewer.cachedPr(key.repoId, key.prNumber);
@@ -290,42 +291,50 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     // is not the one the app tries again on every launch.
     cfg.lastReview = { repoId, prNumber: n };
     saveConfig(cfg);
+    if (inboxActive) inbox.prepareAfter(repoId, cfg.lastReview);
     return view;
   }
   ipcMain.handle("gander:openPr", (event, repoId: string, n: number) => openReview(event.sender.id, repoId, n));
   ipcMain.handle("gander:inboxSnapshot", () => { inboxActive = true; return inbox.snapshot(); });
   ipcMain.handle("gander:refreshInbox", (_event, kind?: InboxRefresh) => { inboxActive = true; return inbox.refresh(kind); });
-  function recordInboxOpen(senderId: number, generation: number, key: InboxKey) {
+  function recordInboxOpen(senderId: number, generation: number, key: InboxKey, scope?: string) {
     if (localOpenGenerations.get(senderId) !== generation) return;
     closeLocalView(senderId);
     cfg.lastReview = key;
     saveConfig(cfg);
+    inbox.prepareAfter(scope, key);
   }
-  ipcMain.handle("gander:openInboxPr", async (event, key: InboxKey) => {
+  ipcMain.handle("gander:openInboxPr", async (event, key: InboxKey, scope?: string) => {
     inboxActive = true;
     const generation = nextLocalOpenGeneration(event.sender.id);
     const view = await inbox.openPr(key);
-    recordInboxOpen(event.sender.id, generation, key);
+    recordInboxOpen(event.sender.id, generation, key, scope);
     return view;
   });
   ipcMain.handle("gander:openInboxCandidate", async (event, scope?: string, after?: InboxKey) => {
     inboxActive = true;
     const generation = nextLocalOpenGeneration(event.sender.id);
     const result = await inbox.openCandidate({ scope, after });
-    if (result) recordInboxOpen(event.sender.id, generation, result.key);
+    if (result) recordInboxOpen(event.sender.id, generation, result.key, scope);
     return result;
   });
   ipcMain.handle("gander:finishInbox", async (event, request: FinishInboxRequest): Promise<FinishInboxResult> => {
     const { key, scope } = request;
+    const traceKey = `${key.repoId}#${key.prNumber}`;
+    finishTrace("ipc.start", traceKey);
     const generation = nextLocalOpenGeneration(event.sender.id);
     const { result: finished } = await withReviewSession(routing, key.repoId,
       reviewer => reviewer.finishReview(request), requireSession(request.reviewSessionId));
+    finishTrace("ipc.finish.end", traceKey);
     if (finished) inbox.applyEntry(finished);
     else if (request.files.length === 0) inbox.applyLegacyFinish(key, request.headSha, request.baseSha);
     if (localOpenGenerations.get(event.sender.id) !== generation) return { finished, next: null };
     try {
+      finishTrace("ipc.next.start", traceKey);
       const next = await inbox.openCandidate({ scope, after: key });
-      if (next) recordInboxOpen(event.sender.id, generation, next.key);
+      finishTrace("ipc.next.end", traceKey, { next: next && `${next.key.repoId}#${next.key.prNumber}`, files: next?.view.files.length });
+      if (next) recordInboxOpen(event.sender.id, generation, next.key, scope);
+      finishTrace("ipc.send", traceKey);
       return { finished, next };
     } catch (error) {
       return { finished, next: null, nextError: (error as Error).message };

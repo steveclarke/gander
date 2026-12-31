@@ -1,21 +1,44 @@
+import { finishTrace } from "./finish-trace.js";
 import type { ChangedFile } from "@gander/shared";
-import type { GitEngine } from "./git.js";
+import type { GitEngine, KnownShas } from "./git.js";
 import type { GithubInboxPr } from "./github.js";
 
-/** Preparing immutable git objects and reading hashes has no authored-state side effects. */
-export async function inboxContent(git: GitEngine, repoId: string, url: string, pr: GithubInboxPr): Promise<ChangedFile[]> {
-  const clone = await git.ensureClone(repoId, url);
-  await git.fetchPr(clone, pr.number, pr.baseRefName, { headSha: pr.headRefOid, baseSha: pr.baseRefOid });
-  const mergeBase = await git.mergeBase(clone, pr.baseRefOid, pr.headRefOid);
-  const changed = await git.diffFiles(clone, mergeBase, pr.headRefOid);
+/** Only immutable Git-derived data is prepared ahead of reviewing a candidate. */
+export interface PreparedInboxContent extends KnownShas {
+  repoId: string;
+  clone: string;
+  mergeBase: string;
+  files: ChangedFile[];
+}
+
+export async function readReviewFiles(git: GitEngine, clone: string, mergeBase: string, head: string, key: string, stage: "content" | "review"): Promise<ChangedFile[]> {
+  finishTrace(`${stage}.diff.start`, key);
+  const changed = await git.diffFiles(clone, mergeBase, head);
+  finishTrace(`${stage}.diff.end`, key, { files: changed.length });
+  finishTrace(`${stage}.blobs.start`, key);
   const files: ChangedFile[] = [];
   for (const { path, basePath, status } of changed) {
-    const [base, head] = await Promise.all([
+    // A renamed file's original side is at its old path in the merge base.
+    const [base, current] = await Promise.all([
       git.showFile(clone, mergeBase, basePath),
-      git.showFile(clone, pr.headRefOid, path),
+      git.showFile(clone, head, path),
     ]);
     files.push({ path, status, ...(path === basePath ? {} : { basePath }),
-      baseHash: base.hash, headHash: head.hash, baseContent: base.content, headContent: head.content });
+      baseHash: base.hash, headHash: current.hash, baseContent: base.content, headContent: current.content });
   }
+  finishTrace(`${stage}.blobs.end`, key);
   return files;
+}
+
+/** Preparing immutable git objects and reading hashes has no authored-state side effects. */
+export async function inboxContent(git: GitEngine, repoId: string, url: string, pr: GithubInboxPr): Promise<PreparedInboxContent> {
+  const key = `${repoId}#${pr.number}`;
+  const headSha = pr.headRefOid;
+  const baseSha = pr.baseRefOid;
+  finishTrace("content.git.start", key);
+  const clone = await git.ensureClone(repoId, url);
+  await git.fetchPr(clone, pr.number, pr.baseRefName, { headSha, baseSha });
+  const mergeBase = await git.mergeBase(clone, baseSha, headSha);
+  finishTrace("content.git.end", key);
+  return { repoId, clone, mergeBase, headSha, baseSha, files: await readReviewFiles(git, clone, mergeBase, headSha, key, "content") };
 }

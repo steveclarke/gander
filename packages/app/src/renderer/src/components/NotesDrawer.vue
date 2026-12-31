@@ -81,7 +81,7 @@ function goTo(q: { path: string | null; line: number | null }): void {
   if (q.path === null) return;
   revealReviewFile(q.path);
   props.store.select(q.path);
-  if (q.line !== null) revealLine(q.line);
+  if (q.line !== null) revealLine(q.path, q.line);
 }
 
 function lineMayHaveMoved(note: Note): boolean {

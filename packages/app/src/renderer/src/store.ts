@@ -310,7 +310,7 @@ export function createStore(api: GanderApi): Store {
             store.selectedPath = cached.files.find(file => file.path === previousPath)?.path ?? cached.files.find(file => !file.checked)?.path ?? cached.files[0]?.path ?? null;
           }, () => { /* The verified read reports failures. */ });
           try {
-            const view = await api.openInboxPr(key);
+            const view = await api.openInboxPr(key, scope);
             if (generation !== localContextGeneration) return;
             const selected = store.selectedPath;
             applyInboxView(key, view, selected);
@@ -326,7 +326,7 @@ export function createStore(api: GanderApi): Store {
         const generation = ++localContextGeneration;
         store.inboxPreview = null;
         store.openingPrNumber = null;
-        const candidate = key ? { key, view: await api.openInboxPr(key) } : await api.openInboxCandidate(scope, after);
+        const candidate = key ? { key, view: await api.openInboxPr(key, scope) } : await api.openInboxCandidate(scope, after);
         if (!candidate || generation !== localContextGeneration) return;
         applyInboxView(candidate.key, candidate.view);
       }));
@@ -337,6 +337,7 @@ export function createStore(api: GanderApi): Store {
       await withBusy(() => guard(async () => {
         const generation = ++localContextGeneration;
         const result = await api.finishInbox(request);
+        if ((window as unknown as { ganderTraceFinish?: boolean }).ganderTraceFinish) console.log("FINISH_TRACE", JSON.stringify({ at: Date.now(), stage: "renderer.reply", key: `${request.key.repoId}#${request.key.prNumber}` }));
         finished = true;
         if (generation !== localContextGeneration) return;
         if (result.next) applyInboxView(result.next.key, result.next.view);

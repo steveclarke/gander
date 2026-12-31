@@ -77,6 +77,10 @@ test("opens the cross-project inbox, keeps reading anchored, and finishes agains
   const handoff = await fetch(`${world.serviceUrl}/api/reviews/${encodeURIComponent(first.repoId)}/1/handoff`, { method: "PUT", headers, body: JSON.stringify({ expectedRevision: 0, headSha: first.headSha, by: "fixture-agent", message: "Ready for review" }) });
   expect(handoff.status).toBe(200);
   const { page } = await world.launch();
+  if (process.env.GANDER_TRACE_FINISH === "1") {
+    page.on("console", message => { if (message.text().startsWith("FINISH_TRACE")) console.log(message.text()); });
+    await page.evaluate(() => { (window as unknown as { ganderTraceFinish: boolean }).ganderTraceFinish = true; });
+  }
   await page.setViewportSize({ width: 1400, height: 1360 });
   await expect(page.locator(".context-title")).toContainText(firstTitle);
   await expect(page.locator(".review-owner")).toHaveText("Mira Quill");
@@ -207,6 +211,7 @@ test("opens the cross-project inbox, keeps reading anchored, and finishes agains
   await expect(check).toHaveAttribute("aria-checked", "true");
   await captureState(page, testInfo, "checked");
   const started = Date.now();
+  if (process.env.GANDER_TRACE_FINISH === "1") console.log("FINISH_TRACE", JSON.stringify({ at: started, stage: "test.start", key: `${first.repoId}#1` }));
   await check.focus();
   await page.keyboard.press("f");
   await expect(page.locator(".context-title")).toContainText(repositories[1]!.title);
@@ -215,6 +220,7 @@ test("opens the cross-project inbox, keeps reading anchored, and finishes agains
   const { entries } = await response.json() as { entries: Array<{ finish: { headSha: string; handoffRevision: number } | null }> };
   expect(entries[0]?.finish).toMatchObject({ headSha: first.headSha, handoffRevision: 1 });
   const timings = [Date.now() - started];
+  if (process.env.GANDER_TRACE_FINISH === "1") console.log("FINISH_TRACE", JSON.stringify({ at: Date.now(), stage: "test.end", duration: timings[0] }));
   // The same PR is handed back on a new head. A session-local completion marker from
   // the earlier attempt must neither disable Finish nor skip the new record.
   await world.rewritePullRequest(first, { "0-long.ts": changedSource.replace("AAA", "CCC") });
@@ -245,10 +251,12 @@ test("opens the cross-project inbox, keeps reading anchored, and finishes agains
     }
     await checks.last().focus();
     const start = Date.now();
+    if (process.env.GANDER_TRACE_FINISH === "1") console.log("FINISH_TRACE", JSON.stringify({ at: start, stage: "test.start", key: selected }));
     await page.keyboard.press("f");
     await expect(page.locator(".inbox-row.selected")).not.toHaveAttribute("data-inbox-key", selected!);
     await firstChangeVisible(page);
     timings.push(Date.now() - start);
+    if (process.env.GANDER_TRACE_FINISH === "1") console.log("FINISH_TRACE", JSON.stringify({ at: Date.now(), stage: "test.end", duration: timings.at(-1) }));
   }
   const sorted = [...timings].sort((a,b) => a-b);
   await writeFile(testInfo.outputPath("finish-timing.json"), JSON.stringify({ timings, p95: sorted[18] }, null, 2));

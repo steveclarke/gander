@@ -1,6 +1,8 @@
+import { finishTrace } from "./finish-trace.js";
 import type { FinishInboxRequest } from "../inbox.js";
 import type { InboxEntry } from "@gander/shared";
-import type { FileCheckoff, NewNote, PrFile, PrListItem, PrSummary, PrView, ReviewState, UpdateNote, PutFileState } from "@gander/shared";
+import type { ChangedFile, FileCheckoff, NewNote, PrFile, PrListItem, PrSummary, PrView, ReviewState, UpdateNote, PutFileState } from "@gander/shared";
+import { readReviewFiles, type PreparedInboxContent } from "./inbox-content.js";
 import type { PullRequestDetails } from "./github.js";
 import type { GitEngine, KnownShas } from "./git.js";
 import { CheckConflictError, ServiceConnectionError, type ServiceClient } from "./service-client.js";
@@ -21,7 +23,7 @@ export interface Reviewer {
   listPrsWithProgress(repoId: string): Promise<PrListItem[]>;
   cachedPr(repoId: string, prNumber: number): PrView | null;
   openPr(repoId: string, prNumber: number): Promise<PrView>;
-  openVerifiedPr(repoId: string, prNumber: number, revision: KnownShas): Promise<PrView>;
+  openVerifiedPr(repoId: string, prNumber: number, revision: KnownShas, prepared?: PreparedInboxContent): Promise<PrView>;
   refreshPr(repoId: string, prNumber: number): Promise<PrView>;
   setChecked(repoId: string, prNumber: number, path: string, checked: boolean, displayed?: PrFile[]): Promise<CheckoffResult>;
   setCheckedMany(repoId: string, prNumber: number, paths: string[], checked: boolean, displayed?: PrFile[]): Promise<CheckoffResult>;
@@ -136,28 +138,13 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     mergeBase: string,
     knownState?: ReviewState,
     readRemoteRefs?: () => Promise<ReadonlyMap<string, string> | null>,
+    preparedFiles?: ChangedFile[],
   ): Promise<PrFile[]> {
     const prNumber = pr.number;
-    const changed = await deps.git.diffFiles(clone, mergeBase, head);
     const state = knownState ?? await deps.service.getReview(repoId, prNumber);
-
-    const raw: PrFile[] = [];
-    for (const { path, status, basePath } of changed) {
-      // A rename's base side exists only under its old path. Reading the new path at the
-      // merge base comes back "absent", which showFile reports as null content — and the
-      // whole file then reads as newly added instead of as the change actually made.
-      const [baseFile, headFile] = await Promise.all([
-        deps.git.showFile(clone, mergeBase, basePath),
-        deps.git.showFile(clone, head, path),
-      ]);
-      raw.push({
-        path, status,
-        ...(basePath === path ? {} : { basePath }),
-        baseContent: baseFile.content, headContent: headFile.content,
-        baseHash: baseFile.hash, headHash: headFile.hash,
-        checked: false, changedSince: false,
-      });
-    }
+    const changed = preparedFiles ?? await readReviewFiles(deps.git, clone, mergeBase, head, key(repoId, prNumber), "review");
+    if (preparedFiles) finishTrace("review.prepared", key(repoId, prNumber), { files: preparedFiles.length });
+    const raw: PrFile[] = changed.map(file => ({ ...file, checked: false, changedSince: false }));
     const files = applyServiceState(raw, state);
     const changedPaths = new Set(files.filter((file) => file.changedSince).map((file) => file.path));
     const candidates = state.files.filter((file) => file.checked && changedPaths.has(file.path));
@@ -229,11 +216,13 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     }
   }
 
-  async function loadPr(repoId: string, prNumber: number, probe: boolean, verified?: KnownShas): Promise<PrView> {
+  async function loadPr(repoId: string, prNumber: number, probe: boolean, verified?: KnownShas, prepared?: PreparedInboxContent): Promise<PrView> {
     const id = key(repoId, prNumber);
     const cached = cache.get(id);
     const generation = writeGenerations.get(id) ?? 0;
+    finishTrace("open.github.start", id);
     const details = await deps.getPr(repoId, prNumber);
+    finishTrace("open.github.end", id);
     const { closedAs } = details;
     if (verified && (closedAs || details.pr.headSha !== verified.headSha || details.pr.baseSha !== verified.baseSha)) {
       throw new Error("The pull request changed during verification. Try again.");
@@ -249,7 +238,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       cached.view = { ...cached.view, closedAs, diffOutdated };
       const [state, notes] = await readAuthoredState();
       const view = { ...cached.view, notes, files: applyServiceState(cached.view.files, state, true) };
-      if (generation !== (writeGenerations.get(id) ?? 0)) return loadPr(repoId, prNumber, probe, verified);
+      if (generation !== (writeGenerations.get(id) ?? 0)) return loadPr(repoId, prNumber, probe, verified, prepared);
       cache.set(id, { ...cached, view, serviceStateFresh: true });
       return view;
     }
@@ -262,20 +251,27 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       owner: listed?.owner?.login === details.pr.owner?.login ? listed?.owner ?? null : details.pr.owner,
     };
     // A rejected context write must not leave a Git fetch running after the open returns.
-    const [revision, context] = await Promise.allSettled([resolveRevision(pr), recordContext(repoId, pr)]);
+    finishTrace("open.context+git.start", id);
+    const ready = verified && prepared?.repoId === repoId && prepared.headSha === verified.headSha && prepared.baseSha === verified.baseSha ? prepared : undefined;
+    const revisionRead = ready ? Promise.resolve({ clone: ready.clone, base: ready.baseSha, head: ready.headSha, mergeBase: ready.mergeBase }) : resolveRevision(pr);
+    const [revision, context] = await Promise.allSettled([revisionRead, recordContext(repoId, pr)]);
     if (revision.status === "rejected") throw revision.reason;
     if (context.status === "rejected") throw context.reason;
+    finishTrace("open.context+git.end", id);
+    finishTrace("open.service.start", id);
     const [state, notes] = await readAuthoredState();
+    finishTrace("open.service.end", id);
     const { clone, base, head, mergeBase } = revision.value;
     const files = cached?.headSha === head && cached.mergeBase === mergeBase && cached.view.pr.baseRef === pr.baseRef
       ? applyServiceState(cached.view.files, state)
-      : await computeFiles(repoId, pr, clone, base, head, mergeBase, state);
+      : await computeFiles(repoId, pr, clone, base, head, mergeBase, state, undefined, ready?.files);
     const view = { pr, files, notes, reviewHeadSha: head };
-    if (generation !== (writeGenerations.get(id) ?? 0)) return loadPr(repoId, prNumber, probe, verified);
+    if (generation !== (writeGenerations.get(id) ?? 0)) return loadPr(repoId, prNumber, probe, verified, prepared);
     cache.set(id, { view, clone, headSha: head, baseSha: base, mergeBase, serviceStateFresh: true });
     return view;
 
     async function resolveRevision(pr: PrSummary) {
+      finishTrace("open.git.start", id);
       const clone = await deps.git.ensureClone(repoId, deps.repoUrl(repoId));
       await deps.git.fetchPr(clone, prNumber, pr.baseRef, { headSha: pr.headSha, baseSha: pr.baseSha });
       // The inbox has verified this exact pair independently. The base branch can
@@ -284,7 +280,9 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
         deps.git.resolveRef(clone, `refs/gander/base/${pr.baseRef}`),
         deps.git.resolveRef(clone, `refs/gander/pr/${prNumber}`),
       ]);
-      return { clone, base, head, mergeBase: await deps.git.mergeBase(clone, base, head) };
+      const mergeBase = await deps.git.mergeBase(clone, base, head);
+      finishTrace("open.git.end", id);
+      return { clone, base, head, mergeBase };
     }
 
     async function readAuthoredState() {
@@ -412,15 +410,21 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       if (entry.view.closedAs) return null;
       if (entry.headSha !== request.headSha || entry.baseSha !== request.baseSha) throw changed();
       const generation = writeGenerations.get(key(repoId, prNumber));
+      const traceKey = key(repoId, prNumber);
+      finishTrace("finish.github.start", traceKey);
       const details = await deps.getPr(repoId, prNumber);
+      finishTrace("finish.github.end", traceKey);
       if (details.closedAs) return null;
       if (details.pr.headSha !== request.headSha || details.pr.baseSha !== request.baseSha) throw changed();
       const [headRef, baseRef] = pullRequestRefs(details.pr);
+      finishTrace("finish.git.start", traceKey);
       const remote = await verifyRemoteRefs(repoId, entry.clone, [headRef, baseRef]);
+      finishTrace("finish.git.end", traceKey);
       if (!remote || remote.get(headRef) !== request.headSha || remote.get(baseRef) !== request.baseSha) throw changed();
       const displayed = request.files;
       if (displayed.length !== entry.view.files.length || new Set(displayed.map(file => file.path)).size !== displayed.length ||
         displayed.some(file => !file.checked || file.checkoffStale || !entry.view.files.some(current => current.path === file.path && current.baseHash === file.baseHash && current.headHash === file.headHash))) throw changed();
+      finishTrace("finish.service.start", traceKey);
       const status = await deps.service.status();
       if (status.state === "unreachable" || status.state === "incompatible") throw new ServiceConnectionError(status.reason);
       const supportsFinish = Number(status.serviceVersion.match(/^0\.11\.(\d+)/)?.[1]) >= 3;
@@ -432,15 +436,18 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       const notes = await deps.service.listNotes(repoId, prNumber);
       if (notes.some(note => note.state === "addressed") || notes.length !== request.notes.length ||
         notes.some(note => !request.notes.some(displayed => JSON.stringify(displayed) === JSON.stringify(note)))) throw changed();
+      finishTrace("finish.service.end", traceKey);
       if (!inbox) return null;
       // The checkoff acknowledgement can reach the window before its inbox poll.
       // A later counter is safe only if the service entry still matches the exact
       // files, notes and handoff that the reviewer was looking at.
       if (inbox.reviewVersion < request.reviewVersion || inbox.handoffState.revision !== request.handoffRevision || inbox.addressedNoteIds.length) throw changed();
+      finishTrace("finish.write.start", traceKey);
       const result = await writeServiceState(entry, () => deps.service.finishReview(repoId, prNumber, {
         expectedReviewVersion: inbox.reviewVersion, headSha: request.headSha, baseSha: request.baseSha,
         paths: displayed.map(file => file.path),
       }));
+      finishTrace("finish.write.end", traceKey);
       if (result.repoId !== repoId || result.prNumber !== prNumber || result.finish?.headSha !== request.headSha || result.finish.baseSha !== request.baseSha) throw new Error("The service did not confirm completion of the displayed review.");
       return result;
     },
@@ -486,11 +493,11 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       if (entry) entry.serviceStateFresh = false;
       return openReview(repoId, prNumber, false);
     },
-    async openVerifiedPr(repoId, prNumber, revision) {
+    async openVerifiedPr(repoId, prNumber, revision, prepared) {
       const id = key(repoId, prNumber);
       const pending = loading.get(id);
       if (pending) await pending;
-      const request = loadPr(repoId, prNumber, false, revision).finally(() => {
+      const request = loadPr(repoId, prNumber, false, revision, prepared).finally(() => {
         if (loading.get(id) === request) loading.delete(id);
       });
       loading.set(id, request);

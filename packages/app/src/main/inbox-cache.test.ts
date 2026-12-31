@@ -77,7 +77,7 @@ function inboxWithRealReviewers(deps: InboxDeps): Inbox {
       enqueueFilesViewed: () => {}, repoUrl: () => repo.url, machine: "test",
     }),
   ]));
-  return new Inbox({ ...deps, open: (key, revision) => reviewers.get(key.repoId)!.openVerifiedPr(key.repoId, key.prNumber, revision) });
+  return new Inbox({ ...deps, open: (key, revision, prepared) => reviewers.get(key.repoId)!.openVerifiedPr(key.repoId, key.prNumber, revision, prepared) });
 }
 
 describe("cross-project inbox integration", () => {
@@ -100,6 +100,54 @@ describe("cross-project inbox integration", () => {
       expect(service.storage.listReviews(repo.repoId)).toEqual([]);
       expect(service.reads.filter(request => request.method !== "GET" && request.url !== "/api/inbox")).toEqual([]);
     }
+  });
+
+  it("shares in-flight preparation across invalidation and opens with live authored state without reading the blobs again", async () => {
+    const { deps, repositories, services } = await integration("0.11.3");
+    const repo = repositories[0]!;
+    const original = deps.git;
+    let reads = 0;
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const held = new Promise<void>(resolve => { release = resolve; });
+    deps.git = {
+      ...original,
+      async showFile(clone, rev, path) {
+        if (clone.endsWith("example__first.git")) {
+          reads++;
+          if (reads === 1) { enter(); await held; }
+        }
+        return original.showFile(clone, rev, path);
+      },
+    };
+    const cache = createInboxCache(deps);
+    const key = { repoId: repo.repoId, prNumber: 1 };
+    await cache.refresh();
+    await entered;
+    cache.invalidate();
+    const verifying = cache.verify(key, true);
+    release();
+    const verified = await verifying;
+    expect(verified?.prepared?.files).toHaveLength(2);
+    expect(reads).toBe(4);
+    const file = verified!.prepared!.files.find(file => file.path === "a.rb")!;
+    // The prepared diff contains no service state. A new checkoff after preparation
+    // must still be read live when the review opens.
+    services[0]!.storage.putFileState(repo.repoId, 1, { path: file.path, checked: true,
+      baseHash: file.baseHash, headHash: file.headHash, baseContent: file.baseContent,
+      headContent: file.headContent, machine: "other-machine" });
+    const reviewer = createReviewer({
+      git: deps.git, service: createServiceClient(() => deps.connection(repo.repoId)),
+      listPrs: async repoId => listOpenPrs(repoId, github.token),
+      getPr: async (repoId, number) => getPullRequest(repoId, number, github.token),
+      enqueueFilesViewed: () => {}, repoUrl: () => repo.url, machine: "test",
+    });
+    const view = await reviewer.openVerifiedPr(repo.repoId, 1, { headSha, baseSha }, verified!.prepared);
+    expect(view.files.find(candidate => candidate.path === file.path)?.checked).toBe(true);
+    expect(reads).toBe(4);
+    expect((await cache.verify(key, true))?.prepared).toBe(verified!.prepared);
+    expect(reads).toBe(4);
   });
 
   it("keeps the last row and its age when one assigned service fails", async () => {
@@ -220,7 +268,7 @@ describe("cross-project inbox integration", () => {
       listPrs: async () => [summary], getPr: async () => ({ pr: summary }),
       enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "test",
     });
-    const inbox = new Inbox({ ...deps, open: (key, revision) => reviewer.openVerifiedPr(key.repoId, key.prNumber, revision) });
+    const inbox = new Inbox({ ...deps, open: (key, revision, prepared) => reviewer.openVerifiedPr(key.repoId, key.prNumber, revision, prepared) });
     let beginOld!: () => void;
     let releaseOld!: () => void;
     let beginNew!: () => void;

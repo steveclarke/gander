@@ -37,6 +37,19 @@ let editor: monaco.editor.IStandaloneDiffEditor | monaco.editor.IStandaloneCodeE
 let models: monaco.editor.ITextModel[] = [];
 let lineAction: HTMLButtonElement | null = null;
 let lineActionLine: number | null = null;
+let renderedPath: string | null = null;
+let renderedContext: string | null = null;
+let initialNavigation: { diff: monaco.editor.IStandaloneDiffEditor; allowDefault: boolean; change: "next" | "previous" | null; line: number | null; scrollLine: number | null; userMoved: boolean } | null = null;
+
+function cancelInitialNavigation(): void {
+  if (initialNavigation) {
+    initialNavigation.allowDefault = false;
+    initialNavigation.change = null;
+    initialNavigation.line = null;
+    initialNavigation.scrollLine = null;
+    initialNavigation.userMoved = true;
+  }
+}
 // The keymap reaches the two things only this component can do: the tab set, and Monaco's
 // own change-to-change navigation. Exposed rather than lifted, because both belong to the
 // editor instance this component owns.
@@ -45,7 +58,10 @@ defineExpose({
     if (canShowDelta.value) view.value = view.value === "since" ? "diff" : "since";
   },
   goToChange(target: "next" | "previous"): void {
-    if (editor !== null && "goToDiff" in editor) editor.goToDiff(target);
+    if (editor === null || !("goToDiff" in editor)) return;
+    cancelInitialNavigation();
+    if (initialNavigation?.diff === editor && !editor.getLineChanges()) initialNavigation.change = target;
+    else editor.goToDiff(target);
   },
 });
 
@@ -140,6 +156,9 @@ function installLineAction(ed: monaco.editor.ICodeEditor): void {
 }
 
 function dispose(): void {
+  initialNavigation = null;
+  renderedPath = null;
+  renderedContext = null;
   editor?.dispose();
   editor = null;
   lineAction = null;
@@ -156,6 +175,9 @@ function render(): void {
   const file = current.value;
   if (!file || isBinary.value) return; // no `host` element in the DOM for a binary file — see template
   if (!host.value || (view.value === "since" && snapshotFor.value !== snapshotKey.value)) return;
+  if ((window as unknown as { ganderTraceFinish?: boolean }).ganderTraceFinish) console.log("FINISH_TRACE", JSON.stringify({ at: Date.now(), stage: "renderer.render", key: `${props.store.currentRepoId}#${props.store.view?.pr.number}`, path: file.path }));
+  renderedPath = file.path;
+  renderedContext = contextKey.value;
   const lang = languageForPath(file.path);
   if (view.value === "full") {
     const model = monaco.editor.createModel(file.headContent ?? "", lang);
@@ -170,14 +192,44 @@ function render(): void {
     const diff = monaco.editor.createDiffEditor(host.value, diffEditorOptions(props.editorSettings));
     diff.setModel({ original, modified });
     editor = diff;
-    // Monaco computes line changes asynchronously. Reveal once for each newly
-    // opened model, and leave subsequent layout changes and polls alone.
+    // Monaco computes line changes asynchronously. The first-change reveal is a default
+    // for an untouched new editor. An explicit target or movement retires that default
+    // even if the target has already been consumed when Monaco publishes its changes.
+    const navigation = { diff, allowDefault: true, change: null as "next" | "previous" | null, line: null as number | null, scrollLine: null as number | null, userMoved: false };
+    initialNavigation = navigation;
+    for (const side of [diff.getOriginalEditor(), diff.getModifiedEditor()]) {
+      side.onDidChangeCursorPosition(event => {
+        if (event.source === "keyboard" || event.source === "mouse") {
+          cancelInitialNavigation();
+          if (side === diff.getModifiedEditor()) navigation.line = event.position.lineNumber;
+        } else navigation.allowDefault = false;
+      });
+      side.onDidScrollChange(event => {
+        if (event.scrollTopChanged || event.scrollLeftChanged) navigation.allowDefault = false;
+        if (event.scrollTopChanged && navigation.userMoved && navigation.line === null && navigation.change === null && !diff.getLineChanges() && side === diff.getModifiedEditor()) {
+          navigation.scrollLine = side.getVisibleRanges()[0]?.startLineNumber ?? null;
+        }
+      });
+      side.onKeyDown(cancelInitialNavigation);
+    }
     const revealFirst = diff.onDidUpdateDiff(() => {
-      const first = diff.getLineChanges()?.[0];
-      if (!first) return;
+      const changes = diff.getLineChanges();
+      if (!changes) return;
       revealFirst.dispose();
-      if (editor !== diff || pendingReveal.value !== null) return;
-      const line = Math.max(1, first.modifiedStartLineNumber);
+      if (initialNavigation !== navigation || editor !== diff || renderedPath !== current.value?.path || renderedContext !== contextKey.value) return;
+      initialNavigation = null;
+      if (navigation.change) { diff.goToDiff(navigation.change); return; }
+      if (navigation.line !== null) {
+        // Folding and diff layout can move the viewport before the first result. Reveal
+        // the explicit line once more after the folds exist, unless the reader moved.
+        diff.getModifiedEditor().revealLineInCenter(navigation.line);
+        diff.getModifiedEditor().setPosition({ lineNumber: navigation.line, column: 1 });
+        return;
+      }
+      if (navigation.scrollLine !== null) { diff.getModifiedEditor().revealLineNearTop(navigation.scrollLine); return; }
+      if (!navigation.allowDefault || pendingReveal.value !== null || !changes[0]) return;
+      const line = Math.max(1, changes[0].modifiedStartLineNumber);
+      if ((window as unknown as { ganderTraceFinish?: boolean }).ganderTraceFinish) console.log("FINISH_TRACE", JSON.stringify({ at: Date.now(), stage: "renderer.first-change", key: `${props.store.currentRepoId}#${props.store.view?.pr.number}`, line }));
       diff.getModifiedEditor().revealLineInCenter(line);
       diff.getModifiedEditor().setPosition({ lineNumber: line, column: 1 });
     });
@@ -213,7 +265,7 @@ const renderKey = computed(() => {
   // clicked. Holding the key back until it is in hand avoids building the diff against
   // an empty original first, which reads as the whole file having been added.
   if (view.value === "since" && snapshotFor.value !== snapshotKey.value) return null;
-  return JSON.stringify([contextKey.value, file.path, file.baseHash, file.headHash, view.value, snapshotFor.value]);
+  return JSON.stringify([contextKey.value, file.path, file.baseHash, file.headHash, view.value, view.value === "since" ? snapshotFor.value : null]);
 });
 
 // The saved blob belongs to a specific review and checkoff, even when paths coincide.
@@ -257,19 +309,21 @@ onMounted(render);
 // render() before Vue patches the DOM, handing it a stale or absent host element.
 /** Jump to a line the reader picked in the notes drawer, unfolding it if it is hidden. */
 function reveal(): void {
-  const line = pendingReveal.value;
+  const target = pendingReveal.value;
   const ed = headEditor();
-  if (line === null || !ed) return;
+  if (!target || !ed || target.path !== renderedPath || renderedContext !== contextKey.value) return;
+  cancelInitialNavigation();
+  if (initialNavigation) initialNavigation.line = target.line;
   pendingReveal.value = null;
-  ed.revealLineInCenter(line);
-  ed.setPosition({ lineNumber: line, column: 1 });
+  ed.revealLineInCenter(target.line);
+  ed.setPosition({ lineNumber: target.line, column: 1 });
   ed.focus();
 }
 
 watch(renderKey, render, { flush: "post" });
 // A jump into the file already on screen needs no rebuild; render() handles the case
 // where the drawer also switched files, by calling reveal() once the editor exists.
-watch(pendingReveal, (line) => { if (line !== null) reveal(); }, { flush: "post" });
+watch(pendingReveal, (target) => { if (target !== null) reveal(); }, { flush: "post" });
 </script>
 
 <template>
@@ -334,7 +388,7 @@ watch(pendingReveal, (line) => { if (line !== null) reveal(); }, { flush: "post"
       :mode="view"
     />
     <div v-else-if="isBinary" class="binary-note">Binary file — diff cannot be displayed.</div>
-    <div v-else ref="host" class="editor" />
+    <div v-else ref="host" class="editor" @wheel.capture="cancelInitialNavigation" @pointerdown.capture="cancelInitialNavigation" />
   </section>
 </template>
 

@@ -1,6 +1,7 @@
 import type { InboxEntry, PrSummary, PrView } from "@gander/shared";
 import type { InboxKey, InboxRefresh } from "../inbox.js";
 import { createInboxCache, type InboxDeps } from "./inbox-cache.js";
+import type { PreparedInboxContent } from "./inbox-content.js";
 import type { KnownShas } from "./git.js";
 import { inboxKey } from "./inbox-service.js";
 
@@ -12,7 +13,7 @@ export interface InboxCandidateOptions {
 export class Inbox {
   readonly #opening = new Map<string, Promise<PrView | null>>();
   readonly #cache: ReturnType<typeof createInboxCache>;
-  constructor(private readonly deps: InboxDeps & { open(key: InboxKey, revision: KnownShas): Promise<PrView>; terminal?(key: InboxKey, pr: PrSummary, closedAs: "merged" | "closed"): PrView }) {
+  constructor(private readonly deps: InboxDeps & { open(key: InboxKey, revision: KnownShas, prepared?: PreparedInboxContent): Promise<PrView>; terminal?(key: InboxKey, pr: PrSummary, closedAs: "merged" | "closed"): PrView }) {
     this.#cache = createInboxCache(deps);
   }
 
@@ -21,12 +22,13 @@ export class Inbox {
   invalidate() { this.#cache.invalidate(); }
   applyEntry(entry: InboxEntry) { this.#cache.applyEntry(entry); }
   applyLegacyFinish(key: InboxKey, headSha: string, baseSha: string) { this.#cache.applyLegacyFinish(key, headSha, baseSha); }
+  prepareAfter(scope: string | undefined, key: InboxKey) { this.#cache.prepareAfter(scope, key); }
 
   async #open(key: InboxKey, eligibleOnly: boolean): Promise<PrView | null> {
     const verified = await this.#cache.verify(key, eligibleOnly);
     if (!verified) return null;
     if (verified.pr.state !== "OPEN") return this.deps.terminal?.(key, verified.summary, verified.pr.state === "MERGED" ? "merged" : "closed") ?? null;
-    const view = await this.deps.open(key, { headSha: verified.pr.headRefOid, baseSha: verified.pr.baseRefOid });
+    const view = await this.deps.open(key, { headSha: verified.pr.headRefOid, baseSha: verified.pr.baseRefOid }, verified.prepared);
     if (view.serviceStateFresh === false || view.pr.headSha !== verified.pr.headRefOid || view.pr.baseSha !== verified.pr.baseRefOid || view.reviewHeadSha !== verified.pr.headRefOid)
       throw new Error("The pull request changed during verification. Try again.");
     if (eligibleOnly && view.pr.draft) return null;
@@ -57,15 +59,7 @@ export class Inbox {
     const tried = new Set(after ? [inboxKey(after)] : []);
     const tryCandidates = async () => {
       const observed = publications;
-      const keys = await this.#cache.candidateKeys(scope);
-      const rows = this.snapshot().rows;
-      const previous = after && rows.find(row => inboxKey(row) === inboxKey(after));
-      if (previous?.pr.stack) {
-        const stack = previous.pr.stack;
-        const next = rows.filter(row => row.repoId === previous.repoId && (!scope || row.repoId === scope) && row.needsYou && row.pr.stack?.id === stack.id
-          && row.pr.stack.position > stack.position).sort((a, b) => a.pr.stack!.position - b.pr.stack!.position);
-        keys.unshift(...next.map(({ repoId, prNumber }) => ({ repoId, prNumber })));
-      }
+      const keys = await this.#cache.candidateKeys(scope, after);
       for (const key of keys) {
         if (publications !== observed) break;
         const id = inboxKey(key);
