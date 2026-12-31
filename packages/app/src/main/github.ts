@@ -430,3 +430,27 @@ export async function listInboxPrs(repoIds: readonly string[], token: string, fe
   }
   return listing;
 }
+
+export async function getInboxPr(repoId: string, number: number, token: string, fetchImpl: typeof fetch = fetch): Promise<{ viewer: string; pr: GithubInboxPr }> {
+  const [owner, name] = repoId.split("/");
+  const response = await inboxGraphql(`query InboxCandidate($owner: String!, $name: String!, $number: Int!) {
+    viewer { login }
+    repository(owner: $owner, name: $name) { pullRequest(number: $number) { ${inboxFields} } }
+    rateLimit { cost remaining resetAt }
+  }`, { owner, name, number }, token, fetchImpl);
+  if (response.errors?.length) throw new Error(response.errors.map(e => e.message).join("\n"));
+  const parsed = z.object({ viewer: z.object({ login: z.string() }), repository: z.object({ pullRequest: inboxPrSchema }) }).parse(response.data);
+  const pr = parsed.repository.pullRequest;
+  while (pr.reviewRequests.pageInfo.hasNextPage) {
+    const response = await inboxGraphql(`query InboxReviewRequests($id: ID!, $cursor: String) {
+      node(id: $id) { ... on PullRequest { reviewRequests(first: 20, after: $cursor) {
+        pageInfo { hasNextPage endCursor } nodes { requestedReviewer { ... on User { login } ... on Team { slug } } }
+      } } } rateLimit { cost remaining resetAt }
+    }`, { id: pr.id, cursor: pr.reviewRequests.pageInfo.endCursor }, token, fetchImpl);
+    if (response.errors?.length) throw new Error(response.errors.map(e => e.message).join("\n"));
+    const page = z.object({ reviewRequests: inboxRequests }).parse(response.data?.node).reviewRequests;
+    pr.reviewRequests.nodes.push(...page.nodes);
+    pr.reviewRequests.pageInfo = page.pageInfo;
+  }
+  return { viewer: parsed.viewer.login, pr };
+}
