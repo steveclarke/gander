@@ -35,7 +35,10 @@ export class Inbox {
   }
 
   async openCandidate({ scope, after }: InboxCandidateOptions = {}): Promise<{ key: InboxKey; view: PrView } | null> {
-    const refreshing = this.refresh();
+    const refreshing = this.refresh().catch(error => {
+      console.warn("Inbox refresh failed", String(error));
+      return this.snapshot();
+    });
     const tried = new Set(after ? [inboxKey(after)] : []);
     const tryCandidates = async () => {
       const keys = await this.#cache.candidateKeys(scope);
@@ -62,7 +65,6 @@ export class Inbox {
     };
     const cached = await tryCandidates();
     if (cached) {
-      void refreshing.catch(error => console.warn("Inbox refresh failed", String(error)));
       return cached;
     }
     await refreshing;

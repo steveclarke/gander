@@ -147,7 +147,9 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
       for (const window of BrowserWindow.getAllWindows()) window.webContents.send("gander:inboxChanged", snapshot);
     },
   });
+  let inboxActive = false;
   function refreshInboxAfterWrite() {
+    if (!inboxActive) return;
     inbox.invalidate();
     void inbox.refresh("service").catch(error => console.warn("Inbox refresh failed", String(error)));
   }
@@ -286,8 +288,8 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     return view;
   }
   ipcMain.handle("gander:openPr", (event, repoId: string, n: number) => openReview(event.sender.id, repoId, n));
-  ipcMain.handle("gander:inboxSnapshot", () => inbox.snapshot());
-  ipcMain.handle("gander:refreshInbox", (_event, kind?: InboxRefresh) => inbox.refresh(kind));
+  ipcMain.handle("gander:inboxSnapshot", () => { inboxActive = true; return inbox.snapshot(); });
+  ipcMain.handle("gander:refreshInbox", (_event, kind?: InboxRefresh) => { inboxActive = true; return inbox.refresh(kind); });
   function recordInboxOpen(senderId: number, generation: number, key: InboxKey) {
     if (localOpenGenerations.get(senderId) !== generation) return;
     closeLocalView(senderId);
@@ -295,12 +297,14 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     saveConfig(cfg);
   }
   ipcMain.handle("gander:openInboxPr", async (event, key: InboxKey) => {
+    inboxActive = true;
     const generation = nextLocalOpenGeneration(event.sender.id);
     const view = await inbox.openPr(key);
     recordInboxOpen(event.sender.id, generation, key);
     return view;
   });
   ipcMain.handle("gander:openInboxCandidate", async (event, scope?: string, after?: InboxKey) => {
+    inboxActive = true;
     const generation = nextLocalOpenGeneration(event.sender.id);
     const result = await inbox.openCandidate({ scope, after });
     if (result) recordInboxOpen(event.sender.id, generation, result.key);
