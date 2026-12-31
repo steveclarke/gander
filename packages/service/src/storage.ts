@@ -2,7 +2,7 @@ import Database from "better-sqlite3";
 import { gzipSync, gunzipSync } from "node:zlib";
 import type { InboxRequest, InboxEntry, HandoffState, PutHandoff, PutFinish, Finish, ConditionalUncheck, FileCheckoff, MarkAddressed, MarkInProgress, NewNote, PrContext, PutFileState, Note, ReviewState, UpdateNote } from "@gander/shared";
 
-export const INBOX_TABLES = `
+const INBOX_TABLES = `
 CREATE TABLE IF NOT EXISTS review_handoffs (
   review_id INTEGER PRIMARY KEY REFERENCES reviews(id),
   revision INTEGER NOT NULL,
@@ -65,8 +65,19 @@ CREATE TABLE IF NOT EXISTS notes (
 );
 CREATE INDEX IF NOT EXISTS notes_by_review ON notes(review_id);
 CREATE UNIQUE INDEX IF NOT EXISTS note_numbers_by_review ON notes(review_id, review_number);
-${INBOX_TABLES}
 `;
+
+/** Add the inbox schema to an existing review database, including direct service starts. */
+export function ensureInboxSchema(db: Database.Database): void {
+  db.transaction(() => {
+    const columns = db.pragma("table_info(reviews)") as Array<{ name: string }>;
+    if (columns.length === 0) return;
+    if (!columns.some(column => column.name === "inbox_revision")) {
+      db.exec("ALTER TABLE reviews ADD COLUMN inbox_revision INTEGER NOT NULL DEFAULT 0");
+    }
+    db.exec(INBOX_TABLES);
+  }).immediate();
+}
 
 export class CheckConflict extends Error {
   constructor(readonly path: string, readonly current: FileCheckoff | null) {
@@ -140,6 +151,7 @@ export function openStorage(dbPath: string): Storage {
   db.pragma("foreign_keys = ON");
   db.pragma("journal_mode = WAL");
   db.exec(SCHEMA);
+  ensureInboxSchema(db);
 
   const reviewId = (repoId: string, prNumber: number): number => {
     db.prepare("INSERT OR IGNORE INTO reviews (repo_id, pr_number) VALUES (?, ?)").run(repoId, prNumber);
@@ -407,8 +419,8 @@ export function openStorage(dbPath: string): Storage {
     },
 
     addNote(repoId, prNumber, input) {
-      const rid = reviewId(repoId, prNumber);
       return db.transaction(() => {
+        const rid = reviewId(repoId, prNumber);
         bump(rid);
         const counter = db.prepare("SELECT next_note_number FROM reviews WHERE id = ?").get(rid) as { next_note_number: number };
         db.prepare("UPDATE reviews SET next_note_number = next_note_number + 1 WHERE id = ?").run(rid);
@@ -417,7 +429,7 @@ export function openStorage(dbPath: string): Storage {
           .run(rid, counter.next_note_number, input.path, input.line, input.text, input.headSha, input.sourceContext === null ? null : JSON.stringify(input.sourceContext));
         const row = db.prepare(`SELECT ${NOTE_COLUMNS} FROM notes WHERE id = ?`).get(lastInsertRowid) as NoteRow;
         return rowToNote(row);
-      })();
+      }).immediate();
     },
 
     updateNote(repoId, prNumber, id, input) {

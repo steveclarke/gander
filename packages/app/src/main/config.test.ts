@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { platform } from "node:process";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { loadConfig, resolveServiceConnection, saveConfig, unconfigured } from "./config.js";
+import { loadConfig, readConfig, resolveServiceConnection, saveConfig, unconfigured } from "./config.js";
 import { DEFAULT_APP_SETTINGS, DEFAULT_EDITOR_FONT_FAMILY } from "../settings.js";
 
 let dir: string; let cfgPath: string;
@@ -20,6 +20,13 @@ describe("config", () => {
     const cfg = loadConfig(cfgPath);
     expect(cfg.repos[0]?.repoId).toBe("acme/atlas");
     expect(cfg.repos[0]?.localPath).toBe("/tmp/atlas");
+  });
+
+  it("reads a supported legacy configuration without persisting its migration", () => {
+    const source = JSON.stringify({ serviceUrl: "https://example.com", serviceToken: "test", settings: DEFAULT_APP_SETTINGS, repos: [] });
+    writeFileSync(cfgPath, source);
+    expect(readConfig(cfgPath).servers).toEqual([{ id: "default", name: "Review server", url: "https://example.com", token: "test" }]);
+    expect(readFileSync(cfgPath, "utf8")).toBe(source);
   });
 
   it("rejects a config without current settings", () => {

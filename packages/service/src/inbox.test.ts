@@ -65,6 +65,23 @@ it("shares handoffs between HTTP and MCP, rejecting stale writers and retaining 
   } finally { await client.close(); }
 });
 
+it("returns JSON validation errors from MCP and rejects duplicate keys", async () => {
+  const client = new Client({ name: "test", version: "1.0.0" });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${url}/mcp`), { requestInit: { headers: auth } }));
+  try {
+    const arguments_ = { repositories: [{ repoId, prNumbers: [7, 7] }] };
+    const http = await send("POST", "/api/inbox", arguments_);
+    const result = await client.callTool({ name: "get_review_inbox", arguments: arguments_ });
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toEqual(http.json());
+    expect(result.content).toEqual([{ type: "text", text: JSON.stringify(http.json()) }]);
+    const invalid = await client.callTool({ name: "handoff_review", arguments: { repoId, prNumber, ...handoff, extra: true } });
+    expect(invalid.isError).toBe(true);
+    expect(invalid.structuredContent).toMatchObject({ error: expect.any(String) });
+    expect(inbox().reviewVersion).toBe(0);
+  } finally { await client.close(); }
+});
+
 it("keeps HTTP coverage unrestricted and MCP coverage scoped", async () => {
   const client = new Client({ name: "test", version: "1.0.0" });
   await client.connect(new StreamableHTTPClientTransport(new URL(`${url}/mcp`), { requestInit: { headers: auth } }));
