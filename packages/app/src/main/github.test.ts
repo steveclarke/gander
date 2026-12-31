@@ -355,14 +355,27 @@ describe("resolveGithubToken", () => {
     vi.stubEnv("GANDER_GITHUB_API_URL", github.url);
     if (process.platform !== "win32") vi.stubEnv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
     // Only run real Git, with the invented credentials above. Never invoke a developer's gh login.
+    const fallbackRepos: string[] = [];
+    let wrongOwnerCredentialReturned = false;
     const execute = (file: string, args: readonly string[], options?: { env: NodeJS.ProcessEnv; input?: string }) => {
-      if (!options?.input) return Promise.reject(new Error("gh unavailable in fixture"));
+      if (!options?.input) {
+        if (options?.env.GH_REPO === "unconfigured/project") {
+          fallbackRepos.push(options.env.GH_REPO);
+          return Promise.resolve({ stdout: "unconfigured-fixture" });
+        }
+        return Promise.reject(new Error("gh unavailable in fixture"));
+      }
       expect(options.env.GIT_TERMINAL_PROMPT).toBe("0");
       expect(options.env.GCM_INTERACTIVE).toBe("never");
       return new Promise<{ stdout: string }>((resolve, reject) => {
         const child = execFile(file, args, { env: options.env, timeout: 5000 }, (error, stdout) => {
           if (error) reject(new Error("Credential helper failed"));
-          else resolve({ stdout });
+          else {
+            if (options.env.GH_REPO === "unconfigured/project") {
+              wrongOwnerCredentialReturned = /password=(?:alpha|beta)-fixture/.test(stdout);
+            }
+            resolve({ stdout });
+          }
         });
         child.stdin?.end(options.input);
       });
@@ -377,6 +390,12 @@ describe("resolveGithubToken", () => {
         await credentials.run(repo, "stale-settings", (candidate) => setFileViewed(prs[0]!.githubId, "a.ts", true, candidate));
         expect(github.isViewed(repo, "a.ts")).toBe(true);
       }
+      github.register("unconfigured/project", [{ number: 1, title: "Unconfigured owner", baseSha: "a", headSha: "b" }]);
+      github.requireToken("unconfigured/project", "unconfigured-fixture");
+      const unconfigured = await credentials.run("unconfigured/project", undefined, (token) => listOpenPrs("unconfigured/project", token));
+      expect(unconfigured.map((pr) => pr.title)).toEqual(["Unconfigured owner"]);
+      expect(wrongOwnerCredentialReturned).toBe(true);
+      expect(fallbackRepos).toEqual(["unconfigured/project"]);
       const started = Date.now();
       await expect(credentials.run("missing/project", undefined, (token) => listOpenPrs("missing/project", token)))
         .rejects.toThrow(/No GitHub token with access to missing\/project/);

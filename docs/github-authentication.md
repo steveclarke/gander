@@ -48,9 +48,17 @@ and set a username on each owner URL in Git configuration, for example:
 
 Git matches each owner section to repositories under that owner even with
 `useHttpPath` disabled. Sign in once per configured account using the normal
-Git credential helper interaction. Git's owner matching was tested with Git
-2.56.1 and a stand-in helper. Verification with Windows Credential Manager is
-pending. Developer-only worktree and release scripts also invoke `gh`; those
+Git credential helper interaction. Configure a section for each owner whose
+credentials differ. An owner without a matching section may receive a credential
+for another owner, so Gander retries with the next source when GitHub refuses
+access.
+
+This owner-scoped configuration was verified on Windows 11 using Git 2.56.1
+and Git Credential Manager's generic provider with a test hostname and invented
+tokens. Two owners retained separate entries and repositories under each owner
+received the corresponding credential without a prompt. GCM refused to access
+the store from an SSH login and succeeded in the desktop session. The GitHub.com
+provider with real tokens remains unverified. Developer-only worktree and release scripts also invoke `gh`; those
 scripts are outside the packaged app runtime.
 
 Viewed-state mutations run from a durable queue in Electron user data. Queue entries
