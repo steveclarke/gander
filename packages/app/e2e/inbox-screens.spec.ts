@@ -9,7 +9,7 @@ const draftTitle = "A complete pull request title for project 0 and change 3 " +
 const firstLine = "const firstChangedLine = " + JSON.stringify("A".repeat(130)) + ";";
 const source = Array.from({ length: 60 }, (_, n) => `// unchanged context ${n}`).join("\n");
 const changedSource = source.replace("// unchanged context 23", firstLine);
-const nestedPaths = Array.from({ length: 27 }, (_, i) => `application/${["accounts", "billing", "preferences", "reporting", "security", "notifications"][i % 6]}/components/${i % 2 ? "shared" : "details"}/${["account-preferences-panel", "payment-summary-widget", "notification-schedule-editor", "report-export-controls", "access-policy-review", "email-delivery-settings"][i % 6]}-${i + 1}.ts`);
+const nestedPaths = Array.from({ length: 27 }, (_, i) => `00-application/${["accounts", "billing", "preferences", "reporting", "security", "notifications"][i % 6]}/components/${i % 2 ? "shared" : "details"}/${["account-preferences-panel", "payment-summary-widget", "notification-schedule-editor", "report-export-controls", "access-policy-review", "email-delivery-settings"][i % 6]}-${i + 1}.ts`);
 
 
 const readSnapshot = (page: Page) => page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.inboxSnapshot());
@@ -62,8 +62,9 @@ test("opens the cross-project inbox, keeps reading anchored, and finishes agains
   const repositories: RepositoryFixture[] = [];
   for (let index = 0; index < 12; index++) {
     const nested = index === 1 ? nestedPaths : [];
+    const longPath = index === 1 ? "00-application/accounts/components/details/0-long.ts" : "0-long.ts";
     const repo = await world.addRepository({ repoId: `example/project-${String(index).padStart(2,"0")}`, title: index === 0 ? firstTitle : `Review account preferences in project ${index}`,
-      baseFiles: { "0-long.ts": source, ...Object.fromEntries(nested.map(path => [path, "export const value = 1;\n"])) }, featureFiles: { "0-long.ts": changedSource, ...Object.fromEntries(nested.map(path => [path, "export const value = 2;\n"])) } });
+      baseFiles: { [longPath]: source, ...Object.fromEntries(nested.map(path => [path, "export const value = 1;\n"])) }, featureFiles: { [longPath]: changedSource, ...Object.fromEntries(nested.map(path => [path, "export const value = 2;\n"])) } });
     repositories.push(repo);
     world.github.updatePullRequest(repo.repoId, { number: 1, title: repo.title, headSha: repo.headSha, baseSha: repo.baseSha, requestedReviewers: index === 11 ? [] : ["e2e-reviewer"], updatedAt: `2026-01-${String(index + 1).padStart(2,"0")}T00:00:00Z`, checks: index === 1 ? "FAILURE" : "SUCCESS" });
     for (let number = 2; number <= (index < 4 ? 4 : 3); number++) {

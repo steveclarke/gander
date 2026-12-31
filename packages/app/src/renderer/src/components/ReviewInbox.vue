@@ -114,8 +114,10 @@ watch(() => props.snapshot, snapshot => { if (explicitRefresh) { explicitRefresh
         <PullRequestAvatar :owner="latest.get(keyOf(row))?.pr.owner ?? row.pr.owner" />
         <span class="row-main">
           <span class="row-title">{{ row.pr.title }}</span>
+          <span class="row-secondary">
           <span class="row-meta">{{ row.repoId.split('/').at(-1) }} #{{ row.prNumber }} · <span class="pr-owner-name" :title="latest.get(keyOf(row))?.pr.owner?.login ?? row.pr.owner?.login">{{ latest.get(keyOf(row))?.pr.owner?.name ?? row.pr.owner?.name ?? 'Unknown' }}</span></span>
           <span class="row-reason" :title="[row.github.error, row.service.error, row.content.error].filter(Boolean).join(' · ')" :class="{ ready: latest.get(keyOf(row))?.needsYou }">{{ reason(row) }}<span v-if="row.pr.stack"> · {{ row.pr.stack.position }}/{{ row.pr.stack.size }}</span></span>
+          </span>
         </span>
         <span class="check-mark" :title="latest.get(keyOf(row))?.checks ?? ''"><CircleAlert v-if="['FAILURE','ERROR'].includes(latest.get(keyOf(row))?.checks ?? '')" :size="12" class="failed"/><Clock v-else-if="latest.get(keyOf(row))?.checks === 'PENDING'" :size="12"/><CheckCircle2 v-else-if="expanded && latest.get(keyOf(row))?.checks === 'SUCCESS'" :size="12"/></span>
       </button>
@@ -138,10 +140,9 @@ header button, .inbox-filters button, .source-warning button { background: trans
 .stack-heading { display: flex; align-items: center; gap: 5px; padding: 6px 8px; color: var(--muted-foreground); font-size: 10px; }
 .stack-group .inbox-row { padding-left: 15px; }
 .group-label { font-size: 10px; padding: 5px 8px; background: var(--elevated-background); color: var(--muted-foreground); }
-.expanded .row-main { display: block; }
-.expanded .row-title { display: block; margin-bottom: 3px; }
-.expanded .row-meta, .expanded .row-reason { display: inline; }
-.expanded .row-reason { margin-left: 6px; }
+.row-secondary { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.expanded .row-secondary { flex-direction: row; align-items: center; gap: 6px; }
+.expanded .row-reason { flex: none; max-width: 50%; }
 .inbox-list { overflow: auto; position: relative; min-height: 0; scrollbar-gutter: stable; }
 .inbox-row { width: 100%; display: flex; align-items: flex-start; gap: 7px; text-align: left; padding: 9px 6px 9px 8px; border: 0; border-bottom: 1px solid var(--workbench-border); background: transparent; color: var(--workbench-foreground); font: inherit; cursor: pointer; }
 .inbox-row.selected { background: color-mix(in srgb, var(--accent) 17%, var(--panel-background)); }
@@ -150,7 +151,7 @@ header button, .inbox-filters button, .source-warning button { background: trans
 .inbox-row :deep(.pr-avatar) { width: 20px; height: 20px; }
 .row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .row-title { font-size: 12px; font-weight: 600; line-height: 1.35; white-space: normal; overflow-wrap: anywhere; }
-.row-meta { font-size: 10px; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-meta { min-width: 0; font-size: 10px; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row-reason { font-size: 10px; color: var(--muted-foreground); height: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row-reason.ready { color: var(--accent); font-weight: 600; }
 .check-mark { width: 12px; flex: none; color: var(--muted-foreground); }

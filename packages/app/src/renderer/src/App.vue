@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, shallowRef, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, shallowRef, watch } from "vue";
 import { X } from "@lucide/vue";
 import type { InboxKey, InboxSnapshot } from "../../inbox.js";
 import ReviewFooter from "./components/ReviewFooter.vue";
@@ -173,7 +173,11 @@ watch(activeMode, (mode) => {
   quickFileOpen.value = false;
 });
 
-watch(reviewKey, () => { quickFileOpen.value = false; });
+watch(reviewKey, async () => {
+  quickFileOpen.value = false;
+  await nextTick();
+  document.querySelector(".right-files .tnode.sel")?.scrollIntoView({ block: "nearest" });
+});
 watch([noteDraft, activeMode], ([draft, mode]) => {
   if (draft && mode === "pulls") drawerOpen.value = true;
 });
