@@ -2,7 +2,7 @@ import Database from "better-sqlite3";
 import { gzipSync, gunzipSync } from "node:zlib";
 import type { InboxRequest, InboxEntry, HandoffState, PutHandoff, PutFinish, Finish, ConditionalUncheck, FileCheckoff, MarkAddressed, MarkInProgress, NewNote, PrContext, PutFileState, Note, ReviewState, UpdateNote } from "@gander/shared";
 
-export const INBOX_TABLES = `
+const INBOX_TABLES = `
 CREATE TABLE IF NOT EXISTS review_handoffs (
   review_id INTEGER PRIMARY KEY REFERENCES reviews(id),
   revision INTEGER NOT NULL,
@@ -19,6 +19,11 @@ CREATE TABLE IF NOT EXISTS review_finishes (
   at TEXT NOT NULL,
   files TEXT NOT NULL
 );
+`;
+
+const NOTE_INDEXES = `
+CREATE INDEX IF NOT EXISTS notes_by_review ON notes(review_id);
+CREATE UNIQUE INDEX IF NOT EXISTS note_numbers_by_review ON notes(review_id, review_number);
 `;
 
 const SCHEMA = `
@@ -63,10 +68,82 @@ CREATE TABLE IF NOT EXISTS notes (
   addressed_at TEXT,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
-CREATE INDEX IF NOT EXISTS notes_by_review ON notes(review_id);
-CREATE UNIQUE INDEX IF NOT EXISTS note_numbers_by_review ON notes(review_id, review_number);
+${NOTE_INDEXES}
 ${INBOX_TABLES}
 `;
+
+/** Upgrade a stored review schema in release order before current-schema indexes are created. */
+export function migrateSchema(db: Database.Database): void {
+  db.transaction(() => {
+    const reviewColumns = new Set((db.pragma("table_info(reviews)") as Array<{ name: string }>).map(column => column.name));
+    if (!reviewColumns.size) return; // A new database gets SCHEMA on first open.
+    const noteColumns = new Set((db.pragma("table_info(notes)") as Array<{ name: string }>).map(column => column.name));
+
+    // 0.8.0 introduced permanent per-review note numbers.
+    const missingCounter = !reviewColumns.has("next_note_number");
+    const missingNumber = noteColumns.size > 0 && !noteColumns.has("review_number");
+    if (missingCounter) db.exec("ALTER TABLE reviews ADD COLUMN next_note_number INTEGER NOT NULL DEFAULT 1");
+    if (missingNumber) {
+      // Rebuilding makes both identities explicit invariants: global ids never recycle,
+      // and every note has one immutable number within its pull-request review.
+      db.exec(`
+        CREATE TABLE notes_0_8_0 (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          review_id INTEGER NOT NULL REFERENCES reviews(id),
+          review_number INTEGER NOT NULL,
+          path TEXT,
+          line INTEGER,
+          text TEXT NOT NULL,
+          state TEXT NOT NULL DEFAULT 'open',
+          head_sha TEXT,
+          source_context TEXT,
+          in_progress_note TEXT,
+          commit_ref TEXT,
+          summary TEXT,
+          addressed_at TEXT,
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+        );
+        INSERT INTO notes_0_8_0 (
+          id, review_id, review_number, path, line, text, state, head_sha,
+          source_context, in_progress_note, commit_ref, summary, addressed_at, created_at
+        )
+        SELECT
+          note.id,
+          note.review_id,
+          (
+            SELECT COUNT(*)
+            FROM notes AS earlier
+            WHERE earlier.review_id = note.review_id AND earlier.id <= note.id
+          ),
+          note.path, note.line, note.text, note.state, note.head_sha,
+          note.source_context, note.in_progress_note, note.commit_ref, note.summary,
+          note.addressed_at, note.created_at
+        FROM notes AS note
+        ORDER BY note.id;
+        DROP TABLE notes;
+        ALTER TABLE notes_0_8_0 RENAME TO notes;
+      `);
+    }
+    if (noteColumns.size > 0) db.exec(NOTE_INDEXES);
+    if (noteColumns.size > 0 && (missingCounter || missingNumber)) {
+      // Only initialise counters during the migration. A current counter may be
+      // ahead of the largest remaining note after the reviewer deletes a note.
+      db.exec(`
+        UPDATE reviews
+        SET next_note_number = MAX(next_note_number, COALESCE(
+          (SELECT MAX(note.review_number) + 1 FROM notes AS note WHERE note.review_id = reviews.id),
+          1
+        ))
+      `);
+    }
+
+    // 0.11.3 introduced the inbox revision, handoff and Finish records.
+    if (!reviewColumns.has("inbox_revision")) {
+      db.exec("ALTER TABLE reviews ADD COLUMN inbox_revision INTEGER NOT NULL DEFAULT 0");
+    }
+    db.exec(INBOX_TABLES);
+  }).immediate();
+}
 
 export class CheckConflict extends Error {
   constructor(readonly path: string, readonly current: FileCheckoff | null) {
@@ -139,6 +216,7 @@ export function openStorage(dbPath: string): Storage {
   const db = new Database(dbPath);
   db.pragma("foreign_keys = ON");
   db.pragma("journal_mode = WAL");
+  migrateSchema(db);
   db.exec(SCHEMA);
 
   const reviewId = (repoId: string, prNumber: number): number => {
