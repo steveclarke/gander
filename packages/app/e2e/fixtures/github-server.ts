@@ -52,6 +52,7 @@ export class GithubServer {
   url = "";
   private readonly repositories = new Map<string, RepositoryResponse>();
   beforeInboxList?: () => void | Promise<void>;
+  beforeInboxCandidate?: () => void | Promise<void>;
   inboxListRequests = 0;
   inboxCandidateRequests = 0;
   unavailableRepositories = new Set<string>();
@@ -97,6 +98,7 @@ export class GithubServer {
         }
         if (request.body.query?.includes("query InboxCandidate")) {
           this.inboxCandidateRequests++;
+          await this.beforeInboxCandidate?.();
           const repoId = `${variables.owner}/${variables.name}`;
           const pr = this.repositories.get(repoId)?.pullRequests.find(pr => pr.number === variables.number);
           if (!pr || this.unavailableRepositories.has(repoId)) return { errors: [{ message: "Pull request unavailable" }] };

@@ -142,7 +142,7 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
 
   const inbox = new Inbox({
     repos: () => cfg.repos, connection: repoId => resolveServiceConnection(cfg, repoId),
-    token: githubToken, git, open: key => viewOnServer(key.repoId, reviewer => reviewer.openPr(key.repoId, key.prNumber)), cachePath: join(app.getPath("userData"), "inbox-candidates.json"),
+    token: githubToken, git, open: (key, revision) => viewOnServer(key.repoId, reviewer => reviewer.openVerifiedPr(key.repoId, key.prNumber, revision)), cachePath: join(app.getPath("userData"), "inbox-candidates.json"),
     changed: snapshot => {
       for (const window of BrowserWindow.getAllWindows()) window.webContents.send("gander:inboxChanged", snapshot);
     },

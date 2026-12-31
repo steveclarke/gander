@@ -1,6 +1,7 @@
 import type { InboxEntry, PrView } from "@gander/shared";
 import type { InboxKey, InboxRefresh } from "../inbox.js";
 import { createInboxCache, type InboxDeps } from "./inbox-cache.js";
+import type { KnownShas } from "./git.js";
 import { inboxKey } from "./inbox-service.js";
 
 export interface InboxCandidateOptions {
@@ -10,7 +11,7 @@ export interface InboxCandidateOptions {
 
 export class Inbox {
   readonly #cache: ReturnType<typeof createInboxCache>;
-  constructor(private readonly deps: InboxDeps & { open(key: InboxKey): Promise<PrView> }) {
+  constructor(private readonly deps: InboxDeps & { open(key: InboxKey, revision: KnownShas): Promise<PrView> }) {
     this.#cache = createInboxCache(deps);
   }
 
@@ -22,8 +23,8 @@ export class Inbox {
   async #open(key: InboxKey, eligibleOnly: boolean): Promise<PrView | null> {
     const verified = await this.#cache.verify(key, eligibleOnly);
     if (!verified) return null;
-    const view = await this.deps.open(key);
-    if (view.serviceStateFresh === false || view.pr.headSha !== verified.pr.headRefOid || view.pr.baseSha !== verified.pr.baseRefOid)
+    const view = await this.deps.open(key, { headSha: verified.pr.headRefOid, baseSha: verified.pr.baseRefOid });
+    if (view.serviceStateFresh === false || view.pr.headSha !== verified.pr.headRefOid || view.pr.baseSha !== verified.pr.baseRefOid || view.reviewHeadSha !== verified.pr.headRefOid)
       throw new Error("The pull request changed during verification. Try again.");
     return view;
   }

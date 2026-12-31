@@ -304,7 +304,7 @@ const inboxRequests = z.object({
   pageInfo: inboxPageInfo,
   nodes: z.array(z.object({ requestedReviewer: z.object({ login: z.string().optional() }).nullable() })),
 });
-const inboxPrSchema = z.object({
+export const InboxGithubPrSchema = z.object({
   id: z.string(), number: z.number().int(), title: z.string(),
   headRefOid: z.string(), baseRefOid: z.string(), headRefName: z.string(), baseRefName: z.string(),
   state: z.enum(["OPEN", "CLOSED", "MERGED"]), isDraft: z.boolean(), updatedAt: z.string(),
@@ -316,11 +316,11 @@ const inboxPrSchema = z.object({
   }) })) }),
 });
 const inboxPrPage = z.object({ pullRequests: z.object({
-  pageInfo: inboxPageInfo, nodes: z.array(inboxPrSchema),
+  pageInfo: inboxPageInfo, nodes: z.array(InboxGithubPrSchema),
 }) });
 const inboxRate = z.object({ cost: z.number(), remaining: z.number(), resetAt: z.string() });
 
-export type GithubInboxPr = z.infer<typeof inboxPrSchema>;
+export type GithubInboxPr = z.infer<typeof InboxGithubPrSchema>;
 export type GithubInboxRate = z.infer<typeof inboxRate>;
 export interface GithubInboxListing {
   viewer: string | null;
@@ -484,7 +484,7 @@ export async function getInboxPr(repoId: string, number: number, token: string, 
   }`, { owner, name, number }, token, fetchImpl);
   recordInboxRate(rateState, response.data);
   if (response.errors?.length) throw new Error(response.errors.map(e => e.message).join("\n"));
-  const parsed = z.object({ viewer: z.object({ login: z.string() }), repository: z.object({ pullRequest: inboxPrSchema }) }).parse(response.data);
+  const parsed = z.object({ viewer: z.object({ login: z.string() }), repository: z.object({ pullRequest: InboxGithubPrSchema }) }).parse(response.data);
   const pr = parsed.repository.pullRequest;
   while (pr.reviewRequests.pageInfo.hasNextPage) {
     requireInboxBudget(rateState, 1);
