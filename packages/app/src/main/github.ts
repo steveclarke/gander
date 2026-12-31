@@ -61,6 +61,11 @@ export class GithubApiError extends Error {
   }
 }
 
+async function githubJson<T>(response: Response): Promise<T> {
+  try { return await response.json() as T; }
+  catch { throw new GithubApiError("GitHub returned invalid JSON", false); }
+}
+
 export function isRetryableGithubError(error: unknown): boolean {
   return error instanceof GithubApiError && error.retryable;
 }
@@ -87,13 +92,13 @@ async function graphql<T>(query: string, variables: Record<string, unknown>, tok
       body: JSON.stringify({ query, variables }),
     });
   } catch (error) {
-    throw new GithubApiError(`Could not reach GitHub: ${(error as Error).message}`, true);
+    throw new GithubApiError(`Could not reach GitHub: ${(error as Error).message.split(token).join("[redacted]")}`, true);
   }
   if (!res.ok) {
     const detail = (await res.text()).split(token).join("[redacted]");
     throw new GithubApiError(`GitHub API ${res.status}: ${detail}`, retryableHttpError(res.status, detail), credentialRejected(res.status, detail));
   }
-  const body = (await res.json()) as GraphqlResponse & { data?: T };
+  const body = await githubJson<GraphqlResponse & { data?: T }>(res);
   if (body.errors?.length) {
     const detail = body.errors.map((error) => typeof error.message === "string" ? error.message.split(token).join("[redacted]") : "Unknown GraphQL error").join("; ");
     throw new GithubApiError(`GitHub GraphQL: ${detail}`, retryableGraphqlError(detail), !retryableGraphqlError(detail) && /forbidden|resource not accessible|bad credentials|could not resolve|not authorized/i.test(detail));
@@ -106,13 +111,13 @@ export async function getGithubAccount(token: string, fetchImpl: typeof fetch = 
   try {
     res = await fetchImpl(`${githubApiUrl()}/user`, { headers: githubHeaders(token) });
   } catch (error) {
-    throw new GithubApiError(`Could not reach GitHub: ${(error as Error).message}`, true);
+    throw new GithubApiError(`Could not reach GitHub: ${(error as Error).message.split(token).join("[redacted]")}`, true);
   }
   if (!res.ok) {
     const detail = (await res.text()).split(token).join("[redacted]");
     throw new GithubApiError(`GitHub API ${res.status}: ${detail}`, retryableHttpError(res.status, detail), credentialRejected(res.status, detail));
   }
-  const body = (await res.json()) as { login?: unknown };
+  const body = await githubJson<{ login?: unknown }>(res);
   if (typeof body.login !== "string" || body.login === "") {
     throw new GithubApiError("GitHub's user response did not contain a login", false);
   }
@@ -214,7 +219,7 @@ export async function listOpenPrs(repoId: string, token: string, fetchImpl: type
       const detail = (await res.text()).split(token).join("[redacted]");
       throw new GithubApiError(`GitHub API ${res.status} for ${repoId}: ${detail}`, retryableHttpError(res.status, detail), credentialRejected(res.status, detail));
     }
-    const prs = (await res.json()) as GhPr[];
+    const prs = await githubJson<GhPr[]>(res);
     all.push(...prs);
     if (prs.length < PER_PAGE) break;
     page += 1;
@@ -244,7 +249,7 @@ export async function getPullRequest(repoId: string, number: number, token: stri
     const detail = (await res.text()).split(token).join("[redacted]");
     throw new GithubApiError(`GitHub API ${res.status} for ${repoId}#${number}: ${detail}`, retryableHttpError(res.status, detail), credentialRejected(res.status, detail));
   }
-  const body = (await res.json()) as GhPr & { state: "open" | "closed"; merged: boolean };
+  const body = await githubJson<GhPr & { state: "open" | "closed"; merged: boolean }>(res);
   const { node_id, title, draft, base, head, stack } = body;
   const actor = body.assignees?.[0] ?? body.user;
   const pr: PrSummary = {
@@ -283,18 +288,18 @@ export async function checkGithubToken(token: string, fetchImpl: typeof fetch = 
       headers: { Authorization: `Bearer ${token.trim()}`, Accept: "application/vnd.github+json" },
     });
   } catch (err) {
-    return { ok: false, reason: `Could not reach GitHub: ${(err as Error).message}` };
+    return { ok: false, reason: `Could not reach GitHub: ${(err as Error).message.split(token.trim()).join("[redacted]")}` };
   }
   if (res.status === 401) return { ok: false, reason: "GitHub rejected that token." };
   if (!res.ok) return { ok: false, reason: `GitHub answered ${res.status}` };
-  const body = (await res.json()) as { login?: unknown };
+  const body = await githubJson<{ login?: unknown }>(res);
   return { ok: true, login: typeof body.login === "string" ? body.login : "an account" };
 }
 
 export async function resolveGithubToken(
+  repoId: string,
   configToken?: string,
   execute: ExecFileFn = runCredential,
-  repoId?: string,
   accepts: (token: string) => Promise<boolean> = async () => true,
   preferred?: string,
 ): Promise<string> {
@@ -305,7 +310,7 @@ export async function resolveGithubToken(
     return accepts(token);
   }
   const explicit = process.env.GANDER_GITHUB_TOKEN;
-  const message = `No GitHub token${repoId ? ` with access to ${repoId}` : ""}. Configure Git credentials, add a token in Settings → Connection, or sign in with gh auth login.`;
+  const message = `No GitHub token with access to ${repoId}. Configure Git credentials, add a token in Settings → Connection, or sign in with gh auth login.`;
   if (explicit) {
     if (await tryToken(explicit)) return explicit;
     throw new Error(message);
@@ -313,25 +318,23 @@ export async function resolveGithubToken(
   if (preferred && await tryToken(preferred)) return preferred;
   if (configToken && await tryToken(configToken)) return configToken;
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_ASKPASS: "", SSH_ASKPASS: "", GH_PROMPT_DISABLED: "1" };
-  if (repoId) {
-    env.GH_REPO = repoId;
-    // Git credential helpers run child commands in this same environment.
-    if (process.platform !== "win32") {
-      const path = (env.PATH ?? "").split(delimiter).filter(Boolean);
-      const systemOnly = path.every((dir) => ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].includes(dir));
-      env.PATH = (systemOnly ? [...TOOL_DIRS, ...path] : [...path, ...TOOL_DIRS]).join(delimiter);
-    }
-    const git = process.platform === "win32" ? windowsToolPaths("git")[0] : "git";
-    if (git) {
-      let password: string | undefined;
-      try {
-        const { stdout } = await execute(git, ["-c", "credential.interactive=false", "-c", "core.askPass=", "credential", "fill"], {
-          env, input: `protocol=https\nhost=github.com\npath=${repoId}.git\n\n`,
-        });
-        password = stdout.split(/\r?\n/).find((line) => line.startsWith("password="))?.slice(9);
-      } catch { /* no usable Git helper */ }
-      if (password && await tryToken(password)) return password;
-    }
+  env.GH_REPO = repoId;
+  // Git credential helpers run child commands in this same environment.
+  if (process.platform !== "win32") {
+    const path = (env.PATH ?? "").split(delimiter).filter(Boolean);
+    const systemOnly = path.every((dir) => ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].includes(dir));
+    env.PATH = (systemOnly ? [...TOOL_DIRS, ...path] : [...path, ...TOOL_DIRS]).join(delimiter);
+  }
+  const git = process.platform === "win32" ? windowsToolPaths("git")[0] : "git";
+  if (git) {
+    let password: string | undefined;
+    try {
+      const { stdout } = await execute(git, ["-c", "credential.interactive=false", "-c", "core.askPass=", "credential", "fill"], {
+        env, input: `protocol=https\nhost=github.com\npath=${repoId}.git\n\n`,
+      });
+      password = stdout.split(/\r?\n/).find((line) => line.startsWith("password="))?.slice(9);
+    } catch { /* no usable Git helper */ }
+    if (password && await tryToken(password)) return password;
   }
   const ghPaths = process.platform === "win32" ? windowsToolPaths("gh", env) : GH_PATHS;
   for (const gh of ghPaths) {
@@ -354,7 +357,7 @@ export function createGithubTokenResolver(execute: ExecFileFn = runCredential) {
       let result: T;
       let rejection: GithubApiError | undefined;
       try {
-        const token = await resolveGithubToken(configToken, execute, repoId, async (candidate) => {
+        const token = await resolveGithubToken(repoId, configToken, execute, async (candidate) => {
           try {
             result = await operation(candidate);
             return true;

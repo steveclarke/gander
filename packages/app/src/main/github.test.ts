@@ -207,6 +207,14 @@ describe("setFileViewed", () => {
     );
   });
 
+  it("redacts the credential from response errors and malformed JSON", async () => {
+    const token = "fixture-secret";
+    const refused = (async () => new Response(`Rejected ${token}`, { status: 401 })) as typeof fetch;
+    const malformed = (async () => new Response(token, { status: 200 })) as typeof fetch;
+    await expect(setFileViewed("PR_123", "a.ts", true, token, refused)).rejects.toThrow(/Rejected \[redacted\]/);
+    await expect(setFileViewed("PR_123", "a.ts", true, token, malformed)).rejects.toThrow(/^GitHub returned invalid JSON$/);
+  });
+
   it("classifies rate limits and server errors for retry but not authentication failures", async () => {
     const rateLimited = setFileViewed("PR_123", "src/a.ts", true, "tok", (async () =>
       new Response("slow down", { status: 429 })) as typeof fetch);
@@ -290,7 +298,7 @@ describe("resolveGithubToken", () => {
       return { stdout: options?.env?.GH_REPO === "alpha/project" ? "alpha-token" : "beta-token" };
     };
     for (const repo of ["alpha/project", "beta/project"]) {
-      const token = await resolveGithubToken(undefined, execute, repo, async (candidate: string) => {
+      const token = await resolveGithubToken(repo, undefined, execute, async (candidate: string) => {
         attempted.push(candidate);
         return candidate === `${repo.split("/")[0]}-token`;
       });
@@ -381,21 +389,22 @@ describe("resolveGithubToken", () => {
 
   it("prefers the explicit environment token without consulting gh", async () => {
     process.env.GANDER_GITHUB_TOKEN = "env-tok";
-    expect(await resolveGithubToken(undefined, async () => { throw new Error("gh must not run"); })).toBe("env-tok");
+    expect(await resolveGithubToken("alpha/project", undefined, async () => { throw new Error("gh must not run"); })).toBe("env-tok");
   });
 
   it.skipIf(process.platform === "win32")("returns the trimmed output of `gh auth token` when it succeeds", async () => {
-    const fakeExecFile = async (file: string, args: readonly string[]) => {
+    const fakeExecFile = async (file: string, args: readonly string[], options?: { input?: string }) => {
+      if (options?.input) throw new Error("No Git credential helper");
       expect(file).toBe("gh");
       expect(args).toEqual(["auth", "token"]);
       return { stdout: "gh-tok\n" };
     };
-    expect(await resolveGithubToken(undefined, fakeExecFile)).toBe("gh-tok");
+    expect(await resolveGithubToken("alpha/project", undefined, fakeExecFile)).toBe("gh-tok");
   });
 
   it("prefers a configured token over spawning gh", async () => {
     const fakeExecFile = async () => { throw new Error("gh must not run"); };
-    expect(await resolveGithubToken("config-tok", fakeExecFile)).toBe("config-tok");
+    expect(await resolveGithubToken("alpha/project", "config-tok", fakeExecFile)).toBe("config-tok");
   });
 
   it.skipIf(process.platform === "win32")("finds gh in Homebrew when PATH does not have it", async () => {
@@ -407,8 +416,8 @@ describe("resolveGithubToken", () => {
       if (file !== "/opt/homebrew/bin/gh") throw new Error("command not found");
       return { stdout: "brew-tok\n" };
     };
-    expect(await resolveGithubToken(undefined, fakeExecFile)).toBe("brew-tok");
-    expect(tried).toEqual(["gh", join(homedir(), ".local", "share", "mise", "shims", "gh"), "/opt/homebrew/bin/gh"]);
+    expect(await resolveGithubToken("alpha/project", undefined, fakeExecFile)).toBe("brew-tok");
+    expect(tried).toEqual(["git", "gh", join(homedir(), ".local", "share", "mise", "shims", "gh"), "/opt/homebrew/bin/gh"]);
   });
 
   it.skipIf(process.platform === "win32")("finds gh in the mise shim directory when nothing else has it", async () => {
@@ -419,12 +428,12 @@ describe("resolveGithubToken", () => {
       if (file !== shim) throw new Error("command not found");
       return { stdout: "mise-tok\n" };
     };
-    expect(await resolveGithubToken(undefined, fakeExecFile)).toBe("mise-tok");
+    expect(await resolveGithubToken("alpha/project", undefined, fakeExecFile)).toBe("mise-tok");
   });
 
   it("says where to put a token when there is none anywhere", async () => {
     const fakeExecFile = async () => { throw new Error("gh not found"); };
-    await expect(resolveGithubToken(undefined, fakeExecFile)).rejects.toThrow(
+    await expect(resolveGithubToken("alpha/project", undefined, fakeExecFile)).rejects.toThrow(
       /Settings.*Connection.*gh auth login/s,
     );
   });

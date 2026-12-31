@@ -50,8 +50,8 @@ Git matches each owner section to repositories under that owner even with
 `useHttpPath` disabled. Sign in once per configured account using the normal
 Git credential helper interaction. Git's owner matching was tested with Git
 2.56.1 and a stand-in helper. Verification with Windows Credential Manager is
-pending. Developer-only worktree and release
-scripts do invoke it; those scripts are not part of the packaged app runtime.
+pending. Developer-only worktree and release scripts also invoke `gh`; those
+scripts are outside the packaged app runtime.
 
 Viewed-state mutations run from a durable queue in Electron user data. Queue entries
 store the repository, GitHub API base and account login. The worker resolves the

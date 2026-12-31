@@ -64,7 +64,7 @@ async function main() {
   if (!args.withdraw && desired) {
     let stdout = "";
     try {
-      await resolveGithubToken(cfg.githubToken, undefined, repoId, async (githubToken) => {
+      await resolveGithubToken(repoId, cfg.githubToken, undefined, async (githubToken) => {
         try {
           ({ stdout } = await promisify(execFile)("gh", ["pr", "view", String(pr.data), "-R", repoId, "--json", "state,isDraft,headRefOid"], { env: { ...process.env, GH_TOKEN: githubToken, GH_REPO: repoId, GH_PROMPT_DISABLED: "1" }, timeout: 15000 }));
           return true;
