@@ -1,17 +1,30 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildServer } from "../../../service/src/server.js";
 import { openStorage } from "../../../service/src/storage.js";
 import { GithubServer, type PullRequestFixture } from "../../e2e/fixtures/github-server.js";
-import { makeFixtureRepo } from "./fixtures.js";
+import { makeFixtureRepo, type FixtureRepo } from "./fixtures.js";
 import { createGitEngine } from "./git.js";
-import { createInboxCache } from "./inbox-cache.js";
+import { createInboxCache, type InboxDeps } from "./inbox-cache.js";
+import { Inbox } from "./inbox.js";
+import { createReviewer } from "./review.js";
+import { createServiceClient } from "./service-client.js";
 import { getInboxPr, listInboxPrs, listOpenPrs } from "./github.js";
 import type { RepoEntry } from "@gander/shared";
 
 let github: GithubServer;
+let fixture: FixtureRepo;
+let baseSha: string;
+let headSha: string;
+beforeAll(async () => {
+  // All cases read this immutable source repo through independent clones. Sharing the
+  // source avoids competing Git init/commit subprocesses on the Windows CI worker.
+  fixture = await makeFixtureRepo();
+  baseSha = await fixture.git(["rev-parse", "main"]);
+  headSha = await fixture.git(["rev-parse", "refs/pull/1/head"]);
+});
 const previousUrl = process.env.GANDER_GITHUB_API_URL;
 const close: Array<() => Promise<unknown>> = [];
 beforeEach(async () => {
@@ -28,9 +41,6 @@ afterEach(async () => {
 async function integration(version = "0.11.2", firstGate?: () => Promise<void>) {
   let elapsed = 0;
   const root = mkdtempSync(join(tmpdir(), "gander-inbox-"));
-  const fixture = await makeFixtureRepo();
-  const baseSha = await fixture.git(["rev-parse", "main"]);
-  const headSha = await fixture.git(["rev-parse", "refs/pull/1/head"]);
   const pr: PullRequestFixture = { number: 1, title: "First", baseSha, headSha, requestedReviewers: ["e2e-reviewer"] };
   const repositories: RepoEntry[] = ["example/first", "example/second"].map((repoId, index) => ({
     repoId, serverId: String(index), url: fixture.dir, localPath: fixture.dir,
@@ -48,13 +58,14 @@ async function integration(version = "0.11.2", firstGate?: () => Promise<void>) 
     github.register(repo.repoId, [pr]);
     return { storage, server, reads, url };
   }));
-  const cache = createInboxCache({
+  const deps: InboxDeps = {
     repos: () => repositories,
     connection: repoId => ({ url: services[repositories.findIndex(repo => repo.repoId === repoId)]!.url, token: "t" }),
     token: async () => github.token, git: createGitEngine(join(root, "clones")),
     cachePath: join(root, "candidates.json"), changed: () => {}, now: () => Date.now() + elapsed,
-  });
-  return { cache, repositories, services, pr, fixture, advancePoll: () => { elapsed += 120_001; } };
+  };
+  const cache = createInboxCache(deps);
+  return { cache, deps, repositories, services, pr, fixture, advancePoll: () => { elapsed += 120_001; } };
 }
 
 describe("cross-project inbox integration", () => {
@@ -150,6 +161,82 @@ describe("cross-project inbox integration", () => {
       expect(current.rows.find(row => row.repoId === repositories[0]!.repoId)?.needsYou).toBe(false);
     } finally { release(); await stale; }
     expect(cache.snapshot().rows.find(row => row.repoId === repositories[0]!.repoId)?.pr.title).toBe("Newer");
+  });
+
+  it("drops 50 pull requests merged between launches without individual detail requests", async () => {
+    const { cache, deps, pr, repositories } = await integration("0.11.3");
+    const repoId = repositories[0]!.repoId;
+    const open = Array.from({ length: 50 }, (_, index) => ({ ...pr, number: index + 1, requestedReviewers: [] }));
+    github.register(repoId, open);
+    await cache.refresh();
+    const savedOpen = JSON.parse(readFileSync(deps.cachePath, "utf8")) as { github: Array<[string, unknown]> };
+    expect(savedOpen.github.filter(([key]) => key.startsWith(repoId + "#"))).toHaveLength(50);
+    github.register(repoId, open.map(pr => ({ ...pr, closedAs: "merged" })));
+    const priorDetails = github.inboxCandidateRequests;
+    const restarted = createInboxCache(deps);
+    const result = await restarted.refresh();
+    expect(github.inboxCandidateRequests).toBe(priorDetails);
+    expect(result.rows.filter(row => row.repoId === repoId)).toEqual([]);
+    const saved = JSON.parse(readFileSync(deps.cachePath, "utf8")) as { github: Array<[string, unknown]> };
+    expect(saved.github.filter(([key]) => key.startsWith(repoId + "#"))).toEqual([]);
+  });
+
+  it("retains a merged row in the running session, reads its terminal state once, and never saves it", async () => {
+    const { cache, deps, pr, repositories, advancePoll, services } = await integration("0.11.3");
+    const repoId = repositories[0]!.repoId;
+    await cache.refresh();
+    github.updatePullRequest(repoId, { ...pr, closedAs: "merged" });
+    advancePoll();
+    const closed = await cache.refresh();
+    expect(closed.rows.find(row => row.repoId === repoId)?.reason).toBe("Merged");
+    expect(github.inboxCandidateRequests).toBe(1);
+    const previousReads = services[0]!.reads.length;
+    advancePoll();
+    expect((await cache.refresh()).rows.find(row => row.repoId === repoId)?.reason).toBe("Merged");
+    expect(github.inboxCandidateRequests).toBe(1);
+    expect(services[0]!.reads).toHaveLength(previousReads);
+    const saved = JSON.parse(readFileSync(deps.cachePath, "utf8")) as { github: Array<[string, unknown]> };
+    expect(saved.github.some(([key]) => key === repoId + "#1")).toBe(false);
+  });
+
+  it("continues candidate selection when a checkoff write supersedes a slow initial listing", async () => {
+    const { deps, pr, repositories, services, fixture } = await integration("0.11.3");
+    const summary = { githubId: "PR_fixture", number: 1, title: pr.title, body: "", draft: false,
+      baseRef: "main", headRef: "feature", baseSha: pr.baseSha, headSha: pr.headSha, owner: null, stack: null };
+    const reviewer = createReviewer({
+      git: deps.git, service: createServiceClient(() => deps.connection(repositories[0]!.repoId)),
+      listPrs: async () => [summary], getPr: async () => ({ pr: summary }),
+      enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "test",
+    });
+    const inbox = new Inbox({ ...deps, open: (key, revision) => reviewer.openVerifiedPr(key.repoId, key.prNumber, revision) });
+    let beginOld!: () => void;
+    let releaseOld!: () => void;
+    let beginNew!: () => void;
+    let releaseNew!: () => void;
+    const oldEntered = new Promise<void>(resolve => { beginOld = resolve; });
+    const oldGate = new Promise<void>(resolve => { releaseOld = resolve; });
+    const newEntered = new Promise<void>(resolve => { beginNew = resolve; });
+    const newGate = new Promise<void>(resolve => { releaseNew = resolve; });
+    github.beforeInboxList = async () => { beginOld(); await oldGate; };
+    const oldRefresh = inbox.refresh();
+    let settled = false;
+    const candidate = inbox.openCandidate({ scope: repositories[0]!.repoId }).finally(() => { settled = true; });
+    await oldEntered;
+    services[0]!.storage.putFileState(repositories[0]!.repoId, 1, { path: "a.rb", checked: false });
+    github.beforeInboxList = async () => { beginNew(); await newGate; };
+    inbox.invalidate();
+    const replacement = inbox.refresh("service");
+    try {
+      await newEntered;
+      releaseOld();
+      await oldRefresh;
+      await new Promise(resolve => setTimeout(resolve, 30));
+      expect(settled).toBe(false);
+    } finally { releaseOld(); releaseNew(); }
+    await replacement;
+    const selected = await candidate;
+    expect(selected?.key).toEqual({ repoId: repositories[0]!.repoId, prNumber: 1 });
+    expect(selected?.view.files).toHaveLength(2);
   });
 
   it("paginates repositories and requests, retaining independent successful repository results", async () => {

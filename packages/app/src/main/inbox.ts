@@ -40,12 +40,13 @@ export class Inbox {
     let finished = false;
     let wake = () => {};
     const unsubscribe = this.#cache.subscribe(() => { publications++; wake(); });
-    const refreshing = this.refresh().catch(error => {
+    const refreshing = this.#cache.refreshCurrent().catch(error => {
       console.warn("Inbox refresh failed", String(error));
       return this.snapshot();
     }).finally(() => { finished = true; wake(); });
     const tried = new Set(after ? [inboxKey(after)] : []);
     const tryCandidates = async () => {
+      const observed = publications;
       const keys = await this.#cache.candidateKeys(scope);
       const rows = this.snapshot().rows;
       const previous = after && rows.find(row => inboxKey(row) === inboxKey(after));
@@ -56,6 +57,7 @@ export class Inbox {
         keys.unshift(...next.map(({ repoId, prNumber }) => ({ repoId, prNumber })));
       }
       for (const key of keys) {
+        if (publications !== observed) break;
         const id = inboxKey(key);
         if (tried.has(id)) continue;
         tried.add(id);
@@ -73,6 +75,7 @@ export class Inbox {
         const observed = publications;
         const candidate = await tryCandidates();
         if (candidate) return candidate;
+        if (observed !== publications) continue;
         if (finished) return null;
         if (observed === publications) await new Promise<void>(resolve => { wake = resolve; });
       }

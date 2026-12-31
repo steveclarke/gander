@@ -54,6 +54,7 @@ export function createInboxCache(deps: InboxDeps) {
   let rows: InboxRow[] = [];
   let repositories: Record<string, InboxSource> = {};
   let github = new Map<string, GithubFacts>();
+  const seenOpen = new Set<string>();
   let reviews = new Map<string, InboxRead>();
   let content = new Map<string, ContentFacts>();
   let lastList = 0;
@@ -99,13 +100,14 @@ export function createInboxCache(deps: InboxDeps) {
     rows = [];
     repositories = {};
     github = new Map();
+    seenOpen.clear();
     reviews = new Map();
     content = new Map();
     lastList = 0;
     if (candidates?.identity === next) {
       for (const [key, value] of candidates.github ?? []) {
         const pr = InboxGithubPrSchema.safeParse(value.pr);
-        if (pr.success && Number.isFinite(value.source.observedAt)) github.set(key, { pr: pr.data, source: value.source });
+        if (pr.success && pr.data.state === "OPEN" && Number.isFinite(value.source.observedAt)) github.set(key, { pr: pr.data, source: value.source });
       }
       viewer = candidates.viewer ?? null;
       repositories = candidates.repositories ?? {};
@@ -120,7 +122,7 @@ export function createInboxCache(deps: InboxDeps) {
       return row && row.needsYou === null;
     }) : [];
     const keys = [...new Map([...ready, ...unknown].map(key => [inboxKey(key), key])).values()];
-    candidates = { identity, keys, github: [...github], viewer, repositories };
+    candidates = { identity, keys, github: [...github].filter(([, value]) => value.pr.state === "OPEN"), viewer, repositories };
     try { writeFileSync(deps.cachePath, JSON.stringify(candidates), { mode: 0o600 }); }
     catch (error) { console.warn("Unable to save inbox candidates", String(error)); }
     return keys;
@@ -163,6 +165,9 @@ export function createInboxCache(deps: InboxDeps) {
     const nextContent = new Map(content);
     const nextSources = { ...repositories };
     const nextServiceErrors = new Map<string, string>();
+    const seenThisTick = new Set<string>();
+    const terminalThisTick = new Set<string>();
+    const absentSinceLaunch = new Set<string>();
     let enrichment: Promise<PrSummary[][]> | null = null;
     let nextViewer = viewer;
     let listed = false;
@@ -177,7 +182,7 @@ export function createInboxCache(deps: InboxDeps) {
           const error = source?.error ?? "Missing GitHub response";
           nextSources[repo.repoId] = failed(nextSources[repo.repoId] ?? missing(), error);
           for (const [key, value] of nextGit) {
-            if (key.startsWith(repo.repoId + "#")) nextGit.set(key, { ...value, source: failed(value.source, error) });
+            if (key.startsWith(repo.repoId + "#") && value.pr.state === "OPEN") nextGit.set(key, { ...value, source: failed(value.source, error) });
           }
           continue;
         }
@@ -185,16 +190,39 @@ export function createInboxCache(deps: InboxDeps) {
         const numbers = new Set(source.prs.map(pr => pr.number));
         for (const [key, value] of nextGit) {
           if (key.startsWith(repo.repoId + "#") && !numbers.has(value.pr.number)) {
-            // Retain the session row until the individual PR confirms its terminal state.
+            if (value.pr.state !== "OPEN") continue;
+            // Only PRs observed open in this running session get a final detail read.
+            // A successful fresh listing can discard absent metadata from the previous launch.
+            if (!seenOpen.has(key)) {
+              absentSinceLaunch.add(key);
+              nextGit.delete(key);
+              nextReviews.delete(key);
+              nextContent.delete(key);
+              continue;
+            }
             try {
               const detail = await getInboxPr(repo.repoId, value.pr.number, token);
               nextGit.set(key, { pr: detail.pr, source: fresh() });
+              if (detail.pr.state !== "OPEN") {
+                terminalThisTick.add(key);
+                nextContent.delete(key);
+              }
             } catch (error) {
               nextGit.set(key, { ...value, source: failed(value.source, error) });
             }
           }
         }
-        for (const pr of source.prs) nextGit.set(inboxKey({ repoId: repo.repoId, prNumber: pr.number }), { pr, source: nextSources[repo.repoId]! });
+        for (const pr of source.prs) {
+          const key = inboxKey({ repoId: repo.repoId, prNumber: pr.number });
+          nextGit.set(key, { pr, source: nextSources[repo.repoId]! });
+          seenThisTick.add(key);
+        }
+      }
+      if (current() && candidates?.identity === identity && absentSinceLaunch.size) {
+        // The successful GitHub listing already disproves these old candidate keys.
+        // Wake launch selection before waiting for slower review servers.
+        candidates = { ...candidates, keys: candidates.keys.filter(key => !absentSinceLaunch.has(inboxKey(key))) };
+        for (const listener of listeners) listener();
       }
       // Publish GraphQL and service facts independently of REST owner/stack enrichment.
       enrichment = mapWorkers(repos, 4, async repo => {
@@ -212,7 +240,7 @@ export function createInboxCache(deps: InboxDeps) {
       const id = JSON.stringify([repo.serverId, connection.url, connection.token]);
       const group = groups.get(id) ?? { connection, keys: [] };
       for (const [key, value] of nextGit) {
-        if (key.startsWith(repo.repoId + "#")) group.keys.push({ repoId: repo.repoId, prNumber: value.pr.number });
+        if (key.startsWith(repo.repoId + "#") && (value.pr.state === "OPEN" || terminalThisTick.has(key))) group.keys.push({ repoId: repo.repoId, prNumber: value.pr.number });
       }
       groups.set(id, group);
     }
@@ -221,8 +249,8 @@ export function createInboxCache(deps: InboxDeps) {
       const previousRow = previous.get(key);
       const read = nextReviews.get(key);
       let files: ChangedFile[] = [];
-      let contentSource = missing();
-      if (read && (read.entry.files.length || read.entry.finish)) {
+      let contentSource = value.pr.state !== "OPEN" ? previousRow?.content ?? missing() : missing();
+      if (value.pr.state === "OPEN" && read && (read.entry.files.length || read.entry.finish)) {
         try {
           files = await withBackgroundGit(() => filesFor(repo, value.pr));
           nextContent.set(key, { head: value.pr.headRefOid, base: value.pr.baseRefOid, files });
@@ -233,9 +261,10 @@ export function createInboxCache(deps: InboxDeps) {
       }
       const serviceError = nextServiceErrors.get(key);
       const service = { observedAt: read?.observedAt ?? null, error: serviceError ?? null };
-      const eligibility = !nextViewer || !read || serviceError || value.source.error || contentSource.error
-        ? deriveInboxEntry(null, previousRow && { needsYou: previousRow.needsYou, reason: previousRow.reason })
-        : classify(value.pr, nextViewer, read, files);
+      const eligibility = value.pr.state !== "OPEN" ? { needsYou: false, reason: value.pr.state === "MERGED" ? "Merged" as const : "Closed" as const }
+        : !nextViewer || !read || serviceError || value.source.error || contentSource.error
+          ? deriveInboxEntry(null, previousRow && { needsYou: previousRow.needsYou, reason: previousRow.reason })
+          : classify(value.pr, nextViewer, read, files);
       const prior = previousRow?.pr;
       const match = prior?.headSha === value.pr.headRefOid ? prior : undefined;
       const commit = value.pr.commits.nodes[0]?.commit;
@@ -248,6 +277,10 @@ export function createInboxCache(deps: InboxDeps) {
       };
     }
     const completed = new Map<string, InboxRow>();
+    for (const { key, value } of requests) {
+      const prior = previous.get(key);
+      if (value.pr.state !== "OPEN" && !terminalThisTick.has(key) && prior) completed.set(key, prior);
+    }
     const requestByKey = new Map(requests.map(request => [request.key, request]));
     await mapWorkers([...groups.values()], 2, async group => {
       if (!group.keys.length) return;
@@ -260,9 +293,13 @@ export function createInboxCache(deps: InboxDeps) {
       const groupRows = await mapWorkers(group.keys, 2, key => buildRow(requestByKey.get(inboxKey(key))!));
       if (!current() || fingerprint !== configIdentity(await deps.token(), deps.repos())) return;
       if (!current()) return;
-      for (const row of groupRows) completed.set(inboxKey(row), row);
+      for (const row of groupRows) {
+        const key = inboxKey(row);
+        completed.set(key, row);
+        if (seenThisTick.has(key)) seenOpen.add(key);
+      }
       // One slow server cannot hold ready rows from another server off screen.
-      rows = orderInbox([...previous.values()].filter(row => !completed.has(inboxKey(row))).concat([...completed.values()]));
+      rows = orderInbox([...previous.values()].filter(row => nextGit.has(inboxKey(row)) && !completed.has(inboxKey(row))).concat([...completed.values()]));
       viewer = nextViewer;
       repositories = nextSources;
       publish();
@@ -316,6 +353,20 @@ export function createInboxCache(deps: InboxDeps) {
     return task;
   }
 
+  async function refreshCurrent(): Promise<InboxSnapshot> {
+    let task = refresh();
+    for (;;) {
+      try { await task; }
+      catch (error) {
+        if (!pending || pending === task) throw error;
+      }
+      // Writes invalidate the sequence and can start a replacement while a previous
+      // list is still in flight. The caller waiting for candidates follows that replacement.
+      if (!pending || pending === task) return snapshot();
+      task = pending;
+    }
+  }
+
   async function verify(key: InboxKey, eligibleOnly: boolean): Promise<{ pr: GithubInboxPr; eligible: boolean } | null> {
     const token = await deps.token();
     const repos = deps.repos();
@@ -361,5 +412,5 @@ export function createInboxCache(deps: InboxDeps) {
     saveCandidates();
     publish();
   }
-  return { snapshot, refresh, verify, candidateKeys, invalidate, applyEntry, subscribe };
+  return { snapshot, refresh, refreshCurrent, verify, candidateKeys, invalidate, applyEntry, subscribe };
 }
