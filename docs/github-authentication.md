@@ -32,7 +32,9 @@ Automatic sources are checked by the actual GitHub operation. A credential
 rejected for that repository falls through to the next source. The
 environment override applies to all repositories. A saved Settings token is tried
 first and falls through to repository credentials if GitHub refuses it. Successful
-credentials are remembered per repository until refused or Settings changes. When
+sources are remembered per repository and account until refused or Settings
+changes. Gander asks that source for its current credential on each operation,
+so account switches take effect without restarting. When
 access fails, the error identifies the repository and how to configure
 credentials. A credential command that times out reports that sign-in did not
 answer and queued work retries. Git credential helpers must already have

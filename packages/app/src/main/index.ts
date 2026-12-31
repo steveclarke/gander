@@ -81,7 +81,8 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     accounts.set(key, account);
     return account;
   }
-  const activeAccounts = new Map<string, { configToken?: string; account: GithubAccount }>();
+  const configHash = (token: string | undefined) => token ? createHash("sha256").update(token).digest("hex") : undefined;
+  const activeAccounts = new Map<string, { configHash?: string; account: GithubAccount }>();
   async function withReviewAccount<T>(repoId: string, operation: (token: string) => Promise<T>): Promise<T> {
     const configToken = cfg.githubToken;
     return credentials.run(repoId, configToken, async (token) => {
@@ -90,7 +91,7 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
       // A refresh may finish after Settings changes. Only its own configuration
       // can make the account current or wake marks that belong to that account.
       if (cfg.githubToken === configToken) {
-        activeAccounts.set(repoId, { configToken, account });
+        activeAccounts.set(repoId, { configHash: configHash(configToken), account });
         githubViewedQueue.wakeAccount(account, repoId);
       }
       return result;
@@ -177,7 +178,7 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
         const known = activeAccounts.get(repoId);
         // Settings may have changed while the review stayed open. Resolve the
         // account for this PR before recording a durable mark under that account.
-        const account = known && known.configToken === configToken ? known.account
+        const account = known && known.configHash === configHash(configToken) ? known.account
           : await withReviewAccount(repoId, async (token) => {
             if (!(await pullRequestRepository(pullRequestId, token))) {
               throw new GithubApiError(`Pull request is inaccessible for ${repoId}`, false, true);

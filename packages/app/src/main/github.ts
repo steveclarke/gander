@@ -297,13 +297,16 @@ export async function checkGithubToken(token: string, fetchImpl: typeof fetch = 
   return { ok: true, login: typeof body.login === "string" ? body.login : "an account" };
 }
 
+type CredentialSource = "environment" | "settings" | "git" | `gh:${string}`;
+interface ResolvedCredential { token: string; source: CredentialSource }
+
 export async function resolveGithubToken(
   repoId: string,
   configToken?: string,
   execute: ExecFileFn = runCredential,
   accepts: (token: string) => Promise<boolean> = async () => true,
-  preferred?: string,
-): Promise<string> {
+  preferred?: CredentialSource,
+): Promise<ResolvedCredential> {
   const tried = new Set<string>();
   let timedOut = false;
   async function tryToken(token: string): Promise<boolean> {
@@ -314,54 +317,61 @@ export async function resolveGithubToken(
   const explicit = process.env.GANDER_GITHUB_TOKEN;
   const message = `No GitHub token with access to ${repoId}. Configure Git credentials, add a token in Settings → Connection, or sign in with gh auth login.`;
   if (explicit) {
-    if (await tryToken(explicit)) return explicit;
+    if (await tryToken(explicit)) return { token: explicit, source: "environment" };
     throw new Error(message);
   }
-  if (preferred && await tryToken(preferred)) return preferred;
-  if (configToken && await tryToken(configToken)) return configToken;
-  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_ASKPASS: "", SSH_ASKPASS: "", GH_PROMPT_DISABLED: "1" };
-  env.GH_REPO = repoId;
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_ASKPASS: "", SSH_ASKPASS: "", GH_PROMPT_DISABLED: "1", GH_REPO: repoId };
   // Git credential helpers run child commands in this same environment.
   if (process.platform !== "win32") {
     const path = (env.PATH ?? "").split(delimiter).filter(Boolean);
     const systemOnly = path.every((dir) => ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].includes(dir));
     env.PATH = (systemOnly ? [...TOOL_DIRS, ...path] : [...path, ...TOOL_DIRS]).join(delimiter);
   }
+  const sources: Array<{ source: CredentialSource; read: () => Promise<string | undefined> }> = [];
+  if (configToken) sources.push({ source: "settings", read: async () => configToken });
   const git = process.platform === "win32" ? windowsToolPaths("git")[0] : "git";
-  if (git) {
-    let password: string | undefined;
-    try {
+  if (git) sources.push({
+    source: "git",
+    read: async () => {
       const { stdout } = await execute(git, ["-c", "credential.interactive=false", "-c", "core.askPass=", "credential", "fill"], {
         env, input: `protocol=https\nhost=github.com\npath=${repoId}.git\n\n`,
       });
-      password = stdout.split(/\r?\n/).find((line) => line.startsWith("password="))?.slice(9);
-    } catch (error) { timedOut ||= isRetryableGithubError(error); }
-    if (password && await tryToken(password)) return password;
-  }
+      return stdout.split(/\r?\n/).find((line) => line.startsWith("password="))?.slice(9);
+    },
+  });
   const ghPaths = process.platform === "win32" ? windowsToolPaths("gh", env) : GH_PATHS;
-  for (const gh of ghPaths) {
+  for (const gh of ghPaths) sources.push({
+    source: `gh:${gh}`,
+    read: async () => (await execute(gh, ["auth", "token"], { env })).stdout.trim(),
+  });
+  // A successful source is an ordering hint, not a remembered credential. Git and
+  // gh sign-ins can change without restarting Gander, so read the source again.
+  const preferredIndex = sources.findIndex(({ source }) => source === preferred);
+  if (preferredIndex > 0) sources.unshift(sources.splice(preferredIndex, 1)[0]!);
+  for (const { source, read } of sources) {
     let token: string | undefined;
-    try { token = (await execute(gh, ["auth", "token"], { env })).stdout.trim(); }
+    try { token = await read(); }
     catch (error) { timedOut ||= isRetryableGithubError(error); }
-    if (token && await tryToken(token)) return token;
+    if (token && await tryToken(token)) return { token, source };
   }
   if (timedOut) throw new GithubApiError(`GitHub sign-in did not answer for ${repoId}. Retry when the credential helper is available.`, true);
   throw new Error(message);
 }
 
-/** Remember a successful credential for this repository and account until GitHub refuses it. */
+/** Prefer the last successful source for a repository and account, without retaining its token. */
 export function createGithubTokenResolver(execute: ExecFileFn = runCredential) {
-  const preferred = new Map<string, { configToken?: string; token: string }>();
+  const preferred = new Map<string, { configHash?: string; source: CredentialSource }>();
   return {
     clear: () => preferred.clear(),
     async run<T>(repoId: string, configToken: string | undefined, operation: (token: string) => Promise<T>, account?: GithubAccount): Promise<T> {
       const key = JSON.stringify([repoId, account?.apiUrl, account?.login]);
       const previous = preferred.get(key);
+      const configHash = configToken ? createHash("sha256").update(configToken).digest("hex") : undefined;
       let result: T;
       let rejection: GithubApiError | undefined;
       let mismatch: GithubAccountMismatchError | undefined;
       try {
-        const token = await resolveGithubToken(repoId, configToken, execute, async (candidate) => {
+        const { source } = await resolveGithubToken(repoId, configToken, execute, async (candidate) => {
           try {
             result = await operation(candidate);
             return true;
@@ -369,12 +379,13 @@ export function createGithubTokenResolver(execute: ExecFileFn = runCredential) {
             if (error instanceof GithubAccountMismatchError) mismatch = error;
             else if (error instanceof GithubApiError && error.credentialRejected) rejection = error;
             else throw error;
-            if (preferred.get(key)?.token === candidate) preferred.delete(key);
+            if (preferred.get(key) === previous) preferred.delete(key);
             return false;
           }
-        }, previous?.configToken === configToken ? previous?.token : undefined);
-        preferred.set(key, { configToken, token });
+        }, previous?.configHash === configHash ? previous?.source : undefined);
+        preferred.set(key, { configHash, source });
       } catch (error) {
+        if (preferred.get(key) === previous) preferred.delete(key);
         if (mismatch && !(error instanceof GithubApiError) && !rejection) throw mismatch;
         if (rejection && !(error instanceof GithubApiError)) {
           throw new Error(`${(error as Error).message} ${rejection.message}`);

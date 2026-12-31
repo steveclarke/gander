@@ -299,7 +299,7 @@ describe("resolveGithubToken", () => {
       return { stdout: options?.env?.GH_REPO === "alpha/project" ? "alpha-token" : "beta-token" };
     };
     for (const repo of ["alpha/project", "beta/project"]) {
-      const token = await resolveGithubToken(repo, undefined, execute, async (candidate: string) => {
+      const { token } = await resolveGithubToken(repo, undefined, execute, async (candidate: string) => {
         attempted.push(candidate);
         return candidate === `${repo.split("/")[0]}-token`;
       });
@@ -308,27 +308,55 @@ describe("resolveGithubToken", () => {
     expect(attempted).toEqual(["stale", "alpha-token", "stale", "beta-token"]);
   });
 
-  it("remembers a successful repository token and falls back on refusal", async () => {
-    let helperToken = "alpha-token";
+  it("reads the remembered Git source again when the helper switches between valid accounts", async () => {
+    let helperToken = "first-token";
     const execute = vi.fn(async (_file: string, _args: readonly string[], options?: { input?: string }) => {
       if (options?.input) return { stdout: `username=reviewer\npassword=${helperToken}\n` };
       throw new Error("gh unavailable");
     });
     const credentials = createGithubTokenResolver(execute);
     const attempts: string[] = [];
+    const accounts = new Map([["first-token", "first-account"], ["second-token", "second-account"]]);
     const access = async (token: string) => {
       attempts.push(token);
-      if (token !== helperToken) throw new GithubApiError("Repository forbidden", false, true);
-      return "ok";
+      const account = accounts.get(token);
+      if (!account) throw new GithubApiError("Repository forbidden", false, true);
+      return account;
     };
-    expect(await credentials.run("alpha/project", "stale-settings", access)).toBe("ok");
-    expect(attempts).toEqual(["stale-settings", "alpha-token"]);
-    expect(await credentials.run("alpha/project", "stale-settings", access)).toBe("ok");
-    expect(execute).toHaveBeenCalledTimes(1);
-    helperToken = "rotated-token";
-    expect(await credentials.run("alpha/project", "stale-settings", access)).toBe("ok");
-    expect(attempts.slice(-3)).toEqual(["alpha-token", "stale-settings", "rotated-token"]);
+    expect(await credentials.run("alpha/project", "stale-settings", access)).toBe("first-account");
+    expect(attempts).toEqual(["stale-settings", "first-token"]);
+    helperToken = "second-token";
+    // Both tokens remain valid. Only re-reading Git can discover the account switch.
+    expect(await credentials.run("alpha/project", "stale-settings", access)).toBe("second-account");
+    expect(attempts).toEqual(["stale-settings", "first-token", "second-token"]);
     expect(execute).toHaveBeenCalledTimes(2);
+  });
+
+  it.skipIf(process.platform === "win32")("reads the remembered gh source again and forgets it on refusal", async () => {
+    let ghToken = "first-token";
+    let gitToken: string | undefined;
+    const execute = vi.fn(async (_file: string, _args: readonly string[], options?: { input?: string }) => {
+      if (options?.input) {
+        if (gitToken) return { stdout: `username=reviewer\npassword=${gitToken}\n` };
+        throw new Error("Git helper unavailable");
+      }
+      return { stdout: ghToken };
+    });
+    const credentials = createGithubTokenResolver(execute);
+    const access = async (token: string) => {
+      if (token === "refused-token") throw new GithubApiError("Repository forbidden", false, true);
+      return token;
+    };
+    expect(await credentials.run("alpha/project", undefined, access)).toBe("first-token");
+    ghToken = "second-token";
+    expect(await credentials.run("alpha/project", undefined, access)).toBe("second-token");
+    expect(execute).toHaveBeenCalledTimes(3);
+    ghToken = "refused-token";
+    gitToken = "git-token";
+    expect(await credentials.run("alpha/project", undefined, access)).toBe("git-token");
+    gitToken = "new-git-token";
+    expect(await credentials.run("alpha/project", undefined, access)).toBe("new-git-token");
+    expect(execute).toHaveBeenCalledTimes(6);
   });
 
   it("preserves an account mismatch when no credential for that account is available", async () => {
@@ -426,7 +454,7 @@ describe("resolveGithubToken", () => {
 
   it("prefers the explicit environment token without consulting gh", async () => {
     process.env.GANDER_GITHUB_TOKEN = "env-tok";
-    expect(await resolveGithubToken("alpha/project", undefined, async () => { throw new Error("gh must not run"); })).toBe("env-tok");
+    expect((await resolveGithubToken("alpha/project", undefined, async () => { throw new Error("gh must not run"); })).token).toBe("env-tok");
   });
 
   it.skipIf(process.platform === "win32")("returns the trimmed output of `gh auth token` when it succeeds", async () => {
@@ -436,12 +464,12 @@ describe("resolveGithubToken", () => {
       expect(args).toEqual(["auth", "token"]);
       return { stdout: "gh-tok\n" };
     };
-    expect(await resolveGithubToken("alpha/project", undefined, fakeExecFile)).toBe("gh-tok");
+    expect((await resolveGithubToken("alpha/project", undefined, fakeExecFile)).token).toBe("gh-tok");
   });
 
   it("prefers a configured token over spawning gh", async () => {
     const fakeExecFile = async () => { throw new Error("gh must not run"); };
-    expect(await resolveGithubToken("alpha/project", "config-tok", fakeExecFile)).toBe("config-tok");
+    expect((await resolveGithubToken("alpha/project", "config-tok", fakeExecFile)).token).toBe("config-tok");
   });
 
   it.skipIf(process.platform === "win32")("finds gh in Homebrew when PATH does not have it", async () => {
@@ -453,7 +481,7 @@ describe("resolveGithubToken", () => {
       if (file !== "/opt/homebrew/bin/gh") throw new Error("command not found");
       return { stdout: "brew-tok\n" };
     };
-    expect(await resolveGithubToken("alpha/project", undefined, fakeExecFile)).toBe("brew-tok");
+    expect((await resolveGithubToken("alpha/project", undefined, fakeExecFile)).token).toBe("brew-tok");
     expect(tried).toEqual(["git", "gh", join(homedir(), ".local", "share", "mise", "shims", "gh"), "/opt/homebrew/bin/gh"]);
   });
 
@@ -465,7 +493,7 @@ describe("resolveGithubToken", () => {
       if (file !== shim) throw new Error("command not found");
       return { stdout: "mise-tok\n" };
     };
-    expect(await resolveGithubToken("alpha/project", undefined, fakeExecFile)).toBe("mise-tok");
+    expect((await resolveGithubToken("alpha/project", undefined, fakeExecFile)).token).toBe("mise-tok");
   });
 
   it("says where to put a token when there is none anywhere", async () => {
