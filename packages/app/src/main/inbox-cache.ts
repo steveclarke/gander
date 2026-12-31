@@ -1,0 +1,284 @@
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import type { ChangedFile, PrSummary, RepoEntry } from "@gander/shared";
+import type { InboxKey, InboxRefresh, InboxRow, InboxSnapshot, InboxSource } from "../inbox.js";
+import { getInboxPr, listInboxPrs, listOpenPrs, type GithubInboxPr } from "./github.js";
+import type { GitEngine } from "./git.js";
+import { inboxContent } from "./inbox-content.js";
+import { deriveInboxEntry } from "./inbox-eligibility.js";
+import { orderInbox } from "./inbox-order.js";
+import { inboxKey, mapWorkers, readInbox, type InboxConnection, type InboxRead } from "./inbox-service.js";
+
+export interface InboxDeps {
+  repos(): RepoEntry[];
+  connection(repoId: string): InboxConnection;
+  token(): Promise<string>;
+  git: GitEngine;
+  cachePath: string;
+  changed(snapshot: InboxSnapshot): void;
+}
+
+interface CachedCandidateList {
+  identity: string;
+  keys: InboxKey[];
+}
+
+type GithubFacts = { pr: GithubInboxPr; source: InboxSource };
+interface ContentFacts { head: string; base: string; files: ChangedFile[] }
+
+const missing = (): InboxSource => ({ observedAt: null, error: null });
+const failed = (source: InboxSource, error: unknown): InboxSource => ({ ...source, error: String(error) });
+const fresh = (): InboxSource => ({ observedAt: Date.now(), error: null });
+
+function summary(pr: GithubInboxPr, enriched?: PrSummary): PrSummary {
+  const assignee = pr.assignees.nodes[0];
+  const author = pr.author;
+  const owner = assignee ? { login: assignee.login, name: assignee.name ?? assignee.login, avatarUrl: assignee.avatarUrl, isBot: false }
+    : author ? { login: author.login, name: author.login, avatarUrl: null, isBot: author.__typename === "Bot" } : null;
+  return {
+    githubId: pr.id, number: pr.number, title: pr.title, body: enriched?.body ?? "",
+    draft: pr.isDraft, baseRef: pr.baseRefName, headRef: pr.headRefName,
+    baseSha: pr.baseRefOid, headSha: pr.headRefOid, stack: enriched?.stack ?? null, owner: enriched?.owner ?? owner,
+  };
+}
+
+export function createInboxCache(deps: InboxDeps) {
+  let sequence = 0;
+  let identity = "";
+  let viewer: string | null = null;
+  let rows: InboxRow[] = [];
+  let repositories: Record<string, InboxSource> = {};
+  let github = new Map<string, GithubFacts>();
+  let reviews = new Map<string, InboxRead>();
+  let content = new Map<string, ContentFacts>();
+  let lastList = 0;
+  let pending: Promise<InboxSnapshot> | null = null;
+  let candidates: CachedCandidateList | null = null;
+  try {
+    const parsed = JSON.parse(readFileSync(deps.cachePath, "utf8")) as CachedCandidateList;
+    if (typeof parsed.identity === "string" && Array.isArray(parsed.keys)) candidates = parsed;
+  } catch { /* A first launch has no saved candidate list. */ }
+
+  function snapshot(): InboxSnapshot {
+    return { sequence, viewer, rows, repositories };
+  }
+  function publish() {
+    deps.changed(snapshot());
+  }
+  function configIdentity(token: string, repos: RepoEntry[]) {
+    return createHash("sha256").update(JSON.stringify([token, repos.map(repo => [repo.repoId, repo.serverId, deps.connection(repo.repoId)])])).digest("hex");
+  }
+  function reset(next: string) {
+    if (identity === next) return;
+    identity = next;
+    viewer = null;
+    rows = [];
+    repositories = {};
+    github = new Map();
+    reviews = new Map();
+    content = new Map();
+    lastList = 0;
+    sequence++;
+  }
+
+  async function filesFor(repo: RepoEntry, pr: GithubInboxPr): Promise<ChangedFile[]> {
+    const key = inboxKey({ repoId: repo.repoId, prNumber: pr.number });
+    const cached = content.get(key);
+    if (cached?.head === pr.headRefOid && cached.base === pr.baseRefOid) return cached.files;
+    const files = await inboxContent(deps.git, repo.repoId, repo.url, pr);
+    return files;
+  }
+
+  function classify(pr: GithubInboxPr, account: string, review: InboxRead, files: ChangedFile[]) {
+    return deriveInboxEntry({
+      state: pr.state, draft: pr.isDraft, headSha: pr.headRefOid, author: pr.author?.login ?? null, viewer: account,
+      requestedReviewers: pr.reviewRequests.nodes.flatMap(node => node.requestedReviewer?.login ? [node.requestedReviewer.login] : []),
+      review: review.entry, files,
+    });
+  }
+
+  async function run(kind: InboxRefresh): Promise<InboxSnapshot> {
+    const token = await deps.token();
+    const repos = deps.repos().map(repo => ({ ...repo }));
+    const fingerprint = configIdentity(token, repos);
+    reset(fingerprint);
+    const tick = ++sequence;
+    const previous = new Map(rows.map(row => [inboxKey(row), row]));
+    const nextGit = new Map(github);
+    const nextReviews = new Map(reviews);
+    const nextContent = new Map(content);
+    const nextSources = { ...repositories };
+    const nextServiceErrors = new Map<string, string>();
+    const rest = new Map<string, PrSummary>();
+    let nextViewer = viewer;
+    const current = () => tick === sequence && fingerprint === configIdentity(token, deps.repos());
+    if (kind === "all" && Date.now() - lastList >= 30_000 || github.size === 0) {
+      lastList = Date.now();
+      const listing = await listInboxPrs(repos.map(repo => repo.repoId), token);
+      nextViewer = listing.viewer ?? viewer;
+      for (const repo of repos) {
+        const source = listing.repositories[repo.repoId];
+        if (!source || "error" in source) {
+          const error = source?.error ?? "Missing GitHub response";
+          nextSources[repo.repoId] = failed(nextSources[repo.repoId] ?? missing(), error);
+          for (const [key, value] of nextGit) {
+            if (key.startsWith(repo.repoId + "#")) nextGit.set(key, { ...value, source: failed(value.source, error) });
+          }
+          continue;
+        }
+        nextSources[repo.repoId] = { observedAt: source.observedAt, error: null };
+        const numbers = new Set(source.prs.map(pr => pr.number));
+        for (const [key, value] of nextGit) {
+          if (key.startsWith(repo.repoId + "#") && !numbers.has(value.pr.number)) {
+            // Retain the session row until the individual PR confirms its terminal state.
+            try {
+              const detail = await getInboxPr(repo.repoId, value.pr.number, token);
+              nextGit.set(key, { pr: detail.pr, source: fresh() });
+            } catch (error) {
+              nextGit.set(key, { ...value, source: failed(value.source, error) });
+            }
+          }
+        }
+        for (const pr of source.prs) nextGit.set(inboxKey({ repoId: repo.repoId, prNumber: pr.number }), { pr, source: nextSources[repo.repoId]! });
+      }
+      // REST enrichment is bounded to four workers and never drives readiness.
+      await mapWorkers(repos, 4, async repo => {
+        try {
+          for (const pr of await listOpenPrs(repo.repoId, token)) rest.set(inboxKey({ repoId: repo.repoId, prNumber: pr.number }), pr);
+        } catch (error) {
+          console.warn("Could not enrich inbox stack metadata", String(error));
+        }
+      });
+    }
+
+    const groups = new Map<string, { connection: InboxConnection; keys: InboxKey[] }>();
+    for (const repo of repos) {
+      const connection = deps.connection(repo.repoId);
+      const id = JSON.stringify([repo.serverId, connection.url, connection.token]);
+      const group = groups.get(id) ?? { connection, keys: [] };
+      for (const [key, value] of nextGit) {
+        if (key.startsWith(repo.repoId + "#")) group.keys.push({ repoId: repo.repoId, prNumber: value.pr.number });
+      }
+      groups.set(id, group);
+    }
+    await mapWorkers([...groups.values()], 2, async group => {
+      if (!group.keys.length) return;
+      try {
+        const result = await readInbox(group.connection, group.keys);
+        for (const [key, value] of result) nextReviews.set(key, value);
+      } catch (error) {
+        for (const key of group.keys) nextServiceErrors.set(inboxKey(key), String(error));
+      }
+    });
+    const requests = repos.flatMap(repo => [...nextGit].filter(([key]) => key.startsWith(repo.repoId + "#")).map(([key, value]) => ({ repo, key, value })));
+    const nextRows = await mapWorkers(requests, 2, async ({ repo, key, value }): Promise<InboxRow> => {
+      const previousRow = previous.get(key);
+      const read = nextReviews.get(key);
+      let files: ChangedFile[] = [];
+      let contentSource = previousRow?.content ?? missing();
+      if (read && (read.entry.files.length || read.entry.finish)) {
+        try {
+          files = await filesFor(repo, value.pr);
+          nextContent.set(key, { head: value.pr.headRefOid, base: value.pr.baseRefOid, files });
+          contentSource = fresh();
+        } catch (error) {
+          contentSource = failed(contentSource, error);
+        }
+      }
+      const serviceError = nextServiceErrors.get(key);
+      const service = { observedAt: read?.observedAt ?? null, error: serviceError ?? null };
+      const eligibility = !nextViewer || !read || serviceError || value.source.error || contentSource.error
+        ? deriveInboxEntry(null, previousRow)
+        : classify(value.pr, nextViewer, read, files);
+      const enrichment = rest.get(key) ?? previousRow?.pr;
+      const match = enrichment?.headSha === value.pr.headRefOid ? enrichment : undefined;
+      const commit = value.pr.commits.nodes[0]?.commit;
+      return {
+        repoId: repo.repoId, prNumber: value.pr.number, ...eligibility,
+        pr: summary(value.pr, match), updatedAt: value.pr.updatedAt,
+        checks: commit?.oid === value.pr.headRefOid ? commit.statusCheckRollup?.state ?? null : "unknown",
+        review: read?.entry ?? null, github: value.source, service, content: contentSource,
+        supportsFinish: read?.supportsFinish ?? false,
+      };
+    });
+    if (!current()) return snapshot();
+    github = nextGit;
+    reviews = nextReviews;
+    content = nextContent;
+    viewer = nextViewer;
+    repositories = nextSources;
+    rows = orderInbox(nextRows);
+    const keys = rows.filter(row => row.needsYou).map(({ repoId, prNumber }) => ({ repoId, prNumber }));
+    candidates = { identity, keys };
+    try { writeFileSync(deps.cachePath, JSON.stringify(candidates), { mode: 0o600 }); }
+    catch (error) { console.warn("Unable to save inbox candidates", String(error)); }
+    publish();
+    // Prepare only the first three candidates, at most two concurrent Git operations.
+    void mapWorkers(keys.slice(0, 3), 2, async key => {
+      const repo = repos.find(repo => repo.repoId === key.repoId);
+      const pr = github.get(inboxKey(key))?.pr;
+      if (!repo || !pr) return;
+      try {
+        const files = await filesFor(repo, pr);
+        if (current()) {
+          content.set(inboxKey(key), { head: pr.headRefOid, base: pr.baseRefOid, files });
+          while (content.size > 40) content.delete(content.keys().next().value!);
+        }
+      } catch (error) { console.warn("Could not prepare inbox candidate", String(error)); }
+    });
+    return snapshot();
+  }
+
+  function refresh(kind: InboxRefresh = "all"): Promise<InboxSnapshot> {
+    if (pending) return pending;
+    const task = run(kind).finally(() => { if (pending === task) pending = null; });
+    pending = task;
+    return task;
+  }
+
+  async function verify(key: InboxKey, eligibleOnly: boolean): Promise<{ pr: GithubInboxPr; eligible: boolean } | null> {
+    const token = await deps.token();
+    const repos = deps.repos();
+    const repo = repos.find(repo => repo.repoId === key.repoId);
+    if (!repo) return null;
+    const fingerprint = configIdentity(token, repos);
+    const [live, reads] = await Promise.all([getInboxPr(key.repoId, key.prNumber, token), readInbox(deps.connection(key.repoId), [key])]);
+    const review = reads.get(inboxKey(key));
+    if (!review || live.pr.state !== "OPEN") return null;
+    const files = await filesFor(repo, live.pr);
+    if (fingerprint !== configIdentity(await deps.token(), deps.repos())) return null;
+    const eligible = classify(live.pr, live.viewer, review, files).needsYou === true;
+    if (eligibleOnly && !eligible) return null;
+    return { pr: live.pr, eligible };
+  }
+
+  async function candidateKeys(scope?: string): Promise<InboxKey[]> {
+    const token = await deps.token();
+    const fingerprint = configIdentity(token, deps.repos());
+    const cached = candidates?.identity === fingerprint ? candidates.keys : [];
+    const live = rows.filter(row => row.needsYou).map(({ repoId, prNumber }) => ({ repoId, prNumber }));
+    const unique = new Map([...cached, ...live].map(key => [inboxKey(key), key]));
+    return [...unique.values()].filter(key => !scope || key.repoId === scope);
+  }
+
+  function invalidate() {
+    sequence++;
+    pending = null;
+  }
+  function applyEntry(entry: import("@gander/shared").InboxEntry) {
+    invalidate();
+    const key = inboxKey(entry);
+    const row = rows.find(row => inboxKey(row) === key);
+    if (!row) return;
+    const read = { entry, supportsFinish: true, observedAt: Date.now() };
+    reviews.set(key, read);
+    const facts = github.get(key);
+    const files = content.get(key)?.files;
+    const eligibility = facts && viewer && files ? classify(facts.pr, viewer, read, files) : { needsYou: false, reason: "Reviewed" as const };
+    rows = orderInbox(rows.map(current => inboxKey(current) === key
+      ? { ...current, ...eligibility, review: entry, service: fresh() }
+      : current));
+    publish();
+  }
+  return { snapshot, refresh, verify, candidateKeys, invalidate, applyEntry };
+}

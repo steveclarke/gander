@@ -1,0 +1,71 @@
+import type { InboxEntry, PrView } from "@gander/shared";
+import type { InboxKey, InboxRefresh } from "../inbox.js";
+import { createInboxCache, type InboxDeps } from "./inbox-cache.js";
+import { inboxKey } from "./inbox-service.js";
+
+export interface InboxCandidateOptions {
+  scope?: string;
+  after?: InboxKey;
+}
+
+export class Inbox {
+  readonly #cache: ReturnType<typeof createInboxCache>;
+  constructor(private readonly deps: InboxDeps & { open(key: InboxKey): Promise<PrView> }) {
+    this.#cache = createInboxCache(deps);
+  }
+
+  snapshot() { return this.#cache.snapshot(); }
+  refresh(kind?: InboxRefresh) { return this.#cache.refresh(kind); }
+  invalidate() { this.#cache.invalidate(); }
+  applyEntry(entry: InboxEntry) { this.#cache.applyEntry(entry); }
+
+  async #open(key: InboxKey, eligibleOnly: boolean): Promise<PrView | null> {
+    const verified = await this.#cache.verify(key, eligibleOnly);
+    if (!verified) return null;
+    const view = await this.deps.open(key);
+    if (view.serviceStateFresh === false || view.pr.headSha !== verified.pr.headRefOid || view.pr.baseSha !== verified.pr.baseRefOid)
+      throw new Error("The pull request changed during verification. Try again.");
+    return view;
+  }
+
+  async openPr(key: InboxKey): Promise<PrView> {
+    const view = await this.#open(key, false);
+    if (!view) throw new Error("This pull request could not be verified.");
+    return view;
+  }
+
+  async openCandidate({ scope, after }: InboxCandidateOptions = {}): Promise<{ key: InboxKey; view: PrView } | null> {
+    const refreshing = this.refresh();
+    const tried = new Set(after ? [inboxKey(after)] : []);
+    const tryCandidates = async () => {
+      const keys = await this.#cache.candidateKeys(scope);
+      const rows = this.snapshot().rows;
+      const previous = after && rows.find(row => inboxKey(row) === inboxKey(after));
+      if (previous?.pr.stack) {
+        const stack = previous.pr.stack;
+        const next = rows.filter(row => row.repoId === previous.repoId && row.needsYou && row.pr.stack?.id === stack.id
+          && row.pr.stack.position > stack.position).sort((a, b) => a.pr.stack!.position - b.pr.stack!.position);
+        keys.unshift(...next.map(({ repoId, prNumber }) => ({ repoId, prNumber })));
+      }
+      for (const key of keys) {
+        const id = inboxKey(key);
+        if (tried.has(id)) continue;
+        tried.add(id);
+        try {
+          const view = await this.#open(key, true);
+          if (view) return { key, view };
+        } catch (error) {
+          console.warn("Candidate verification failed", String(error));
+        }
+      }
+      return null;
+    };
+    const cached = await tryCandidates();
+    if (cached) {
+      void refreshing.catch(error => console.warn("Inbox refresh failed", String(error)));
+      return cached;
+    }
+    await refreshing;
+    return tryCandidates();
+  }
+}
