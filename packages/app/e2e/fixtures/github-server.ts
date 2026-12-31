@@ -47,6 +47,7 @@ export class GithubServer {
   readonly server: FastifyInstance;
   url = "";
   private readonly repositoryTokens = new Map<string, string>();
+  private readonly tokenAccounts = new Map<string, string>();
   private readonly repositories = new Map<string, RepositoryResponse>();
   beforeDetails?: (repoId: string, number: number) => void | Promise<void>;
   private viewedMutationGate: Promise<void> | null = null;
@@ -98,7 +99,7 @@ export class GithubServer {
       if (!github.accepts(request.headers.authorization)) {
         return reply.code(401).send({ message: "Bad credentials" });
       }
-      return { login: "e2e-reviewer" };
+      return { login: github.tokenAccounts.get(request.headers.authorization?.slice(7) ?? "") ?? "e2e-reviewer" };
     });
     github.server.get<{ Params: { owner: string; repo: string }; Querystring: { page?: string } }>(
       "/repos/:owner/:repo/pulls",
@@ -141,8 +142,9 @@ export class GithubServer {
     return github;
   }
 
-  requireToken(repoId: string, token: string): void {
+  requireToken(repoId: string, token: string, login = "e2e-reviewer"): void {
     this.repositoryTokens.set(repoId, token);
+    this.tokenAccounts.set(token, login);
   }
 
   private accepts(authorization: string | undefined, repoId?: string): boolean {

@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createGithubTokenResolver } from "./github.js";
 import { MAX_JOB_AGE_MS, createGithubViewedQueue, GithubAccountMismatchError, type GithubAccount, type GithubViewedSyncStatus } from "./github-viewed-queue.js";
 
 const account: GithubAccount = { apiUrl: "https://api.github.com", login: "reviewer" };
@@ -163,6 +164,47 @@ describe("GitHub Viewed queue", () => {
     viewedQueue.retryFailed();
     await vi.waitFor(() => expect(viewedQueue.status().pending).toBe(0));
     expect(attempts).toEqual(["alpha/project", "beta/project", "alpha/project"]);
+    viewedQueue.stop();
+  });
+
+  it("looks up an unavailable repository account once per round, including newly saved marks", async () => {
+    let clock = 1000;
+    const commandRepos: string[] = [];
+    const credentials = createGithubTokenResolver(async (_file, _args, options) => {
+      commandRepos.push(options?.env.GH_REPO ?? "");
+      return { stdout: options?.input ? "username=reviewer\npassword=fixture-token\n" : "" };
+    });
+    const signIn = vi.fn(async (repoId: string) => credentials.run(repoId, undefined, async () => {
+      if (repoId === "alpha/project") throw new GithubAccountMismatchError("Wrong account");
+    }));
+    const viewedQueue = queue({ now: () => clock, send: async (job) => signIn(job.repoId!) });
+    viewedQueue.enqueue(account, "PR_1", ["a.ts", "b.ts", "c.ts"], true, "alpha/project");
+    viewedQueue.enqueue(account, "PR_2", ["d.ts"], true, "alpha/project");
+    viewedQueue.enqueue(account, "PR_3", ["e.ts"], true, "beta/project");
+    viewedQueue.start();
+    await vi.waitFor(() => expect(viewedQueue.status()).toEqual({ pending: 4, failed: 0, message: null }));
+    expect(signIn.mock.calls).toEqual([["alpha/project"], ["beta/project"]]);
+    const commandsForAlpha = () => commandRepos.filter((repo) => repo === "alpha/project").length;
+    const commandsPerRound = commandsForAlpha();
+    expect(commandsPerRound).toBeGreaterThan(0);
+    expect(JSON.parse(readFileSync(path, "utf8")).jobs.every((job: { nextAttemptAt: number }) => job.nextAttemptAt === clock + 60 * 60 * 1000)).toBe(true);
+
+    clock += 30_000;
+    viewedQueue.enqueue(account, "PR_1", ["f.ts"], true, "alpha/project");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(signIn).toHaveBeenCalledTimes(2);
+    expect(commandsForAlpha()).toBe(commandsPerRound);
+    viewedQueue.retryFailed();
+    await vi.waitFor(() => expect(signIn).toHaveBeenCalledTimes(3));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(signIn.mock.calls.at(-1)).toEqual(["alpha/project"]);
+    expect(commandsForAlpha()).toBe(commandsPerRound * 2);
+
+    clock += MAX_JOB_AGE_MS + 1;
+    viewedQueue.enqueue(account, "PR_4", ["g.ts"], true, "beta/project");
+    await vi.waitFor(() => expect(viewedQueue.status()).toEqual({ pending: 0, failed: 0, message: null }));
+    expect(signIn.mock.calls).toEqual([["alpha/project"], ["beta/project"], ["alpha/project"], ["beta/project"]]);
+    expect(commandsForAlpha()).toBe(commandsPerRound * 2);
     viewedQueue.stop();
   });
 

@@ -10,7 +10,7 @@ export interface ReviewerDeps {
   service: ServiceClient;
   listPrs(repoId: string): Promise<PrSummary[]>;
   getPr(repoId: string, prNumber: number): Promise<PullRequestDetails>;
-  enqueueFilesViewed(pullRequestId: string, paths: string[], viewed: boolean, repoId: string): void;
+  enqueueFilesViewed(pullRequestId: string, paths: string[], viewed: boolean, repoId: string): void | Promise<void>;
   repoUrl(repoId: string): string;
   machine: string;
 }
@@ -366,7 +366,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
 
     let githubError: string | null = null;
     try {
-      deps.enqueueFilesViewed(latestView.pr.githubId, savedPaths, checked, repoId);
+      await deps.enqueueFilesViewed(latestView.pr.githubId, savedPaths, checked, repoId);
     } catch (error) {
       const saved = savedPaths.length === 1 ? savedPaths[0]! : `${savedPaths.length} files`;
       githubError = `${saved} saved as ${checked ? "reviewed" : "unreviewed"} in Gander, but its GitHub Viewed update could not be queued: ${(error as Error).message}`;

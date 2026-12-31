@@ -1,4 +1,5 @@
 import { test, expect } from "./fixtures/test.js";
+import type { GanderApi } from "../src/api.js";
 import { ReviewDriver } from "./drivers/review.js";
 
 test("persists a file checkoff across an app restart", async ({ world }) => {
@@ -62,6 +63,30 @@ test("reviews repositories with independent credentials from a desktop environme
     await reopened.open(repository.title);
     await reopened.expectProgress(1, 2);
     await reopened.openNotes();
-    await expect(app.page.getByText(`Review ${repository.title}`, { exact: true })).toBeVisible();
+    await expect(app.page.getByRole("listitem").filter({ hasText: `Review ${repository.title}` })).toBeVisible();
   }
+});
+
+
+test("queues the next tick in an open review when the Settings token is saved or cleared", async ({ world }) => {
+  const repository = await world.addRepository({ repoId: "alpha/checkoffs" });
+  world.github.requireToken(repository.repoId, "git-fixture", "git-reviewer");
+  const app = await world.launch({ repositoryCredentials: { [repository.repoId]: "git-fixture" } });
+  const review = new ReviewDriver(app.page);
+  await review.open(repository.title);
+
+  // The Settings control uses this same preload IPC call. Keep the review open
+  // throughout so that the next tick cannot accidentally refresh its account.
+  const setToken = (token: string) => app.page.evaluate((value) =>
+    (window as unknown as { gander: GanderApi }).gander.setGithubToken(value), token);
+  world.github.requireToken(repository.repoId, "settings-fixture", "settings-reviewer");
+  expect(await setToken("settings-fixture")).toEqual({ ok: true, login: "settings-reviewer" });
+  await review.checkFile("a.rb");
+  await expect.poll(() => world.github.isViewed(repository.repoId, "a.rb")).toBe(true);
+
+  world.github.requireToken(repository.repoId, "git-fixture", "git-reviewer");
+  expect(await setToken("")).toEqual({ ok: true, login: "" });
+  await review.checkFile("b.rb");
+  await expect.poll(() => world.github.isViewed(repository.repoId, "b.rb")).toBe(true);
+  await review.expectProgress(2, 2);
 });

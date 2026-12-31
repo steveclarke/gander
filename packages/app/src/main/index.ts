@@ -161,10 +161,19 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     git,
     listPrs: (repoId) => withReviewAccount(repoId, (token) => listOpenPrs(repoId, token)),
     getPr: (repoId, number) => withReviewAccount(repoId, (token) => getPullRequest(repoId, number, token)),
-    enqueueFilesViewed: (pullRequestId, paths, viewed, repoId) => {
-      const activeAccount = activeAccounts.get(repoId);
-      if (!activeAccount) throw new Error("GitHub account is not known; refresh the pull request and try again");
-      githubViewedQueue.enqueue(activeAccount, pullRequestId, paths, viewed, repoId);
+    enqueueFilesViewed: async (pullRequestId, paths, viewed, repoId) => {
+      let account = activeAccounts.get(repoId);
+      if (!account) {
+        // Settings may have changed while the review stayed open. Resolve the
+        // account for this PR before recording a durable mark under that account.
+        account = await withReviewAccount(repoId, async (token) => {
+          if (!(await pullRequestRepository(pullRequestId, token))) {
+            throw new GithubApiError(`Pull request is inaccessible for ${repoId}`, false, true);
+          }
+          return accountForToken(token);
+        });
+      }
+      githubViewedQueue.enqueue(account, pullRequestId, paths, viewed, repoId);
     },
     repoUrl: (repoId) => requireRepo(repoId).url,
     machine: hostname(),
