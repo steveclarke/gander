@@ -1,4 +1,4 @@
-import { InboxResponseSchema, type InboxEntry, type InboxRequest } from "@gander/shared";
+import { type InboxEntry, type InboxRequest } from "@gander/shared";
 import { createServiceClient } from "./service-client.js";
 import type { InboxKey } from "../inbox.js";
 
@@ -63,12 +63,7 @@ export async function readInbox(connection: InboxConnection, keys: readonly Inbo
       batch.push(key);
       cursor++;
     }
-    const res = await fetch(`${connection.url}/api/inbox`, {
-      method: "POST", headers: { Authorization: `Bearer ${connection.token}`, "Content-Type": "application/json" },
-      body: JSON.stringify(requestFor(batch)), signal: AbortSignal.timeout(15_000),
-    });
-    if (!res.ok) throw new Error(`Inbox read failed (HTTP ${res.status})`);
-    const { entries } = InboxResponseSchema.parse(await res.json());
+    const entries = await client.getInbox(requestFor(batch).repositories);
     const expected = new Set(batch.map(inboxKey));
     for (const entry of entries) {
       if (!expected.delete(inboxKey(entry))) throw new Error("Inbox returned an unexpected or duplicate review");

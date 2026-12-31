@@ -9,7 +9,7 @@ import { deriveInboxEntry } from "./inbox-eligibility.js";
 import { orderInbox } from "./inbox-order.js";
 import { inboxKey, mapWorkers, readInbox, type InboxConnection, type InboxRead } from "./inbox-service.js";
 
-interface InboxDeps {
+export interface InboxDeps {
   repos(): RepoEntry[];
   connection(repoId: string): InboxConnection;
   token(): Promise<string>;
@@ -231,8 +231,9 @@ export function createInboxCache(deps: InboxDeps) {
 
   function refresh(kind: InboxRefresh = "all"): Promise<InboxSnapshot> {
     if (pending) return pending;
-    pending = run(kind).finally(() => { pending = null; });
-    return pending;
+    const task = run(kind).finally(() => { if (pending === task) pending = null; });
+    pending = task;
+    return task;
   }
 
   async function verify(key: InboxKey, eligibleOnly: boolean): Promise<{ pr: GithubInboxPr; eligible: boolean } | null> {
@@ -262,6 +263,22 @@ export function createInboxCache(deps: InboxDeps) {
 
   function invalidate() {
     sequence++;
+    pending = null;
   }
-  return { snapshot, refresh, verify, candidateKeys, invalidate };
+  function applyEntry(entry: import("@gander/shared").InboxEntry) {
+    invalidate();
+    const key = inboxKey(entry);
+    const row = rows.find(row => inboxKey(row) === key);
+    if (!row) return;
+    const read = { entry, supportsFinish: true, observedAt: Date.now() };
+    reviews.set(key, read);
+    const facts = github.get(key);
+    const files = content.get(key)?.files;
+    const eligibility = facts && viewer && files ? classify(facts.pr, viewer, read, files) : { needsYou: false, reason: "Reviewed" as const };
+    rows = orderInbox(rows.map(current => inboxKey(current) === key
+      ? { ...current, ...eligibility, review: entry, service: fresh() }
+      : current));
+    publish();
+  }
+  return { snapshot, refresh, verify, candidateKeys, invalidate, applyEntry };
 }

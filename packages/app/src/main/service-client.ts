@@ -1,3 +1,4 @@
+import { InboxResponseSchema, type InboxEntry, type InboxRequest } from "@gander/shared";
 import { checkoffBatches } from "./checkoff-batches.js";
 import { z } from "zod";
 import { describeNetworkError } from "./network-error.js";
@@ -13,6 +14,7 @@ export class CheckConflictError extends Error {
 }
 
 export interface ServiceClient {
+  getInbox(repositories: InboxRequest["repositories"]): Promise<InboxEntry[]>;
   getReview(repoId: string, prNumber: number): Promise<ReviewState>;
   listReviews(repoId: string): Promise<ReviewState[]>;
   putFileState(repoId: string, prNumber: number, input: PutFileState): Promise<FileCheckoff>;
@@ -122,6 +124,7 @@ export function createServiceClient(connection: Connection): ServiceClient {
     body?: unknown,
     options: {
       allowBeforeRecoveryRead?: boolean;
+      readOnly?: boolean;
       beforeSend?: () => void;
       reviewKey?: string;
       onConflict?: (body: unknown) => unknown;
@@ -130,8 +133,9 @@ export function createServiceClient(connection: Connection): ServiceClient {
   ): Promise<unknown> => {
     const { url: baseUrl, token } = connection();
     if (baseUrl === "") throw new Error("No Gander service configured — set the service URL and token in Settings");
-    await ensureCompatible(baseUrl, method);
-    if (method !== "GET" && recoveryGeneration > 0 && !options.allowBeforeRecoveryRead
+    const readOnly = method === "GET" || options.readOnly;
+    await ensureCompatible(baseUrl, readOnly ? "GET" : method);
+    if (!readOnly && recoveryGeneration > 0 && !options.allowBeforeRecoveryRead
       && (options.reviewKey === undefined || !reviewsReadSinceRecovery.has(options.reviewKey))) {
       throw new ServiceConnectionError(STALE_SERVICE_DATA_WRITE_ERROR);
     }
@@ -147,7 +151,7 @@ export function createServiceClient(connection: Connection): ServiceClient {
     } catch (err) {
       const detail = describeNetworkError(err);
       recordStatus(baseUrl, { state: "unreachable", reason: unreachableReason(baseUrl, detail) });
-      const consequence = method === "GET" ? "" : ` ${UNSAVED_CHANGE}`;
+      const consequence = readOnly ? "" : ` ${UNSAVED_CHANGE}`;
       throw new ServiceConnectionError(`Gander service unreachable at ${baseUrl}: ${detail}.${consequence}`);
     }
     if (res.status === 409 && options.onConflict) return options.onConflict(await res.json());
@@ -183,6 +187,12 @@ export function createServiceClient(connection: Connection): ServiceClient {
     throw new CheckConflictError(conflict.path, conflict.current);
   }
   return {
+    getInbox: async repositories => {
+      const path = "/api/inbox";
+      const status = await ensureCompatible(connection().url, "GET");
+      if (!(Number(status.serviceVersion.match(/^0\.11\.(\d+)/)?.[1]) >= 3)) throw new Error("This server does not support the review inbox.");
+      return validate(InboxResponseSchema, path, await req("POST", path, { repositories }, { readOnly: true })).entries;
+    },
     getReview: async (repoId, prNumber) => {
       const path = reviewPath(repoId, prNumber);
       await ensureCompatible(connection().url, "GET");
