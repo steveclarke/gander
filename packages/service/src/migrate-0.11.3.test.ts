@@ -54,10 +54,7 @@ CREATE INDEX IF NOT EXISTS notes_by_review ON notes(review_id);
 CREATE UNIQUE INDEX IF NOT EXISTS note_numbers_by_review ON notes(review_id, review_number);
 `;
 
-it("backs up and migrates released review data without changing ticks, snapshots or notes", () => {
-  const dir = mkdtempSync(join(tmpdir(), "gander-inbox-migration-"));
-  const dbPath = join(dir, "review.db");
-  const backupPath = join(dir, "backup.db");
+function seedOldDatabase(dbPath: string) {
   const old = new Database(dbPath);
   old.exec(OLD_SCHEMA);
   old.exec(`INSERT INTO reviews (id, repo_id, pr_number, next_note_number) VALUES (1, 'example/project', 7, 2);
@@ -66,6 +63,14 @@ it("backs up and migrates released review data without changing ticks, snapshots
   const savedNotes = old.prepare("SELECT * FROM notes").all();
   const savedFiles = old.prepare("SELECT * FROM file_states").all();
   old.close();
+  return { savedNotes, savedFiles };
+}
+
+it("backs up and migrates released review data without changing ticks, snapshots or notes", () => {
+  const dir = mkdtempSync(join(tmpdir(), "gander-inbox-migration-"));
+  const dbPath = join(dir, "review.db");
+  const backupPath = join(dir, "backup.db");
+  const { savedNotes, savedFiles } = seedOldDatabase(dbPath);
   const serviceRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
   const result = spawnSync(process.execPath, ["--import", "tsx", "src/migrate-0.11.3.ts", dbPath, backupPath], { cwd: serviceRoot, encoding: "utf8" });
   expect(result.status, result.stderr).toBe(0);
@@ -83,4 +88,32 @@ it("backs up and migrates released review data without changing ticks, snapshots
     expect(storage.getSnapshot("example/project", 7, "file")).toEqual({ baseContent: "before", headContent: "after" });
     expect(storage.getInbox({ repositories: [{ repoId: "example/project", prNumbers: [7] }] }).entries[0]).toMatchObject({ reviewVersion: 0, handoffState: { revision: 0, handoff: null }, waitingNoteIds: [1], files: [{ path: "file", checked: true }] });
   } finally { storage.close(); }
+});
+
+it("opens a 0.11.2 database directly, then allows mutations without changing its existing rows", () => {
+  const dbPath = join(mkdtempSync(join(tmpdir(), "gander-inbox-direct-")), "review.db");
+  const { savedNotes, savedFiles } = seedOldDatabase(dbPath);
+  const repoId = "example/project";
+  const prNumber = 7;
+  const request = { repositories: [{ repoId, prNumbers: [prNumber] }] };
+  const storage = openStorage(dbPath);
+  try {
+    expect(storage.getInbox(request).entries[0]).toMatchObject({ reviewVersion: 0, waitingNoteIds: [1], files: [{ path: "file", checked: true }] });
+    const file = storage.putFileState(repoId, prNumber, { path: "new-file", checked: true, baseHash: null, headHash: "head", baseContent: null, headContent: "new", machine: "test" });
+    expect(file.checked).toBe(true);
+    expect(storage.putFileState(repoId, prNumber, { path: "new-file", checked: false }).checked).toBe(false);
+    expect(storage.addNote(repoId, prNumber, { path: null, line: null, text: "new note", headSha: null, sourceContext: null }).number).toBe(2);
+    expect(storage.putHandoff(repoId, prNumber, { expectedRevision: 0, headSha: "a".repeat(40), by: "Builder", message: null }).revision).toBe(1);
+    expect(storage.getInbox(request).entries[0]?.reviewVersion).toBe(4);
+  } finally { storage.close(); }
+  const reopened = openStorage(dbPath);
+  try {
+    expect(reopened.getInbox(request).entries[0]).toMatchObject({ reviewVersion: 4, handoffState: { revision: 1 } });
+    expect(reopened.getSnapshot(repoId, prNumber, "file")).toEqual({ baseContent: "before", headContent: "after" });
+  } finally { reopened.close(); }
+  const persisted = new Database(dbPath, { readonly: true });
+  try {
+    expect(persisted.prepare("SELECT * FROM notes WHERE id = 1").all()).toEqual(savedNotes);
+    expect(persisted.prepare("SELECT * FROM file_states WHERE path = 'file'").all()).toEqual(savedFiles);
+  } finally { persisted.close(); }
 });
