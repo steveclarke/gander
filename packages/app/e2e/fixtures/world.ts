@@ -131,6 +131,13 @@ export class GanderWorld {
     });
   }
 
+  delayInboxReads(milliseconds: number): void {
+    // Register the delay before restarting the scratch server.
+    this.inboxReadDelay = milliseconds;
+  }
+
+  private inboxReadDelay = 0;
+
   async stopService(): Promise<void> {
     if (!this.serviceRunning) return;
     await this.service.close();
@@ -144,6 +151,9 @@ export class GanderWorld {
       token: options.token ?? this.serviceToken,
       version: options.version ?? SERVICE_VERSION,
       ...(options.claimScope ? { claimScope: options.claimScope } : {}),
+    });
+    if (this.inboxReadDelay) this.service.addHook("preHandler", async request => {
+      if (request.url === "/api/inbox") await new Promise(resolve => setTimeout(resolve, this.inboxReadDelay));
     });
     const port = Number(new URL(this.serviceUrl).port);
     await this.service.listen({ host: "127.0.0.1", port });

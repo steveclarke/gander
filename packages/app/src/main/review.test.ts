@@ -921,3 +921,18 @@ it("rechecks a previously verified changed diff when Git refs become unavailable
   remoteAvailable = false;
   expect((await client.setChecked(repo, 1, "a.rb", true, displayed.files)).view.files.find(file => file.path === "a.rb")?.checked).toBe(true);
 });
+
+it("opens the exact verified base even when the fetched base ref has advanced", async () => {
+  const repo = "example/atlas";
+  const pr = await currentPr(fixture);
+  await fixture.git(["merge", "--ff-only", "feature"]);
+  const exact = createRealReviewer({
+    git: createGitEngine(clonesRoot),
+    service: createServiceClient(() => ({ url: `http://127.0.0.1:${port}`, token: "t" })),
+    listPrs: async () => [pr], getPr: async () => ({ pr }),
+    enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "test-machine",
+  });
+  const view = await exact.openVerifiedPr(repo, 1, { headSha: pr.headSha, baseSha: pr.baseSha });
+  expect(view.reviewHeadSha).toBe(pr.headSha);
+  expect(view.files.map(file => file.path)).toEqual(["a.rb", "b.rb"]);
+});

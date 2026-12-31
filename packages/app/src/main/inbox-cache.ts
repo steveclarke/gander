@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import type { ChangedFile, PrSummary, RepoEntry } from "@gander/shared";
 import type { InboxKey, InboxRefresh, InboxRow, InboxSnapshot, InboxSource } from "../inbox.js";
-import { getInboxPr, listInboxPrs, listOpenPrs, githubApiUrl, type GithubInboxPr } from "./github.js";
+import { getInboxPr, listInboxPrs, listOpenPrs, githubApiUrl, InboxGithubPrSchema, type GithubInboxPr } from "./github.js";
 import type { GitEngine } from "./git.js";
 import { inboxContent } from "./inbox-content.js";
 import { deriveInboxEntry } from "./inbox-eligibility.js";
@@ -21,6 +21,9 @@ export interface InboxDeps {
 interface CachedCandidateList {
   identity: string;
   keys: InboxKey[];
+  github?: Array<[string, GithubFacts]>;
+  viewer?: string | null;
+  repositories?: Record<string, InboxSource>;
 }
 
 type GithubFacts = { pr: GithubInboxPr; source: InboxSource };
@@ -56,7 +59,8 @@ export function createInboxCache(deps: InboxDeps) {
   let candidates: CachedCandidateList | null = null;
   try {
     const parsed = JSON.parse(readFileSync(deps.cachePath, "utf8")) as CachedCandidateList;
-    if (typeof parsed.identity === "string" && Array.isArray(parsed.keys)) candidates = parsed;
+    if (typeof parsed.identity === "string" && Array.isArray(parsed.keys)
+      && parsed.keys.every(key => typeof key.repoId === "string" && Number.isSafeInteger(key.prNumber))) candidates = parsed;
   } catch { /* A first launch has no saved candidate list. */ }
 
   function snapshot(): InboxSnapshot {
@@ -78,6 +82,28 @@ export function createInboxCache(deps: InboxDeps) {
     reviews = new Map();
     content = new Map();
     lastList = 0;
+    if (candidates?.identity === next) {
+      for (const [key, value] of candidates.github ?? []) {
+        const pr = InboxGithubPrSchema.safeParse(value.pr);
+        if (pr.success && Number.isFinite(value.source.observedAt)) github.set(key, { pr: pr.data, source: value.source });
+      }
+      viewer = candidates.viewer ?? null;
+      repositories = candidates.repositories ?? {};
+    }
+  }
+
+  function saveCandidates() {
+    const ready = rows.filter(row => row.needsYou).map(({ repoId, prNumber }) => ({ repoId, prNumber }));
+    // A failed source cannot turn a previously confirmed candidate into an empty list.
+    const unknown = candidates?.identity === identity ? candidates.keys.filter(key => {
+      const row = rows.find(row => inboxKey(row) === inboxKey(key));
+      return row && row.needsYou === null;
+    }) : [];
+    const keys = [...new Map([...ready, ...unknown].map(key => [inboxKey(key), key])).values()];
+    candidates = { identity, keys, github: [...github], viewer, repositories };
+    try { writeFileSync(deps.cachePath, JSON.stringify(candidates), { mode: 0o600 }); }
+    catch (error) { console.warn("Unable to save inbox candidates", String(error)); }
+    return keys;
   }
 
   async function filesFor(repo: RepoEntry, pr: GithubInboxPr): Promise<ChangedFile[]> {
@@ -119,9 +145,10 @@ export function createInboxCache(deps: InboxDeps) {
     const nextServiceErrors = new Map<string, string>();
     let enrichment: Promise<PrSummary[][]> | null = null;
     let nextViewer = viewer;
+    let listed = false;
     const current = () => tick === sequence && fingerprint === configIdentity(token, deps.repos());
     if (!lastList || Date.now() - lastList >= (kind === "all" ? 30_000 : 120_000)) {
-      lastList = Date.now();
+      listed = true;
       const listing = await listInboxPrs(repos.map(repo => repo.repoId), token);
       nextViewer = listing.viewer ?? viewer;
       for (const repo of repos) {
@@ -211,6 +238,7 @@ export function createInboxCache(deps: InboxDeps) {
     });
     if (!current() || fingerprint !== configIdentity(await deps.token(), deps.repos())) return snapshot();
     if (!current()) return snapshot();
+    if (listed) lastList = Date.now();
     github = nextGit;
     reviews = nextReviews;
     content = nextContent;
@@ -228,12 +256,10 @@ export function createInboxCache(deps: InboxDeps) {
         const pr = enriched.get(inboxKey(row));
         return pr?.headSha === row.pr.headSha ? { ...row, pr: { ...row.pr, owner: pr.owner, body: pr.body, stack: pr.stack } } : row;
       }));
+      saveCandidates();
       publish();
     });
-    const keys = rows.filter(row => row.needsYou).map(({ repoId, prNumber }) => ({ repoId, prNumber }));
-    candidates = { identity, keys };
-    try { writeFileSync(deps.cachePath, JSON.stringify(candidates), { mode: 0o600 }); }
-    catch (error) { console.warn("Unable to save inbox candidates", String(error)); }
+    const keys = saveCandidates();
     publish();
     // Prepare only the first three candidates, at most two concurrent Git operations.
     void mapWorkers(keys.slice(0, 3), 2, async key => {
@@ -300,6 +326,7 @@ export function createInboxCache(deps: InboxDeps) {
     rows = orderInbox(rows.map(current => inboxKey(current) === key
       ? { ...current, ...eligibility, review: entry, service: fresh() }
       : current));
+    saveCandidates();
     publish();
   }
   return { snapshot, refresh, verify, candidateKeys, invalidate, applyEntry };
