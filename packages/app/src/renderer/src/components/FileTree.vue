@@ -132,7 +132,7 @@ function jumpShortcut(path: string): string | undefined {
         </span>
         <span v-else class="review-slot" aria-hidden="true" />
         <FileIcon :icon="folderIcon(node.name, !collapsedDirs.has(node.path))" />
-        <span class="fname">
+        <span class="fname" :title="node.path">
           <template v-for="(part, index) in nameParts(node.path, node.name)" :key="index">
             <mark v-if="part.matched" class="jump-match">{{ part.text }}</mark>
             <template v-else>{{ part.text }}</template>
@@ -173,7 +173,7 @@ function jumpShortcut(path: string): string | undefined {
         ><Check :size="12" :stroke-width="3" /></span>
         <span v-else class="review-slot" aria-hidden="true" />
         <FileIcon :icon="fileIcon(node.file.path)" />
-        <span class="fname">
+        <span class="fname" :title="node.file.path">
           <template v-for="(part, index) in nameParts(node.file.path, basename(node.file.path))" :key="index">
             <mark v-if="part.matched" class="jump-match">{{ part.text }}</mark>
             <template v-else>{{ part.text }}</template>

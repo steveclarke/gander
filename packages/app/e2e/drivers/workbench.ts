@@ -6,8 +6,10 @@ export class WorkbenchDriver {
   async openPullRequests(): Promise<void> {
     const button = this.page.getByRole("button", { name: "Pull Requests", exact: true });
     await expect(button).toBeEnabled();
-    await button.click();
-    await expect(this.page.getByRole("complementary", { name: "Pull Requests" })).toBeVisible();
+    if (!await this.page.locator(".review-inbox").isVisible()) await button.click();
+    await expect(this.page.locator(".review-inbox")).toBeVisible();
+    if (await button.getAttribute("aria-expanded") !== "true") await button.click();
+    await expect(this.page.locator(".review-inbox.expanded")).toBeVisible();
   }
 
   async selectWorktree(branch: string): Promise<void> {
@@ -25,5 +27,11 @@ export class WorkbenchDriver {
     await trigger.click();
     await this.page.locator(".picker-row").filter({ hasText: repoId }).click();
     await expect(trigger).toContainText(repoId.split("/").at(-1) ?? repoId);
+    if (await this.page.locator(".review-inbox").isVisible()) {
+      await trigger.click();
+      const local = this.page.getByRole("button", { name: "Open project workspace" });
+      if (await local.isVisible()) await local.click();
+      else { await trigger.click(); await this.page.getByRole("button", { name: "Explorer", exact: true }).click(); }
+    }
   }
 }

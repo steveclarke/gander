@@ -75,7 +75,7 @@ async function reload(): Promise<void> {
 </script>
 
 <template>
-  <aside class="pull-sidebar" :class="{ 'has-review': store.view && store.currentRepoId === store.targetRepoId }" aria-label="Pull Requests" @pointerenter="holdRows" @pointerleave="releaseRows">
+  <aside class="pull-sidebar" :class="{ 'has-review': store.view && store.currentRepoId === store.targetRepoId }" :aria-label="filesOnly ? 'Changed files' : 'Pull Requests'" @pointerenter="holdRows" @pointerleave="releaseRows">
     <section v-if="!filesOnly" class="pull-section">
       <header>
         <h1>Pull Requests</h1>

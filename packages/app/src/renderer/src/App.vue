@@ -86,7 +86,10 @@ const finishDetail = computed(() => {
   if (store.view.files.some(file => !file.checked)) return "Review remaining files";
   return "";
 });
-const finishDisabled = computed(() => !store.view || store.busy || store.writingReview || (store.view.notes.some(note => note.state === "addressed") ? false : !!finishDetail.value && completed.value !== reviewKey.value));
+const finishedCurrent = computed(() => completed.value === reviewKey.value && reviewKey.value !== null);
+const finishDisabled = computed(() => !store.view || store.busy || store.writingReview ||
+  (finishedCurrent.value && !readyNext.value && !store.error) ||
+  (store.view.notes.some(note => note.state === "addressed") ? false : !!finishDetail.value && !finishedCurrent.value));
 async function finishReview(): Promise<void> {
   if (noteDraft.value || store.view?.notes.some(note => note.state === "addressed")) { drawerOpen.value = true; return; }
   if (finishDisabled.value || !store.view || !selectedInboxKey.value || !store.view.reviewSessionId) return;
@@ -107,18 +110,21 @@ async function finishReview(): Promise<void> {
 }
 let inboxPoll: ReturnType<typeof setInterval> | undefined;
 let listPoll: ReturnType<typeof setInterval> | undefined;
+let unsubscribeSource: (() => void) | undefined;
 let unsubscribeScope: (() => void) | undefined;
 let unsubscribeInbox: (() => void) | undefined;
 onMounted(() => {
   unsubscribeInbox = api.onInboxChanged(applyInbox);
+  unsubscribeSource = api.onServersChanged(() => { inbox.value = null; void refreshInbox(); });
   unsubscribeScope = api.onOpenTarget(target => { scope.value = target.repoId; });
   void api.initialTarget().then(target => { if (target) scope.value = target.repoId; });
   listPoll = setInterval(() => void refreshInbox(), 120_000);
   inboxPoll = setInterval(() => void api.refreshInbox("service").then(applyInbox).catch(error => { store.error = readable((error as Error).message); }), 30_000);
   window.addEventListener("focus", refreshInbox);
   void api.inboxSnapshot().then(applyInbox).catch(error => { store.error = readable((error as Error).message); });
+  void refreshInbox();
 });
-onBeforeUnmount(() => { unsubscribeInbox?.(); unsubscribeScope?.(); clearInterval(inboxPoll); clearInterval(listPoll); window.removeEventListener("focus", refreshInbox); });
+onBeforeUnmount(() => { unsubscribeInbox?.(); unsubscribeSource?.(); unsubscribeScope?.(); clearInterval(inboxPoll); clearInterval(listPoll); window.removeEventListener("focus", refreshInbox); });
 
 const treeTypography = computed(() => effectiveTreeTypography(editorSettings.settings));
 const repoName = computed(() => store.currentRepoId === null ? "" : basename(store.currentRepoId));
@@ -252,7 +258,7 @@ async function confirmRemoveRepo(): Promise<void> {
         @select="selectMode"
       />
 
-      <ReviewInbox v-if="surfaceMode === 'pulls'" :snapshot="inbox" :selected="selectedInboxKey" :closed-as="store.view?.closedAs" :scope="scope" :expanded="expanded" @select="selectInbox" @refresh="refreshInbox" @toggle="expanded = !expanded" />
+      <ReviewInbox v-if="surfaceMode === 'pulls'" :snapshot="inbox" :selected="selectedInboxKey" :closed-as="store.view?.closedAs" :scope="scope" :expanded="expanded" @select="selectInbox" @refresh="refreshInbox(); store.checkService(); store.refresh()" @toggle="expanded = !expanded" />
       <WorkbenchSidebar
         v-if="treeVisible && activeMode !== 'settings' && surfaceMode !== 'pulls'"
         :store="store"
@@ -306,7 +312,7 @@ async function confirmRemoveRepo(): Promise<void> {
             />
           </template>
         </ReviewSurface>
-        <ReviewFooter v-if="surfaceMode === 'pulls' && store.view" :done="store.progress().done" :total="store.progress().total" :disabled="finishDisabled" :detail="finishDetail" :label="store.view.closedAs || completed === reviewKey ? 'Next review' : readyNext ? 'Finish & next' : 'Finish review'" @finish="finishReview" />
+        <ReviewFooter v-if="surfaceMode === 'pulls' && store.view" :done="store.progress().done" :total="store.progress().total" :disabled="finishDisabled" :detail="finishDetail" :label="finishedCurrent && !readyNext && !store.error ? 'Review finished' : store.view.closedAs || finishedCurrent ? 'Next review' : readyNext ? 'Finish & next' : 'Finish review'" @finish="finishReview" />
         <div v-if="store.error" class="error-banner" role="alert">
           <span>{{ store.error }}</span>
           <button aria-label="Dismiss" title="Dismiss" @click="store.dismissError()"><X :size="14" /></button>

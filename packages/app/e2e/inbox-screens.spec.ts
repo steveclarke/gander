@@ -1,3 +1,4 @@
+import { writeFile } from "node:fs/promises";
 import type { Page, TestInfo } from "@playwright/test";
 import type { GanderApi } from "../src/api.js";
 import type { RepositoryFixture } from "./fixtures/repository.js";
@@ -67,6 +68,7 @@ test("opens the cross-project inbox, keeps reading anchored, and finishes agains
   await firstChangeVisible(page);
   await expect.poll(async () => (await readSnapshot(page)).rows.length, { timeout: 60_000 }).toBe(40);
   const before = await positions(page);
+  await captureState(page, testInfo, "review");
   const row = page.locator(".inbox-row.selected");
   await row.hover();
   await refresh(page);
@@ -89,6 +91,7 @@ test("opens the cross-project inbox, keeps reading anchored, and finishes agains
   await firstChangeVisible(page);
   await page.keyboard.press("q");
   await firstChangeVisible(page);
+  const columnResults: Record<string, number> = {};
   for (const theme of ["Gander Dark", "Gander Light"] as const) {
     await page.getByRole("button", { name: "Editor settings" }).click();
     await page.getByLabel("Color theme").selectOption(theme);
@@ -106,7 +109,7 @@ test("opens the cross-project inbox, keeps reading anchored, and finishes agains
         return Math.floor((right - text.getBoundingClientRect().left) / canvas.measureText("A").width);
       });
       expect(columns, `${theme} at ${width}px`).toBeGreaterThanOrEqual(100);
-      await testInfo.attach(`${theme}-${width}-columns`, { body: String(columns), contentType: "text/plain" });
+      columnResults[`${theme}-${width}`] = columns;
       await assertTitles(page);
       await page.screenshot({ path: testInfo.outputPath(`${theme}-${width}-compact.png`) });
       await page.keyboard.press("q");
@@ -115,6 +118,38 @@ test("opens the cross-project inbox, keeps reading anchored, and finishes agains
       await page.keyboard.press("q");
     }
   }
+  await writeFile(testInfo.outputPath("columns.json"), JSON.stringify(columnResults, null, 2));
+  await captureState(page, testInfo, "compact");
+  await captureState(page, testInfo, "long-title");
+  await page.keyboard.press("q");
+  await captureState(page, testInfo, "queue");
+  await page.locator(`[data-inbox-key='${JSON.stringify([first.repoId, 2])}']`).click();
+  await expect(page.locator(".context-title")).toContainText("project 0 and change 2");
+  await captureState(page, testInfo, "bot");
+  await captureState(page, testInfo, "stack");
+  await page.keyboard.press("q");
+  await page.locator(`[data-inbox-key='${JSON.stringify([first.repoId, 3])}']`).click();
+  await expect(page.locator(".context-title")).toContainText("project 0 and change 3");
+  await captureState(page, testInfo, "draft");
+  await page.keyboard.press("q");
+  await page.locator(`[data-inbox-key='${JSON.stringify([repositories[1]!.repoId, 1])}']`).click();
+  await expect(page.locator(".context-title")).toContainText(repositories[1]!.title);
+  await captureState(page, testInfo, "failed");
+  await captureState(page, testInfo, "project");
+  await page.keyboard.press("q");
+  await page.locator(`[data-inbox-key='${JSON.stringify([first.repoId, 1])}']`).click();
+  await expect(page.locator(".context-title")).toContainText(firstTitle);
+  await page.getByRole("button", {name: "Add note (N)"}).click();
+  const composer = page.getByRole("form", {name: "New note"});
+  await composer.getByRole("textbox", {name: "Note text"}).fill("Fixture note: confirm persistence when the connection is interrupted.");
+  await composer.getByRole("button", {name: "Save"}).click();
+  await expect(composer).toHaveCount(0);
+  await captureState(page, testInfo, "notes");
+  await page.getByRole("button", { name: "Notes", exact: true }).click();
+  await page.keyboard.press("p");
+  await expect(page.locator("#target-picker")).toBeVisible();
+  await captureState(page, testInfo, "project-picker");
+  await page.keyboard.press("Escape");
   await page.setViewportSize({ width: 1400, height: 1360 });
   for (const name of ["a.rb", "b.rb"]) {
     const other = page.locator(".tnode").filter({ has: page.locator(`.fname:text-is("${name}")`) }).getByRole("checkbox");
@@ -132,6 +167,7 @@ test("opens the cross-project inbox, keeps reading anchored, and finishes agains
   await expect(check).toHaveAttribute("aria-checked", "false");
   await check.click();
   await expect(check).toHaveAttribute("aria-checked", "true");
+  await captureState(page, testInfo, "checked");
   const started = Date.now();
   await check.focus();
   await page.keyboard.press("f");
@@ -158,7 +194,36 @@ test("opens the cross-project inbox, keeps reading anchored, and finishes agains
     timings.push(Date.now() - start);
   }
   const sorted = [...timings].sort((a,b) => a-b);
-  await testInfo.attach("finish-timing", { body: JSON.stringify({ timings, p95: sorted[18] }), contentType: "application/json" });
+  await writeFile(testInfo.outputPath("finish-timing.json"), JSON.stringify({ timings, p95: sorted[18] }, null, 2));
   expect(sorted[18]).toBeLessThanOrEqual(1000);
+  // Closure must update the lifecycle badge without displacing the selected row or diff.
+  const selected = page.locator(".inbox-row.selected");
+  const [activeRepoId, activeNumber] = JSON.parse((await selected.getAttribute("data-inbox-key"))!) as [string, number];
+  const active = (await readSnapshot(page)).rows.find(row => row.repoId === activeRepoId && row.prNumber === activeNumber)!;
+  await selected.hover();
+  const closing = await positions(page);
+  world.github.updatePullRequest(activeRepoId, { number: activeNumber, title: active.pr.title, headSha: active.pr.headSha, baseSha: active.pr.baseSha, closedAs: "merged" });
+  await page.getByRole("button", { name: "Fetch origin" }).evaluate((button: HTMLElement) => button.click());
+  await expect(page.locator(".review-meta")).toContainText("Merged");
+  await refresh(page);
+  expect(await positions(page)).toEqual(closing);
+  await firstChangeVisible(page);
+  await captureState(page, testInfo, "merged");
+  await page.mouse.move(700, 450);
+  await page.keyboard.press("q");
+  await page.locator(`[data-inbox-key='${JSON.stringify([first.repoId, 1])}']`).click();
+  await expect(page.locator(".context-title")).toContainText(firstTitle);
+  await world.rewritePullRequest(first, { "0-long.ts": changedSource.replace("AAA", "BBB") });
+  await page.getByRole("button", { name: "Fetch origin" }).click();
+  await expect(page.getByText("Changed since your review", {exact: false}).first()).toBeVisible();
+  await captureState(page, testInfo, "changed");
+  await page.keyboard.press("p");
+  await page.locator(".picker-row").filter({ hasText: repositories[11]!.repoId }).click();
+  await page.keyboard.press("p");
+  await page.getByRole("button", { name: "Leave review" }).click();
+  await page.keyboard.press("q");
+  await expect(page.getByText("No reviews need you")).toBeVisible();
+  await captureState(page, testInfo, "empty");
+
 
 });

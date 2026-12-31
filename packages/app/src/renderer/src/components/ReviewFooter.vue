@@ -6,7 +6,7 @@ const emit = defineEmits<{ finish: [] }>();
 <template>
   <footer class="review-footer">
     <span>{{ done }}/{{ total }} files reviewed</span>
-    <span class="finish-detail" role="status">{{ detail }}</span>
+    <span class="finish-detail" aria-live="polite">{{ detail }}</span>
     <button :disabled="disabled" @click="emit('finish')">{{ label }} <ArrowRight :size="14" /><kbd>f</kbd></button>
   </footer>
 </template>

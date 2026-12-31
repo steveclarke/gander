@@ -81,7 +81,7 @@ useDismissable(() => open.value, root, close);
       </template>
       <ChevronDown :size="14" class="chevron" />
     </button>
-    <span v-if="store.busy" class="target-status" role="status">Working…</span>
+    <span v-if="store.busy" class="target-status" role="status">{{ store.openingPrNumber ? `Opening #${store.openingPrNumber}…` : 'Working…' }}</span>
     <div v-if="!inboxMode" class="drag-fill" />
     <button v-if="inboxMode" class="settings-trigger" aria-label="Editor settings" title="Editor settings" @click="emit('selectMode', 'settings')"><Settings :size="16" /></button>
 

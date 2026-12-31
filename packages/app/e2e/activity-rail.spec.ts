@@ -6,14 +6,14 @@ test("opens Pull Requests on launch and after using another view", async ({ worl
   const app = await world.launch();
 
   async function expectPullRequests(): Promise<void> {
-    const rail = app.page.getByRole("navigation", { name: "Workspace views" });
-    await expect(rail.getByRole("button", { name: "Pull Requests" })).toHaveClass(/active/);
+    await expect(app.page.locator(".review-inbox")).toBeVisible();
+    await app.page.getByRole("button", { name: "Pull Requests" }).click();
     await expect(app.page.getByRole("option").filter({ hasText: title })).toBeVisible();
   }
 
   await expectPullRequests();
   for (const name of ["Explorer", "Current Diff"]) {
-    const button = app.page.getByRole("navigation", { name: "Workspace views" }).getByRole("button", { name });
+    const button = app.page.getByRole("button", { name, exact: true });
     await button.click();
     await expect(button).toHaveClass(/active/);
     await app.restart();
@@ -24,6 +24,7 @@ test("opens Pull Requests on launch and after using another view", async ({ worl
 test("reorders workspace views by dragging and remembers the order", async ({ world }) => {
   await world.addLocalRepository({ repoId: "acme/activity-rail" });
   const app = await world.launch();
+  await app.page.getByRole("button", { name: "Explorer", exact: true }).click();
   const rail = app.page.getByRole("navigation", { name: "Workspace views" });
   const activityLabels = async (): Promise<string[]> => rail.locator(".rail-action").evaluateAll((buttons) => (
     buttons.map((button) => button.getAttribute("aria-label") ?? "")
@@ -37,6 +38,7 @@ test("reorders workspace views by dragging and remembers the order", async ({ wo
   await expect.poll(activityLabels).toEqual(["Explorer", "Pull Requests", "Current Diff", "Editor settings"]);
 
   await app.restart();
+  await app.page.getByRole("button", { name: "Explorer", exact: true }).click();
   const restoredRail = app.page.getByRole("navigation", { name: "Workspace views" });
   const restoredLabels = async (): Promise<string[]> => restoredRail.locator(".rail-action").evaluateAll((buttons) => (
     buttons.map((button) => button.getAttribute("aria-label") ?? "")

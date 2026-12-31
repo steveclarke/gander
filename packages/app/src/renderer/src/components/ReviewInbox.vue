@@ -10,6 +10,7 @@ const props = defineProps<{ snapshot: InboxSnapshot | null; scope: string | null
 const emit = defineEmits<{ select: [key: InboxKey]; toggle: []; refresh: [] }>();
 const readyOnly = ref(false);
 const pointer = ref(false);
+let explicitRefresh = false;
 const focused = ref(false);
 const list = ref<HTMLElement | null>(null);
 const frozen = shallowRef<InboxRow[] | null>(null);
@@ -45,7 +46,8 @@ function reason(row: InboxRow): string {
   if (keyOf(row) === selectedKey.value && props.closedAs) return props.closedAs === "merged" ? "Merged" : "Closed";
   return latest.value.get(keyOf(row))?.reason ?? row.reason;
 }
-function hold(): void { if (rows.value.length) frozen.value ??= rows.value; }
+function hold(): void { if (!explicitRefresh && rows.value.length) frozen.value ??= rows.value; }
+function refreshNow(): void { explicitRefresh = true; frozen.value = null; emit("refresh"); }
 async function release(): Promise<void> {
   if (pointer.value || focused.value) return;
   const anchor = Array.from(list.value?.querySelectorAll<HTMLElement>("[data-inbox-key]") ?? [])
@@ -77,16 +79,18 @@ function onKey(event: KeyboardEvent): void {
 }
 watch([() => props.scope, () => props.expanded, readyOnly], () => { frozen.value = null; });
 watch(rows, () => { if (pointer.value || focused.value) hold(); });
+watch(() => props.snapshot, snapshot => { if (explicitRefresh) { explicitRefresh = false; frozen.value = null; } if (!snapshot) { frozen.value = null; retained.value = null; } });
 </script>
 
 <template>
   <aside class="review-inbox" :class="{ expanded }" :style="{ width: `${panelWidth}px` }" aria-label="Pull Requests" @pointerenter="pointer = true; hold()" @pointerleave="pointer = false; release()" @focusin="focused = true; hold()" @focusout="onFocusOut" @keydown="onKey">
-    <header><strong>{{ expanded ? 'Pull requests' : 'Needs you' }}</strong><button :class="{ failed: unavailable.length || rowUnavailable }" :aria-label="unavailable.length || rowUnavailable ? 'Projects unavailable, retry' : 'Refresh inbox'" :title="unavailable.length || rowUnavailable ? 'Some projects unavailable; retry' : 'Refresh inbox'" @click="emit('refresh')"><CircleAlert v-if="unavailable.length || rowUnavailable" :size="13" /><RefreshCw v-else :size="13" /></button><button @click="emit('toggle')" :aria-label="expanded ? 'Close full list' : 'Show all pull requests'">Q</button></header>
+    <header><strong>{{ expanded ? 'Pull requests' : 'Needs you' }}</strong><button :class="{ failed: unavailable.length || rowUnavailable }" aria-label="Refresh pull requests" :title="unavailable.length || rowUnavailable ? 'Some projects unavailable; retry' : 'Refresh pull requests'" @click="refreshNow"><CircleAlert v-if="unavailable.length || rowUnavailable" :size="13" /><RefreshCw v-else :size="13" /></button><button @click="emit('toggle')" :aria-label="expanded ? 'Close full list' : 'Show all pull requests'">Q</button></header>
     <div v-if="expanded" class="inbox-filters"><button :aria-pressed="!readyOnly" @click="readyOnly = false">All PRs</button><button :aria-pressed="readyOnly" @click="readyOnly = true">Needs you</button></div>
     
     <div ref="list" class="inbox-list" role="listbox" aria-label="Open pull requests">
       <template v-for="(row, index) in visibleRows" :key="keyOf(row)">
       <div v-if="expanded && (index === 0 || group(row) !== group(visibleRows[index - 1]!))" class="group-label">{{ group(row) }}</div>
+      <div v-else-if="!expanded && !row.needsYou && keyOf(row) === selectedKey" class="group-label">Current review</div>
       <button class="inbox-row" role="option" :aria-selected="keyOf(row) === selectedKey" :class="{ selected: keyOf(row) === selectedKey }" :data-inbox-key="keyOf(row)" :aria-current="keyOf(row) === selectedKey ? 'true' : undefined" @click="select(row)">
         <PullRequestAvatar :owner="latest.get(keyOf(row))?.pr.owner ?? row.pr.owner" />
         <span class="row-main">

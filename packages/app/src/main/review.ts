@@ -405,6 +405,8 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
   return {
     async finishReview(request) {
       const { repoId, prNumber } = request.key;
+      const cached = cache.get(key(repoId, prNumber));
+      if (cached?.view.closedAs) return null;
       const entry = requireWritable(repoId, prNumber, { usesDiff: true });
       const changed = () => new Error("The review changed. Reload it and confirm the remaining files or notes before finishing.");
       if (entry.view.closedAs) return null;

@@ -280,9 +280,14 @@ export function createStore(api: GanderApi): Store {
     async openInbox(key, scope, after) {
       await withBusy(() => guard(async () => {
         const generation = ++localContextGeneration;
-        const candidate = key ? { key, view: await api.openInboxPr(key) } : await api.openInboxCandidate(scope, after);
-        if (!candidate || generation !== localContextGeneration) return;
-        applyInboxView(candidate.key, candidate.view);
+        store.openingPrNumber = key?.prNumber ?? null;
+        try {
+          const candidate = key ? { key, view: await api.openInboxPr(key) } : await api.openInboxCandidate(scope, after);
+          if (!candidate || generation !== localContextGeneration) return;
+          applyInboxView(candidate.key, candidate.view);
+        } finally {
+          if (generation === localContextGeneration) store.openingPrNumber = null;
+        }
       }));
     },
     async finishInbox(request) {
