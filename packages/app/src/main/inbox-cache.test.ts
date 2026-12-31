@@ -11,7 +11,7 @@ import { createInboxCache, type InboxDeps } from "./inbox-cache.js";
 import { Inbox } from "./inbox.js";
 import { createReviewer } from "./review.js";
 import { createServiceClient } from "./service-client.js";
-import { getInboxPr, listInboxPrs, listOpenPrs } from "./github.js";
+import { getInboxPr, getPullRequest, listInboxPrs, listOpenPrs } from "./github.js";
 import type { RepoEntry } from "@gander/shared";
 
 let github: GithubServer;
@@ -66,6 +66,18 @@ async function integration(version = "0.11.2", firstGate?: () => Promise<void>) 
   };
   const cache = createInboxCache(deps);
   return { cache, deps, repositories, services, pr, fixture, advancePoll: () => { elapsed += 120_001; } };
+}
+
+function inboxWithRealReviewers(deps: InboxDeps): Inbox {
+  const reviewers = new Map(deps.repos().map(repo => [
+    repo.repoId, createReviewer({
+      git: deps.git, service: createServiceClient(() => deps.connection(repo.repoId)),
+      listPrs: async repoId => listOpenPrs(repoId, github.token),
+      getPr: async (repoId, prNumber) => getPullRequest(repoId, prNumber, github.token),
+      enqueueFilesViewed: () => {}, repoUrl: () => repo.url, machine: "test",
+    }),
+  ]));
+  return new Inbox({ ...deps, open: (key, revision) => reviewers.get(key.repoId)!.openVerifiedPr(key.repoId, key.prNumber, revision) });
 }
 
 describe("cross-project inbox integration", () => {
@@ -237,6 +249,30 @@ describe("cross-project inbox integration", () => {
     const selected = await candidate;
     expect(selected?.key).toEqual({ repoId: repositories[0]!.repoId, prNumber: 1 });
     expect(selected?.view.files).toHaveLength(2);
+  });
+
+  it("skips a candidate that becomes a draft while its verified diff is being prepared", async () => {
+    const { deps, pr, repositories } = await integration("0.11.3");
+    const first = repositories[0]!;
+    const second = repositories[1]!;
+    const inbox = inboxWithRealReviewers(deps);
+    await inbox.refresh();
+    github.beforeDetails = repoId => {
+      if (repoId === first.repoId) github.updatePullRequest(first.repoId, { ...pr, draft: true });
+    };
+    const result = await inbox.openCandidate();
+    expect(result?.key).toEqual({ repoId: second.repoId, prNumber: 1 });
+    expect(result?.view.pr.draft).toBe(false);
+  });
+
+  it("opens a draft when the reviewer selects it explicitly", async () => {
+    const { deps, pr, repositories } = await integration("0.11.3");
+    const repo = repositories[0]!;
+    github.updatePullRequest(repo.repoId, { ...pr, draft: true });
+    const inbox = inboxWithRealReviewers(deps);
+    const view = await inbox.openPr({ repoId: repo.repoId, prNumber: 1 });
+    expect(view.pr.draft).toBe(true);
+    expect(view.files).toHaveLength(2);
   });
 
   it("paginates repositories and requests, retaining independent successful repository results", async () => {

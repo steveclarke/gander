@@ -26,6 +26,7 @@ export class Inbox {
     const view = await this.deps.open(key, { headSha: verified.pr.headRefOid, baseSha: verified.pr.baseRefOid });
     if (view.serviceStateFresh === false || view.pr.headSha !== verified.pr.headRefOid || view.pr.baseSha !== verified.pr.baseRefOid || view.reviewHeadSha !== verified.pr.headRefOid)
       throw new Error("The pull request changed during verification. Try again.");
+    if (eligibleOnly && view.pr.draft) return null;
     return view;
   }
 
