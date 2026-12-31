@@ -1,4 +1,4 @@
-import { createInboxCache } from "./inbox-cache.js";
+import { Inbox } from "./inbox.js";
 import type { InboxKey, InboxRefresh } from "../inbox.js";
 import type { PrFile } from "@gander/shared";
 import { randomUUID } from "node:crypto";
@@ -140,9 +140,9 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     machine: hostname(),
   });
 
-  const inbox = createInboxCache({
+  const inbox = new Inbox({
     repos: () => cfg.repos, connection: repoId => resolveServiceConnection(cfg, repoId),
-    token: githubToken, git, cachePath: join(app.getPath("userData"), "inbox-candidates.json"),
+    token: githubToken, git, open: key => viewOnServer(key.repoId, reviewer => reviewer.openPr(key.repoId, key.prNumber)), cachePath: join(app.getPath("userData"), "inbox-candidates.json"),
     changed: snapshot => {
       for (const window of BrowserWindow.getAllWindows()) window.webContents.send("gander:inboxChanged", snapshot);
     },
@@ -288,45 +288,23 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
   ipcMain.handle("gander:openPr", (event, repoId: string, n: number) => openReview(event.sender.id, repoId, n));
   ipcMain.handle("gander:inboxSnapshot", () => inbox.snapshot());
   ipcMain.handle("gander:refreshInbox", (_event, kind?: InboxRefresh) => inbox.refresh(kind));
-  async function openVerified(senderId: number, key: InboxKey, eligibleOnly: boolean) {
-    const generation = nextLocalOpenGeneration(senderId);
-    const verified = await inbox.verify(key, eligibleOnly);
-    if (!verified || localOpenGenerations.get(senderId) !== generation) return null;
-    const view = await openReview(senderId, key.repoId, key.prNumber);
-    if (view.serviceStateFresh === false || view.pr.headSha !== verified.pr.headRefOid || view.pr.baseSha !== verified.pr.baseRefOid)
-      throw new Error("The pull request changed during verification. Try again.");
-    return view;
+  function recordInboxOpen(senderId: number, generation: number, key: InboxKey) {
+    if (localOpenGenerations.get(senderId) !== generation) return;
+    closeLocalView(senderId);
+    cfg.lastReview = key;
+    saveConfig(cfg);
   }
   ipcMain.handle("gander:openInboxPr", async (event, key: InboxKey) => {
-    const view = await openVerified(event.sender.id, key, false);
-    if (!view) throw new Error("This pull request could not be verified.");
+    const generation = nextLocalOpenGeneration(event.sender.id);
+    const view = await inbox.openPr(key);
+    recordInboxOpen(event.sender.id, generation, key);
     return view;
   });
-  ipcMain.handle("gander:openInboxCandidate", async (event, scope?: string) => {
-    const refreshing = inbox.refresh();
-    // Live verification of saved candidates starts in parallel with the global refresh.
-    const tried = new Set<string>();
-    async function tryCandidates() {
-      for (const key of await inbox.candidateKeys(scope)) {
-        const id = JSON.stringify(key);
-        if (tried.has(id)) continue;
-        tried.add(id);
-        try {
-          const view = await openVerified(event.sender.id, key, true);
-          if (view) return { key, view };
-        } catch (error) {
-          console.warn("Candidate verification failed", String(error));
-        }
-      }
-      return null;
-    }
-    const cached = await tryCandidates();
-    if (cached) {
-      void refreshing.catch(error => console.warn("Inbox refresh failed", String(error)));
-      return cached;
-    }
-    await refreshing;
-    return tryCandidates();
+  ipcMain.handle("gander:openInboxCandidate", async (event, scope?: string, after?: InboxKey) => {
+    const generation = nextLocalOpenGeneration(event.sender.id);
+    const result = await inbox.openCandidate({ scope, after });
+    if (result) recordInboxOpen(event.sender.id, generation, result.key);
+    return result;
   });
   ipcMain.handle("gander:refreshPr", async (_e, repoId: string, n: number, sessionId?: string) => viewOnServer(repoId, (reviewer) => reviewer.refreshPr(repoId, n), sessionId));
   ipcMain.handle("gander:setChecked", async (_e, repoId: string, n: number, path: string, checked: boolean, sessionId: string, displayed?: PrFile[]) => checkOnServer(repoId, (reviewer) => reviewer.setChecked(repoId, n, path, checked, displayed), requireSession(sessionId)));
