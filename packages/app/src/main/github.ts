@@ -298,3 +298,135 @@ export async function resolveGithubToken(configToken?: string, execFileImpl: Exe
   }
   throw new Error("No GitHub token. Add one in Settings → Connection, or log in with `gh auth login` and restart Gander.");
 }
+
+const inboxPageInfo = z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() });
+const inboxRequests = z.object({
+  pageInfo: inboxPageInfo,
+  nodes: z.array(z.object({ requestedReviewer: z.object({ login: z.string().optional() }).nullable() })),
+});
+const inboxPrSchema = z.object({
+  id: z.string(), number: z.number().int(), title: z.string(),
+  headRefOid: z.string(), baseRefOid: z.string(), headRefName: z.string(), baseRefName: z.string(),
+  state: z.enum(["OPEN", "CLOSED", "MERGED"]), isDraft: z.boolean(), updatedAt: z.string(),
+  author: z.object({ login: z.string(), __typename: z.string() }).nullable(),
+  assignees: z.object({ nodes: z.array(z.object({ login: z.string(), name: z.string().nullable(), avatarUrl: z.string() })) }),
+  reviewRequests: inboxRequests,
+  commits: z.object({ nodes: z.array(z.object({ commit: z.object({
+    oid: z.string(), statusCheckRollup: z.object({ state: z.string() }).nullable(),
+  }) })) }),
+});
+const inboxPrPage = z.object({ pullRequests: z.object({
+  pageInfo: inboxPageInfo, nodes: z.array(inboxPrSchema),
+}) });
+const inboxRate = z.object({ cost: z.number(), remaining: z.number(), resetAt: z.string() });
+
+export type GithubInboxPr = z.infer<typeof inboxPrSchema>;
+export type GithubInboxRate = z.infer<typeof inboxRate>;
+export interface GithubInboxListing {
+  viewer: string | null;
+  repositories: Record<string, { prs: GithubInboxPr[]; observedAt: number } | { error: string }>;
+  rate: GithubInboxRate | null;
+}
+
+const inboxFields = `id number title headRefOid baseRefOid headRefName baseRefName state isDraft updatedAt
+  author { login __typename }
+  assignees(first: 1) { nodes { login name avatarUrl } }
+  reviewRequests(first: 20) { pageInfo { hasNextPage endCursor } nodes { requestedReviewer { ... on User { login } ... on Team { slug } } } }
+  commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }`;
+
+interface InboxGraphqlData {
+  viewer?: { login: string };
+  rateLimit?: unknown;
+  [alias: string]: unknown;
+}
+
+/** Variables preserve the exact registered repository spelling in result keys. */
+export function inboxListingQuery(repoIds: readonly string[], cursor: string | null = null) {
+  const variables: Record<string, unknown> = { cursor };
+  const declarations = ["$cursor: String"];
+  const selections = repoIds.map((repoId, i) => {
+    const [owner, name] = repoId.split("/");
+    variables[`owner${i}`] = owner;
+    variables[`name${i}`] = name;
+    declarations.push(`$owner${i}: String!, $name${i}: String!`);
+    return `r${i}: repository(owner: $owner${i}, name: $name${i}) {
+      pullRequests(first: 100, states: OPEN, after: $cursor) {
+        totalCount pageInfo { hasNextPage endCursor } nodes { ${inboxFields} }
+      }
+    }`;
+  });
+  return { query: `query InboxListing(${declarations.join(", ")}) {
+    viewer { login } ${selections.join("\n")} rateLimit { cost remaining resetAt }
+  }`, variables };
+}
+
+async function inboxGraphql(query: string, variables: Record<string, unknown>, token: string, fetchImpl: typeof fetch) {
+  const res = await fetchImpl(`${githubApiUrl()}/graphql`, {
+    method: "POST", headers: { ...githubHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify({ query, variables }), signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) throw new GithubApiError(`GitHub API ${res.status}: ${await res.text()}`, retryableHttpError(res.status, ""));
+  return await res.json() as { data?: InboxGraphqlData; errors?: Array<{ message: string; path?: string[] }> };
+}
+
+export async function listInboxPrs(repoIds: readonly string[], token: string, fetchImpl: typeof fetch = fetch): Promise<GithubInboxListing> {
+  const listing: GithubInboxListing = { viewer: null, repositories: {}, rate: null };
+  function recordRate(data: InboxGraphqlData | undefined) {
+    const rate = inboxRate.safeParse(data?.rateLimit);
+    if (rate.success) listing.rate = rate.data;
+    listing.viewer = data?.viewer?.login ?? listing.viewer;
+  }
+  function requireBudget() {
+    if (listing.rate && listing.rate.remaining < 200) throw new Error(`GitHub rate limit reserve reached until ${listing.rate.resetAt}`);
+  }
+  async function requestPage(ids: readonly string[], cursor: string | null = null) {
+    requireBudget();
+    const { query, variables } = inboxListingQuery(ids, cursor);
+    const response = await inboxGraphql(query, variables, token, fetchImpl);
+    recordRate(response.data);
+    return response;
+  }
+  function readPage(response: Awaited<ReturnType<typeof requestPage>>, alias: string) {
+    const errors = response.errors?.filter(e => !e.path || e.path[0] === alias);
+    if (errors?.length) throw new Error(errors.map(e => e.message).join("\n"));
+    return inboxPrPage.parse(response.data?.[alias]).pullRequests;
+  }
+  async function completeRequests(pr: GithubInboxPr) {
+    while (pr.reviewRequests.pageInfo.hasNextPage) {
+      requireBudget();
+      const response = await inboxGraphql(`query InboxReviewRequests($id: ID!, $cursor: String) {
+        node(id: $id) { ... on PullRequest { reviewRequests(first: 20, after: $cursor) {
+          pageInfo { hasNextPage endCursor } nodes { requestedReviewer { ... on User { login } ... on Team { slug } } }
+        } } } rateLimit { cost remaining resetAt }
+      }`, { id: pr.id, cursor: pr.reviewRequests.pageInfo.endCursor }, token, fetchImpl);
+      recordRate(response.data);
+      if (response.errors?.length) throw new Error(response.errors.map(e => e.message).join("\n"));
+      const page = z.object({ reviewRequests: inboxRequests }).parse(response.data?.node).reviewRequests;
+      pr.reviewRequests.nodes.push(...page.nodes);
+      pr.reviewRequests.pageInfo = page.pageInfo;
+    }
+  }
+  for (let start = 0; start < repoIds.length; start += 12) {
+    const batch = repoIds.slice(start, start + 12);
+    try {
+      const response = await requestPage(batch);
+      for (const [index, repoId] of batch.entries()) {
+        try {
+          let page = readPage(response, `r${index}`);
+          const prs = new Map(page.nodes.map(pr => [pr.id, pr]));
+          while (page.pageInfo.hasNextPage) {
+            page = readPage(await requestPage([repoId], page.pageInfo.endCursor), "r0");
+            for (const pr of page.nodes) prs.set(pr.id, pr);
+          }
+          for (const pr of prs.values()) await completeRequests(pr);
+          listing.repositories[repoId] = { prs: [...prs.values()], observedAt: Date.now() };
+        } catch (error) {
+          listing.repositories[repoId] = { error: String(error) };
+        }
+      }
+    } catch (error) {
+      for (const repoId of batch) listing.repositories[repoId] = { error: String(error) };
+    }
+  }
+  return listing;
+}
