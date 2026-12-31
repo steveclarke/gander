@@ -38,3 +38,30 @@ test("updates the local checkoff immediately and mirrors it to GitHub in the bac
   await app.page.getByRole("button", { name: "Reviewed", exact: true }).click();
   await expect.poll(() => world.github.isViewed(repository.repoId, "a.rb")).toBe(false);
 });
+
+
+test("reviews repositories with independent credentials from a desktop environment", async ({ world }) => {
+  const first = await world.addRepository({ repoId: "alpha/project", title: "Alpha change" });
+  const second = await world.addRepository({ repoId: "beta/project", title: "Beta change" });
+  world.github.requireToken(first.repoId, "alpha-fixture");
+  world.github.requireToken(second.repoId, "beta-fixture");
+  const app = await world.launch({ repositoryCredentials: { [first.repoId]: "alpha-fixture", [second.repoId]: "beta-fixture" } });
+  const review = new ReviewDriver(app.page);
+  for (const repository of [first, second]) {
+    await review.workbench.selectRepository(repository.repoId);
+    await review.open(repository.title);
+    await review.selectFile("a.rb");
+    await review.addNote(`Review ${repository.title}`);
+    await review.checkFile("a.rb");
+    await expect.poll(() => world.github.isViewed(repository.repoId, "a.rb")).toBe(true);
+  }
+  await app.restart();
+  const reopened = new ReviewDriver(app.page);
+  for (const repository of [first, second]) {
+    await reopened.workbench.selectRepository(repository.repoId);
+    await reopened.open(repository.title);
+    await reopened.expectProgress(1, 2);
+    await reopened.openNotes();
+    await expect(app.page.getByText(`Review ${repository.title}`, { exact: true })).toBeVisible();
+  }
+});

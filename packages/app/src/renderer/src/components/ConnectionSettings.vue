@@ -52,9 +52,8 @@ async function saveGithubToken(): Promise<void> {
         @update:model-value="githubToken = $event"
       >
         <template #description>
-          Leave empty to use the <code class="settings-code">gh</code> command's own login. An installed Gander is
-          started without a shell, so it can only find <code class="settings-code">gh</code> where a package manager
-          usually puts it — a token here is what always works.
+          Leave empty to use each repository’s Git credentials or <code class="settings-code">gh</code> login.
+          A saved token is tried first, with automatic discovery when GitHub refuses repository access.
         </template>
       </SettingsField>
 
@@ -63,7 +62,7 @@ async function saveGithubToken(): Promise<void> {
         <span v-if="githubBusy" class="working"><Loader2 :size="13" class="spin" />Asking GitHub…</span>
         <span v-else-if="githubResult" class="result" :class="{ bad: !githubResult.ok }" role="status" aria-live="polite">
           {{ githubResult.ok
-            ? (githubResult.login === "" ? "Cleared — Gander will use `gh`" : `GitHub accepted it: ${githubResult.login}`)
+            ? (githubResult.login === "" ? "Cleared — Gander will use repository credentials" : `GitHub accepted it: ${githubResult.login}`)
             : githubResult.reason }}
         </span>
       </div>

@@ -20,7 +20,6 @@ afterEach(() => {
 function queue(overrides: Partial<Parameters<typeof createGithubViewedQueue>[0]> = {}) {
   return createGithubViewedQueue({
     path,
-    currentAccount: async () => account,
     send: async () => {},
     pullRequestOpen: async () => true,
     retryable: () => false,
@@ -32,18 +31,18 @@ function queue(overrides: Partial<Parameters<typeof createGithubViewedQueue>[0]>
 
 describe("GitHub Viewed queue", () => {
   it("does not resolve GitHub credentials when there is no work", async () => {
-    const currentAccount = vi.fn(async () => account);
-    const viewedQueue = queue({ currentAccount });
+    const send = vi.fn(async () => {});
+    const viewedQueue = queue({ send });
     viewedQueue.start();
     await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(currentAccount).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
     viewedQueue.stop();
   });
 
   it("persists jobs and coalesces rapid toggles to the latest state", async () => {
     const first = queue();
-    first.enqueue(account, "PR_1", ["a.ts"], true);
-    first.enqueue(account, "PR_1", ["a.ts"], false);
+    first.enqueue(account, "PR_1", ["a.ts"], true, "alpha/project");
+    first.enqueue(account, "PR_1", ["a.ts"], false, "alpha/project");
     expect(first.status().pending).toBe(1);
 
     const calls: Array<{ path: string; viewed: boolean }> = [];
@@ -66,11 +65,11 @@ describe("GitHub Viewed queue", () => {
         if (calls.length === 1) await blocked;
       },
     });
-    viewedQueue.enqueue(account, "PR_1", ["a.ts"], true);
+    viewedQueue.enqueue(account, "PR_1", ["a.ts"], true, "alpha/project");
     viewedQueue.start();
     await vi.waitFor(() => expect(calls).toEqual([true]));
 
-    viewedQueue.enqueue(account, "PR_1", ["a.ts"], false);
+    viewedQueue.enqueue(account, "PR_1", ["a.ts"], false, "alpha/project");
     release();
 
     await vi.waitFor(() => expect(calls).toEqual([true, false]));
@@ -87,7 +86,7 @@ describe("GitHub Viewed queue", () => {
       },
       retryable: (error) => (error as Error).message === "temporary outage",
     });
-    viewedQueue.enqueue(account, "PR_1", ["a.ts"], true);
+    viewedQueue.enqueue(account, "PR_1", ["a.ts"], true, "alpha/project");
     viewedQueue.start();
 
     await vi.waitFor(() => expect(attempts).toBe(2));
@@ -101,7 +100,7 @@ describe("GitHub Viewed queue", () => {
       send: async () => { throw new Error("Bad credentials"); },
       onStatus: (status) => { statuses.push(status); },
     });
-    viewedQueue.enqueue(account, "PR_1", ["a.ts"], true);
+    viewedQueue.enqueue(account, "PR_1", ["a.ts"], true, "alpha/project");
     viewedQueue.start();
 
     await vi.waitFor(() => expect(viewedQueue.status().failed).toBe(1));
@@ -112,9 +111,9 @@ describe("GitHub Viewed queue", () => {
 
   it("turns a permanent credential failure into visible failed work", async () => {
     const viewedQueue = queue({
-      currentAccount: async () => { throw new Error("GitHub API 401: Bad credentials"); },
+      send: async () => { throw new Error("GitHub API 401: Bad credentials"); },
     });
-    viewedQueue.enqueue(account, "PR_1", ["a.ts"], true);
+    viewedQueue.enqueue(account, "PR_1", ["a.ts"], true, "alpha/project");
     viewedQueue.start();
 
     await vi.waitFor(() => expect(viewedQueue.status().failed).toBe(1));
@@ -127,23 +126,43 @@ describe("GitHub Viewed queue", () => {
     const calls: string[] = [];
     let current = other;
     const viewedQueue = queue({
-      currentAccount: async () => current,
-      send: async (job) => { calls.push(job.account.login); },
+      send: async (job) => {
+        if (job.account.login !== current.login) throw new Error("GitHub account mismatch");
+        calls.push(job.account.login);
+      },
     });
-    viewedQueue.enqueue(account, "PR_1", ["a.ts"], true);
+    viewedQueue.enqueue(account, "PR_1", ["a.ts"], true, "alpha/project");
     viewedQueue.start();
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(calls).toEqual([]);
 
+    await vi.waitFor(() => expect(viewedQueue.status().failed).toBe(1));
     current = account;
     viewedQueue.retryFailed();
     await vi.waitFor(() => expect(calls).toEqual(["reviewer"]));
     viewedQueue.stop();
   });
 
+  it("keeps working on other repositories when a repository loses access", async () => {
+    const calls: string[] = [];
+    const viewedQueue = queue({
+      send: async (job) => {
+        if (job.repoId === "alpha/project") throw new Error("No token for alpha/project");
+        calls.push(job.repoId!);
+      },
+    });
+    viewedQueue.enqueue(account, "PR_1", ["a.ts"], true, "alpha/project");
+    viewedQueue.enqueue(account, "PR_2", ["b.ts"], true, "beta/project");
+    viewedQueue.start();
+    await vi.waitFor(() => expect(calls).toEqual(["beta/project"]));
+    await vi.waitFor(() => expect(viewedQueue.status()).toMatchObject({ pending: 0, failed: 1 }));
+    expect(JSON.parse(readFileSync(path, "utf8")).jobs[0].repoId).toBe("alpha/project");
+    viewedQueue.stop();
+  });
+
   it("retries failed marks once when the app starts", async () => {
     const first = queue({ send: async () => { throw new Error("Bad credentials"); } });
-    first.enqueue(account, "PR_1", ["a.ts"], true);
+    first.enqueue(account, "PR_1", ["a.ts"], true, "alpha/project");
     first.start();
     await vi.waitFor(() => expect(first.status().failed).toBe(1));
     first.stop();
@@ -163,7 +182,7 @@ describe("GitHub Viewed queue", () => {
       pullRequestOpen: async () => false,
       onStatus: (status) => { statuses.push(status); },
     });
-    viewedQueue.enqueue(account, "PR_1", ["a.ts"], true);
+    viewedQueue.enqueue(account, "PR_1", ["a.ts"], true, "alpha/project");
     viewedQueue.start();
 
     await vi.waitFor(() => expect(viewedQueue.status()).toEqual({ pending: 0, failed: 0, message: null }));
@@ -177,7 +196,7 @@ describe("GitHub Viewed queue", () => {
       send: async () => { throw new Error("Bad credentials"); },
       pullRequestOpen: async () => { throw new Error("Could not reach GitHub"); },
     });
-    viewedQueue.enqueue(account, "PR_1", ["a.ts"], true);
+    viewedQueue.enqueue(account, "PR_1", ["a.ts"], true, "alpha/project");
     viewedQueue.start();
 
     await vi.waitFor(() => expect(viewedQueue.status().failed).toBe(1));
@@ -193,13 +212,30 @@ describe("GitHub Viewed queue", () => {
       retryable: () => true,
       retryDelay: () => 0,
     });
-    viewedQueue.enqueue(account, "PR_1", ["a.ts"], true);
+    viewedQueue.enqueue(account, "PR_1", ["a.ts"], true, "alpha/project");
     viewedQueue.start();
     await vi.waitFor(() => expect(attempts).toBeGreaterThan(1));
     expect(viewedQueue.status().pending).toBe(1);
 
     clock += MAX_JOB_AGE_MS + 1;
     await vi.waitFor(() => expect(viewedQueue.status()).toEqual({ pending: 0, failed: 0, message: null }));
+    viewedQueue.stop();
+  });
+
+  it("persists the repository of a legacy job even when its mirror fails", async () => {
+    const oldJob = { account, pullRequestId: "PR_1", path: "a.ts", viewed: true, revision: 1,
+      attempts: 0, nextAttemptAt: Date.now(), state: "pending", error: null };
+    writeFileSync(path, JSON.stringify({ version: 1, jobs: [oldJob] }));
+    const viewedQueue = queue({
+      resolveRepository: async () => "alpha/project",
+      send: async (job) => {
+        expect(job.repoId).toBe("alpha/project");
+        throw new Error("temporary refusal");
+      },
+    });
+    viewedQueue.start();
+    await vi.waitFor(() => expect(viewedQueue.status().failed).toBe(1));
+    expect(JSON.parse(readFileSync(path, "utf8")).jobs[0].repoId).toBe("alpha/project");
     viewedQueue.stop();
   });
 
@@ -234,11 +270,11 @@ describe("GitHub Viewed queue", () => {
       },
       onStatus: (status) => { statuses.push(status); },
     });
-    viewedQueue.enqueue(account, "PR_1", ["a.ts"], true);
+    viewedQueue.enqueue(account, "PR_1", ["a.ts"], true, "alpha/project");
     viewedQueue.start();
     await vi.waitFor(() => expect(viewedQueue.status().failed).toBe(1));
     fail = false;
-    viewedQueue.enqueue(account, "PR_1", ["b.ts"], true);
+    viewedQueue.enqueue(account, "PR_1", ["b.ts"], true, "alpha/project");
 
     viewedQueue.dismissFailed();
     expect(viewedQueue.status()).toEqual({ pending: 1, failed: 0, message: null });

@@ -16,6 +16,7 @@ export interface GithubViewedSyncStatus {
 const AccountSchema = z.object({ apiUrl: z.string().url(), login: z.string().min(1) }).strict();
 const JobSchema = z.object({
   account: AccountSchema,
+  repoId: z.string().min(1).optional(),
   pullRequestId: z.string().min(1),
   path: z.string().min(1),
   viewed: z.boolean(),
@@ -39,7 +40,7 @@ type Job = z.infer<typeof JobSchema> & { createdAt: number };
 export const MAX_JOB_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface GithubViewedQueue {
-  enqueue(account: GithubAccount, pullRequestId: string, paths: string[], viewed: boolean): void;
+  enqueue(account: GithubAccount, pullRequestId: string, paths: string[], viewed: boolean, repoId: string): void;
   start(): void;
   stop(): void;
   retryFailed(): void;
@@ -50,10 +51,10 @@ export interface GithubViewedQueue {
 
 interface QueueDeps {
   path: string;
-  currentAccount(): Promise<GithubAccount>;
-  send(job: Pick<Job, "account" | "pullRequestId" | "path" | "viewed">): Promise<void>;
+  resolveRepository?(job: Pick<Job, "account" | "pullRequestId">): Promise<string>;
+  send(job: Pick<Job, "account" | "repoId" | "pullRequestId" | "path" | "viewed">): Promise<void>;
   /** Whether the pull request can still take Viewed marks: false once it is closed or merged. */
-  pullRequestOpen(job: Pick<Job, "account" | "pullRequestId">): Promise<boolean>;
+  pullRequestOpen(job: Pick<Job, "account" | "repoId" | "pullRequestId">): Promise<boolean>;
   retryable(error: unknown): boolean;
   onStatus(status: GithubViewedSyncStatus): void;
   now?: () => number;
@@ -97,7 +98,6 @@ export function createGithubViewedQueue(deps: QueueDeps): GithubViewedQueue {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let running = false;
   let stopped = true;
-  let workerError: string | null = null;
 
   function status(): GithubViewedSyncStatus {
     const pending = jobs.filter((job) => job.state === "pending").length;
@@ -108,7 +108,7 @@ export function createGithubViewedQueue(deps: QueueDeps): GithubViewedQueue {
       failed: failures.length,
       message: first
         ? `GitHub Viewed sync failed for ${first.path}: ${first.error ?? "Unknown error"}. The Gander review is saved.`
-        : workerError,
+        : null,
     };
   }
 
@@ -160,36 +160,10 @@ export function createGithubViewedQueue(deps: QueueDeps): GithubViewedQueue {
         publish();
         return;
       }
-      let account: GithubAccount;
-      try {
-        account = await deps.currentAccount();
-        workerError = null;
-      } catch (error) {
-        const detail = (error as Error).message;
-        if (deps.retryable(error)) {
-          workerError = `GitHub Viewed sync is waiting: ${detail}`;
-          publish();
-          scheduleAfter = retryDelay(1);
-        } else {
-          workerError = null;
-          for (const job of jobs) {
-            if (job.state !== "pending") continue;
-            job.state = "failed";
-            job.error = detail;
-          }
-          persist();
-        }
-        return;
-      }
-
-      const candidates = jobs
-        .filter((job) => job.state === "pending" && sameAccount(job.account, account))
+      const candidates = jobs.filter((job) => job.state === "pending")
         .sort((left, right) => left.nextAttemptAt - right.nextAttemptAt);
       const job = candidates[0];
-      if (!job) {
-        publish();
-        return;
-      }
+      if (!job) return;
       const wait = job.nextAttemptAt - now();
       if (wait > 0) {
         scheduleAfter = wait;
@@ -198,6 +172,13 @@ export function createGithubViewedQueue(deps: QueueDeps): GithubViewedQueue {
 
       const snapshot = { ...job, account: { ...job.account } };
       try {
+        if (!snapshot.repoId && deps.resolveRepository) {
+          snapshot.repoId = await deps.resolveRepository(snapshot);
+          const current = jobs.find((candidate) => candidate.revision === snapshot.revision);
+          if (!current) { scheduleAfter = 0; return; }
+          current.repoId = snapshot.repoId;
+          persist();
+        }
         await deps.send(snapshot);
         jobs = jobs.filter((candidate) => !(sameTarget(candidate, snapshot.account, snapshot.pullRequestId, snapshot.path)
           && candidate.revision === snapshot.revision));
@@ -220,7 +201,7 @@ export function createGithubViewedQueue(deps: QueueDeps): GithubViewedQueue {
         current.error = (error as Error).message;
         if (deps.retryable(error)) {
           current.nextAttemptAt = now() + retryDelay(current.attempts);
-          scheduleAfter = retryDelay(current.attempts);
+          scheduleAfter = 0;
         } else {
           current.state = "failed";
           scheduleAfter = 0;
@@ -234,11 +215,11 @@ export function createGithubViewedQueue(deps: QueueDeps): GithubViewedQueue {
   }
 
   return {
-    enqueue(account, pullRequestId, paths, viewed) {
+    enqueue(account, pullRequestId, paths, viewed, repoId) {
       for (const path of paths) {
         jobs = jobs.filter((job) => !sameTarget(job, account, pullRequestId, path));
         jobs.push({
-          account: { ...account }, pullRequestId, path, viewed,
+          account: { ...account }, repoId, pullRequestId, path, viewed,
           revision: ++revision, createdAt: now(), attempts: 0, nextAttemptAt: now(), state: "pending", error: null,
         });
       }
@@ -270,7 +251,6 @@ export function createGithubViewedQueue(deps: QueueDeps): GithubViewedQueue {
     },
     dismissFailed() {
       jobs = jobs.filter((job) => job.state !== "failed");
-      workerError = null;
       persist();
     },
     status,

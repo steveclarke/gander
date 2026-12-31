@@ -23,16 +23,42 @@ token in this order:
 
 1. `GANDER_GITHUB_TOKEN`
 2. `githubToken` in Gander's config
-3. `gh auth token`, trying common package-manager locations as well as `PATH`
+3. `git credential fill` using the repository’s HTTPS URL and configured credential helpers, with interactive sign-in disabled
+4. `gh auth token` with `GH_REPO` set to the repository, trying `PATH`, the mise shim and common package-manager locations
 
-If neither of the first two sources is configured and `gh` is absent or logged
-out, GitHub-backed views fail with an actionable missing-token error. No other
-normal desktop workflow invokes `gh`. Developer-only worktree and release
+Automatic sources are checked by the actual GitHub operation. A credential
+rejected for that repository falls through to the next source. The
+environment override applies to all repositories. A saved Settings token is tried
+first and falls through to repository credentials if GitHub refuses it. Successful
+credentials are remembered per repository until refused or Settings changes. When
+access fails, the error identifies the repository and how to configure credentials.
+Git credential helpers must already have credentials and may use
+`credential.https://github.com.useHttpPath` to distinguish repositories. Git Credential Manager on Windows can distinguish accounts by the username passed
+to it. To associate a separate account with each owner, keep `useHttpPath` off
+and set a username on each owner URL in Git configuration, for example:
+
+```ini
+[credential "https://github.com"]
+    useHttpPath = false
+[credential "https://github.com/alpha"]
+    username = alpha-account
+[credential "https://github.com/beta"]
+    username = beta-account
+```
+
+Git matches each owner section to repositories under that owner even with
+`useHttpPath` disabled. Sign in once per configured account using the normal
+Git credential helper interaction. Git's owner matching was tested with Git
+2.56.1 and a stand-in helper. Verification with Windows Credential Manager is
+pending. Developer-only worktree and release
 scripts do invoke it; those scripts are not part of the packaged app runtime.
 
 Viewed-state mutations run from a durable queue in Electron user data. Queue entries
-store the GitHub API base and account login, but never the token; the worker resolves
-the current credential when it sends and only processes entries for that account.
+store the repository, GitHub API base and account login. The worker resolves the
+repository credential when it sends and verifies the original account. Older jobs
+without a repository use their pull-request node ID to locate it under a matching
+account among registered repositories and persist the discovered repository before
+sending the mark.
 Rapid toggles for the same pull request and path collapse to the latest state.
 Transient failures retry with backoff, while permanent failures remain visible in
 the app with their GitHub error text.
@@ -155,7 +181,7 @@ path. The target resolution order is:
 1. `GANDER_GITHUB_TOKEN` for explicit automation/test override
 2. built-in, OS-protected GitHub App credential
 3. configured manual token for advanced use and Enterprise transition
-4. `gh auth token` as a convenience development fallback
+4. repository-specific Git credential helper, then `gh auth token` as a convenience fallback
 
 Manual config tokens are deprecated once secure storage ships. Do not silently
 migrate their plaintext values into the OS store: show the source and ask the

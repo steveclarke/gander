@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { GithubServer } from "../../e2e/fixtures/github-server.js";
 import { join } from "node:path";
-import { getGithubAccount, isPullRequestOpen, isRetryableGithubError, listOpenPrs, resolveGithubToken, setFileViewed } from "./github.js";
+import { createGithubTokenResolver, GithubApiError, getGithubAccount, isPullRequestOpen, isRetryableGithubError, listOpenPrs, resolveGithubToken, setFileViewed } from "./github.js";
 
 const ghPr = {
   node_id: "PR_kwDOExample",
@@ -280,6 +283,102 @@ describe("resolveGithubToken", () => {
     else process.env.GANDER_GITHUB_TOKEN = originalToken;
   });
 
+  it("selects credentials for each repository and skips a rejected helper token", async () => {
+    const attempted: string[] = [];
+    const execute = async (file: string, _args: readonly string[], options?: { env?: NodeJS.ProcessEnv; input?: string }) => {
+      if (options?.input) return { stdout: "username=reviewer\npassword=stale\n" };
+      return { stdout: options?.env?.GH_REPO === "alpha/project" ? "alpha-token" : "beta-token" };
+    };
+    for (const repo of ["alpha/project", "beta/project"]) {
+      const token = await resolveGithubToken(undefined, execute, repo, async (candidate: string) => {
+        attempted.push(candidate);
+        return candidate === `${repo.split("/")[0]}-token`;
+      });
+      expect(token).toBe(`${repo.split("/")[0]}-token`);
+    }
+    expect(attempted).toEqual(["stale", "alpha-token", "stale", "beta-token"]);
+  });
+
+  it("remembers a successful repository token and falls back on refusal", async () => {
+    let helperToken = "alpha-token";
+    const execute = vi.fn(async (_file: string, _args: readonly string[], options?: { input?: string }) => {
+      if (options?.input) return { stdout: `username=reviewer\npassword=${helperToken}\n` };
+      throw new Error("gh unavailable");
+    });
+    const credentials = createGithubTokenResolver(execute);
+    const attempts: string[] = [];
+    const access = async (token: string) => {
+      attempts.push(token);
+      if (token !== helperToken) throw new GithubApiError("Repository forbidden", false, true);
+      return "ok";
+    };
+    expect(await credentials.run("alpha/project", "stale-settings", access)).toBe("ok");
+    expect(attempts).toEqual(["stale-settings", "alpha-token"]);
+    expect(await credentials.run("alpha/project", "stale-settings", access)).toBe("ok");
+    expect(execute).toHaveBeenCalledTimes(1);
+    helperToken = "rotated-token";
+    expect(await credentials.run("alpha/project", "stale-settings", access)).toBe("ok");
+    expect(attempts.slice(-3)).toEqual(["alpha-token", "stale-settings", "rotated-token"]);
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not fall through an explicit environment override", async () => {
+    process.env.GANDER_GITHUB_TOKEN = "env-tok";
+    const execute = vi.fn(async () => ({ stdout: "other-token" }));
+    const credentials = createGithubTokenResolver(execute);
+    await expect(credentials.run("alpha/project", "settings-tok", async () => {
+      throw new GithubApiError("Repository forbidden", false, true);
+    })).rejects.toThrow(/alpha\/project.*Repository forbidden/);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("uses real Git owner-specific credential usernames and scoped GitHub access", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "gander-credentials-"));
+    const config = join(dir, "gitconfig");
+    const store = join(dir, "credentials");
+    writeFileSync(store, "https://alpha-account:alpha-fixture@github.com\nhttps://beta-account:beta-fixture@github.com\n", { mode: 0o600 });
+    writeFileSync(config, `[credential]\n  helper = store --file=\"${store.replaceAll("\\", "/")}\"\n  useHttpPath = false\n[credential "https://github.com/alpha"]\n  username = alpha-account\n[credential "https://github.com/beta"]\n  username = beta-account\n[credential "https://github.com/missing"]\n  username = missing-account\n`);
+    const emptyConfig = join(dir, "empty");
+    writeFileSync(emptyConfig, "");
+    const github = await GithubServer.start();
+    vi.stubEnv("GIT_CONFIG_GLOBAL", config);
+    vi.stubEnv("GIT_CONFIG_SYSTEM", emptyConfig);
+    vi.stubEnv("GIT_CONFIG_COUNT", "0");
+    vi.stubEnv("GANDER_GITHUB_API_URL", github.url);
+    if (process.platform !== "win32") vi.stubEnv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+    // Only run real Git, with the invented credentials above. Never invoke a developer's gh login.
+    const execute = (file: string, args: readonly string[], options?: { env: NodeJS.ProcessEnv; input?: string }) => {
+      if (!options?.input) return Promise.reject(new Error("gh unavailable in fixture"));
+      expect(options.env.GIT_TERMINAL_PROMPT).toBe("0");
+      expect(options.env.GCM_INTERACTIVE).toBe("never");
+      return new Promise<{ stdout: string }>((resolve, reject) => {
+        const child = execFile(file, args, { env: options.env, timeout: 5000 }, (error, stdout) => {
+          if (error) reject(new Error("Credential helper failed"));
+          else resolve({ stdout });
+        });
+        child.stdin?.end(options.input);
+      });
+    };
+    const credentials = createGithubTokenResolver(execute);
+    try {
+      for (const [repo, token] of [["alpha/project", "alpha-fixture"], ["beta/project", "beta-fixture"], ["alpha/another", "alpha-fixture"]] as const) {
+        github.register(repo, [{ number: 1, title: repo, baseSha: "a", headSha: "b" }]);
+        github.requireToken(repo, token);
+        const prs = await credentials.run(repo, "stale-settings", (candidate) => listOpenPrs(repo, candidate));
+        expect(prs.map((pr) => pr.title)).toEqual([repo]);
+        await credentials.run(repo, "stale-settings", (candidate) => setFileViewed(prs[0]!.githubId, "a.ts", true, candidate));
+        expect(github.isViewed(repo, "a.ts")).toBe(true);
+      }
+      const started = Date.now();
+      await expect(credentials.run("missing/project", undefined, (token) => listOpenPrs("missing/project", token)))
+        .rejects.toThrow(/No GitHub token with access to missing\/project/);
+      expect(Date.now() - started).toBeLessThan(5000);
+    } finally {
+      vi.unstubAllEnvs();
+      await github.close();
+    }
+  }, 15000);
+
   it("prefers the explicit environment token without consulting gh", async () => {
     process.env.GANDER_GITHUB_TOKEN = "env-tok";
     expect(await resolveGithubToken(undefined, async () => { throw new Error("gh must not run"); })).toBe("env-tok");
@@ -309,7 +408,7 @@ describe("resolveGithubToken", () => {
       return { stdout: "brew-tok\n" };
     };
     expect(await resolveGithubToken(undefined, fakeExecFile)).toBe("brew-tok");
-    expect(tried).toEqual(["gh", "/opt/homebrew/bin/gh"]);
+    expect(tried).toEqual(["gh", join(homedir(), ".local", "share", "mise", "shims", "gh"), "/opt/homebrew/bin/gh"]);
   });
 
   it.skipIf(process.platform === "win32")("finds gh in the mise shim directory when nothing else has it", async () => {

@@ -46,6 +46,7 @@ export class GithubServer {
   readonly token = "e2e-github-token";
   readonly server: FastifyInstance;
   url = "";
+  private readonly repositoryTokens = new Map<string, string>();
   private readonly repositories = new Map<string, RepositoryResponse>();
   beforeDetails?: (repoId: string, number: number) => void | Promise<void>;
   private viewedMutationGate: Promise<void> | null = null;
@@ -54,10 +55,10 @@ export class GithubServer {
 
   private constructor() {
     this.server = Fastify({ logger: false });
-    this.server.post<{ Body: { query?: string; variables?: { ids?: string[]; input?: { pullRequestId?: string; path?: string } } } }>(
+    this.server.post<{ Body: { query?: string; variables?: { id?: string; ids?: string[]; input?: { pullRequestId?: string; path?: string } } } }>(
       "/graphql",
       async (request, reply) => {
-        if (request.headers.authorization !== `Bearer ${this.token}`) {
+        if (!this.accepts(request.headers.authorization)) {
           return reply.code(401).send({ message: "Bad credentials" });
         }
         if (request.body.query?.includes("query PullRequestOwnerNames")) {
@@ -68,11 +69,19 @@ export class GithubServer {
             return actor ? { login: actor.login, name: actor.name ?? null } : null;
           }) } };
         }
+        if (request.body.query?.includes("query PullRequestRepository") || request.body.query?.includes("query PullRequestState")) {
+          const match = [...this.repositories.entries()].find(([repoId, repository]) =>
+            this.accepts(request.headers.authorization, repoId) && repository.pullRequests.some((pr) =>
+              this.pullRequestId(repoId, pr.number) === request.body.variables?.id));
+          const pr = match?.[1].pullRequests.find((candidate) => this.pullRequestId(match[0], candidate.number) === request.body.variables?.id);
+          return { data: { node: match && pr ? { repository: { nameWithOwner: match[0] }, state: pr.closedAs?.toUpperCase() ?? "OPEN" } : null } };
+        }
         const input = request.body.variables?.input;
         const match = [...this.repositories.entries()].find(([repoId, repository]) =>
           repository.pullRequests.some((pullRequest) => this.pullRequestId(repoId, pullRequest.number) === input?.pullRequestId));
         if (!match || !input?.path) return reply.code(200).send({ errors: [{ message: "Pull request or path not found" }] });
-        const [, repository] = match;
+        const [repoId, repository] = match;
+        if (!this.accepts(request.headers.authorization, repoId)) return reply.code(403).send({ message: "Repository forbidden" });
         this.viewedMutationEntered?.();
         await this.viewedMutationGate;
         if (request.body.query?.includes("unmarkFileAsViewed")) repository.viewedFiles.delete(input.path);
@@ -86,7 +95,7 @@ export class GithubServer {
   static async start(): Promise<GithubServer> {
     const github = new GithubServer();
     github.server.get("/user", async (request, reply) => {
-      if (request.headers.authorization !== `Bearer ${github.token}`) {
+      if (!github.accepts(request.headers.authorization)) {
         return reply.code(401).send({ message: "Bad credentials" });
       }
       return { login: "e2e-reviewer" };
@@ -94,10 +103,10 @@ export class GithubServer {
     github.server.get<{ Params: { owner: string; repo: string }; Querystring: { page?: string } }>(
       "/repos/:owner/:repo/pulls",
       async (request, reply) => {
-        if (request.headers.authorization !== `Bearer ${github.token}`) {
-          return reply.code(401).send({ message: "Bad credentials" });
-        }
         const repoId = `${request.params.owner}/${request.params.repo}`;
+        if (!github.accepts(request.headers.authorization, repoId)) {
+          return reply.code(403).send({ message: "Repository forbidden" });
+        }
         const repository = github.repositories.get(repoId);
         if (!repository) return reply.code(404).send({ message: "Not Found" });
         repository.requestCount += 1;
@@ -110,10 +119,10 @@ export class GithubServer {
     github.server.get<{ Params: { owner: string; repo: string; number: string } }>(
       "/repos/:owner/:repo/pulls/:number",
       async (request, reply) => {
-        if (request.headers.authorization !== `Bearer ${github.token}`) {
-          return reply.code(401).send({ message: "Bad credentials" });
-        }
         const repoId = `${request.params.owner}/${request.params.repo}`;
+        if (!github.accepts(request.headers.authorization, repoId)) {
+          return reply.code(403).send({ message: "Repository forbidden" });
+        }
         const number = Number(request.params.number);
         const repository = github.repositories.get(repoId);
         if (!repository) return reply.code(404).send({ message: "Not Found" });
@@ -130,6 +139,15 @@ export class GithubServer {
     );
     github.url = await github.server.listen({ host: "127.0.0.1", port: 0 });
     return github;
+  }
+
+  requireToken(repoId: string, token: string): void {
+    this.repositoryTokens.set(repoId, token);
+  }
+
+  private accepts(authorization: string | undefined, repoId?: string): boolean {
+    if (repoId) return authorization === `Bearer ${this.repositoryTokens.get(repoId) ?? this.token}`;
+    return [this.token, ...this.repositoryTokens.values()].some((token) => authorization === `Bearer ${token}`);
   }
 
   register(repoId: string, pullRequests: PullRequestFixture[], onList?: ListHook): void {
