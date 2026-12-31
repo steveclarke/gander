@@ -380,11 +380,14 @@ export function createStore(api: GanderApi): Store {
           }
           if (result.nextError) store.error = result.nextError;
         } catch (error) {
-          // A refused write returns the reader to the review that still needs finishing.
-          localContextGeneration++;
-          applyInboxView(request.key, previous, path);
-          store.openingPrNumber = null;
-          throw error;
+          // A refused write returns the reader only if they have not since navigated.
+          if (generation === localContextGeneration) {
+            localContextGeneration++;
+            applyInboxView(request.key, previous, path);
+            store.openingPrNumber = null;
+            throw error;
+          }
+          store.error = `Could not finish ${request.key.repoId}#${request.key.prNumber}: ${readable((error as Error).message)}`;
         } finally {
           unsubscribe();
           if (generation === localContextGeneration) store.openingPrNumber = null;

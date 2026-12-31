@@ -258,7 +258,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       cached.view = { ...cached.view, pr: { ...cached.view.pr, title: details.pr.title }, closedAs, diffOutdated };
       const [state, notes] = await readAuthoredState();
       const view = { ...cached.view, notes, files: applyServiceState(cached.view.files, state, true) };
-      if (generation !== (writeGenerations.get(id) ?? 0)) return loadPr(repoId, prNumber, probe, verified, prepared, verifiedSummary, stackPrs);
+      if (generation !== (writeGenerations.get(id) ?? 0)) return loadPr(repoId, prNumber, probe, verified, prepared);
       cache.set(id, { ...cached, view, serviceStateFresh: true });
       return view;
     }
@@ -288,7 +288,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       ? applyServiceState(cached.view.files, state)
       : await computeFiles(repoId, pr, clone, base, head, mergeBase, state, undefined, ready?.files);
     const view = { pr: { ...pr, baseSha: base }, files, notes, reviewHeadSha: head };
-    if (generation !== (writeGenerations.get(id) ?? 0)) return loadPr(repoId, prNumber, probe, verified, prepared, verifiedSummary, stackPrs);
+    if (generation !== (writeGenerations.get(id) ?? 0)) return loadPr(repoId, prNumber, probe, verified, prepared);
     selectedTerminal.delete(id);
     cache.set(id, { view, clone, headSha: head, baseSha: base, mergeBase, serviceStateFresh: true });
     return view;
@@ -528,8 +528,15 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     },
     async openVerifiedPr(repoId, prNumber, revision, prepared, summary, stackPrs) {
       const id = key(repoId, prNumber);
-      const pending = loading.get(id);
-      if (pending) await pending;
+      let pending = loading.get(id);
+      while (pending) {
+        await pending;
+        // The verified summary and stack belonged to the request before the wait.
+        // Re-read them live when this request finally owns the load.
+        summary = undefined;
+        stackPrs = undefined;
+        pending = loading.get(id);
+      }
       const request = loadPr(repoId, prNumber, false, revision, prepared, summary, stackPrs).finally(() => {
         if (loading.get(id) === request) loading.delete(id);
       });

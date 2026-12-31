@@ -965,6 +965,72 @@ it("opens the exact verified base even when the fetched base ref has advanced", 
   expect(view.files.map(file => file.path)).toEqual(["a.rb", "b.rb"]);
 });
 
+it("re-verifies an exact open after waiting for an earlier load", async () => {
+  const repo = "acme/atlas";
+  const verified = await currentPr(fixture);
+  let hold = false;
+  let entered!: () => void;
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; });
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const client = createRealReviewer({
+    git: createGitEngine(clonesRoot),
+    service: createServiceClient(() => ({ url: `http://127.0.0.1:${port}`, token: "t" })),
+    listPrs: async () => [await currentPr(fixture)],
+    getPr: async () => {
+      const pr = await currentPr(fixture);
+      if (hold) { hold = false; entered(); await held; }
+      return { pr };
+    },
+    enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "test-machine",
+  });
+  await client.openPr(repo, 1);
+  hold = true;
+  const earlier = client.refreshPr(repo, 1);
+  await waiting;
+  const opening = client.openVerifiedPr(repo, 1, verified, undefined, verified);
+  const settled = Promise.allSettled([earlier, opening]);
+  try {
+    await advanceReviewedFile();
+    release();
+    const [, result] = await settled;
+    expect(result).toMatchObject({ status: "rejected", reason: expect.objectContaining({ message: expect.stringContaining("changed during verification") }) });
+  } finally { release(); await settled; }
+});
+
+it("re-verifies an exact open when an intervening write requires a retry", async () => {
+  const repo = "acme/atlas";
+  const verified = await currentPr(fixture);
+  const service = createServiceClient(() => ({ url: `http://127.0.0.1:${port}`, token: "t" }));
+  let hold = false;
+  let entered!: () => void;
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; });
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const client = createRealReviewer({
+    git: createGitEngine(clonesRoot),
+    service: { ...service, getReview: async (...args) => {
+      const state = await service.getReview(...args);
+      if (hold) { hold = false; entered(); await held; }
+      return state;
+    } },
+    listPrs: async () => [await currentPr(fixture)], getPr: async () => ({ pr: await currentPr(fixture) }),
+    enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "test-machine",
+  });
+  await client.openPr(repo, 1);
+  hold = true;
+  const opening = client.openVerifiedPr(repo, 1, verified, undefined, verified);
+  const settled = Promise.allSettled([opening]);
+  await waiting;
+  try {
+    await client.setChecked(repo, 1, "a.rb", true);
+    await advanceReviewedFile();
+    release();
+    const [result] = await settled;
+    expect(result).toMatchObject({ status: "rejected", reason: expect.objectContaining({ message: expect.stringContaining("changed during verification") }) });
+  } finally { release(); await settled; }
+});
+
 it("rejects a reviewed snapshot or image read that no longer matches the displayed file hashes", async () => {
   const repo = "acme/atlas";
   const first = await reviewer.openPr(repo, 1);
