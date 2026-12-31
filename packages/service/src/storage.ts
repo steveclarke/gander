@@ -407,8 +407,8 @@ export function openStorage(dbPath: string): Storage {
     },
 
     addNote(repoId, prNumber, input) {
-      const rid = reviewId(repoId, prNumber);
       return db.transaction(() => {
+        const rid = reviewId(repoId, prNumber);
         bump(rid);
         const counter = db.prepare("SELECT next_note_number FROM reviews WHERE id = ?").get(rid) as { next_note_number: number };
         db.prepare("UPDATE reviews SET next_note_number = next_note_number + 1 WHERE id = ?").run(rid);
@@ -417,7 +417,7 @@ export function openStorage(dbPath: string): Storage {
           .run(rid, counter.next_note_number, input.path, input.line, input.text, input.headSha, input.sourceContext === null ? null : JSON.stringify(input.sourceContext));
         const row = db.prepare(`SELECT ${NOTE_COLUMNS} FROM notes WHERE id = ?`).get(lastInsertRowid) as NoteRow;
         return rowToNote(row);
-      })();
+      }).immediate();
     },
 
     updateNote(repoId, prNumber, id, input) {

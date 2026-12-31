@@ -67,6 +67,15 @@ export function unconfigured(): GanderConfig {
 }
 
 export function loadConfig(path = defaultPath()): GanderConfig {
+  return parseConfig(path, true);
+}
+
+/** Headless tools use the same supported migrations without writing reviewer settings. */
+export function readConfig(path = defaultPath()): GanderConfig {
+  return parseConfig(path, false);
+}
+
+function parseConfig(path: string, persistMigrations: boolean): GanderConfig {
   // A missing file is a first run, not a failure. Anything present but malformed still
   // throws: that is a file someone edited, and silently replacing it would lose their work.
   if (!existsSync(path)) return unconfigured();
@@ -77,7 +86,7 @@ export function loadConfig(path = defaultPath()): GanderConfig {
     const { serviceUrl, serviceToken, ...rest } = old.data;
     const servers = serviceUrl === "" ? [] : [{ id: "default", name: "Review server", url: serviceUrl, token: serviceToken }];
     const migrated = ConfigSchema.parse({ ...rest, servers, repos: rest.repos.map((repo) => ({ ...repo, ...(servers.length ? { serverId: "default" } : {}) })) });
-    saveConfig(migrated, path);
+    if (persistMigrations) saveConfig(migrated, path);
     return migrated;
   }
   const withDefaults = OwnerDefaultsSchema.safeParse(raw);
@@ -93,7 +102,7 @@ export function loadConfig(path = defaultPath()): GanderConfig {
           return serverId && parsed.data.servers.some((server) => server.id === serverId) ? { ...repo, serverId } : repo;
         }),
       };
-      saveConfig(migrated, path);
+      if (persistMigrations) saveConfig(migrated, path);
       return migrated;
     }
   }

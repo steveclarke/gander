@@ -13,7 +13,7 @@ const FILE_SNAPSHOT_BODY_LIMIT = 16 * 1024 * 1024;
 /** Sends a 400 and returns undefined when the segment is not a positive integer. */
 function positiveInt(name: string, raw: string, reply: FastifyReply): number | undefined {
   const n = Number(raw);
-  if (!Number.isInteger(n) || n <= 0) {
+  if (!Number.isSafeInteger(n) || n <= 0) {
     reply.code(400).send({ error: `${name} must be a positive integer, got ${JSON.stringify(raw)}` });
     return undefined;
   }
