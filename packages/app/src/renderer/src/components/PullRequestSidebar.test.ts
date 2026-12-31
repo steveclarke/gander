@@ -10,6 +10,8 @@ import PullRequestSidebar from "./PullRequestSidebar.vue";
 function fakeStore(prsError: string | null): Store {
   return reactive({
     prs: [],
+    prsLoading: false,
+    prsSourceGeneration: 0,
     prsError,
     view: null,
     currentRepoId: "acme/atlas",
@@ -28,6 +30,16 @@ describe("PullRequestSidebar", () => {
   it("states an empty list as fact only when GitHub actually answered", () => {
     const wrapper = mount(PullRequestSidebar, { props: props(null) });
 
+    expect(wrapper.get(".empty").text()).toBe("No open pull requests.");
+  });
+
+  it("shows loading until the first empty answer arrives", async () => {
+    const options = props(null);
+    options.store.prsLoading = true;
+    const wrapper = mount(PullRequestSidebar, { props: options });
+    expect(wrapper.get(".empty").text()).toBe("Loading pull requests…");
+    options.store.prsLoading = false;
+    await wrapper.vm.$nextTick();
     expect(wrapper.get(".empty").text()).toBe("No open pull requests.");
   });
 

@@ -29,6 +29,8 @@ function fakeStore(view: PrView): { store: Store; calls: Calls } {
   const store: Store = reactive({
     repos: [],
     prs: [],
+    prsLoading: false,
+    prsSourceGeneration: 0,
     prsError: null,
     worktrees: [],
     currentRepoId: "acme/atlas",

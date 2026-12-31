@@ -551,6 +551,60 @@ describe("store", () => {
     expect(store.prsError).toBeNull();
   });
 
+  it("marks a first or switched list as loading until its answer arrives", async () => {
+    let resolve!: (prs: PrListItem[]) => void;
+    let answer = new Promise<PrListItem[]>((done) => { resolve = done; });
+    const store = createStore(fakeApi({ listPrs: async () => answer }));
+    const first = store.selectRepo("acme/first");
+    await Promise.resolve();
+    expect(store.prsLoading).toBe(true);
+    resolve([]);
+    await first;
+    expect(store.prsLoading).toBe(false);
+
+    answer = new Promise((done) => { resolve = done; });
+    const second = store.selectRepo("acme/second");
+    await Promise.resolve();
+    expect(store.prsLoading).toBe(true);
+    expect(store.prs).toEqual([]);
+    resolve([]);
+    await second;
+    expect(store.prsLoading).toBe(false);
+  });
+
+  it("keeps the target's last list on failure and ignores a late refresh after switching", async () => {
+    const first = { ...prView().pr, title: "First", reviewProgress: null };
+    let failure = false;
+    let late: Promise<PrListItem[]> | null = null;
+    const store = createStore(fakeApi({
+      listPrs: async (repoId) => {
+        if (repoId === "acme/first" && late) return late;
+        if (failure) throw new Error("Offline");
+        return [first];
+      },
+    }));
+    await store.selectRepo("acme/first");
+    failure = true;
+    await store.refreshPrs();
+    expect(store.prs).toEqual([first]);
+    expect(store.prsError).toBe("Offline");
+
+    let resolve!: (prs: PrListItem[]) => void;
+    late = new Promise((done) => { resolve = done; });
+    const pending = store.refreshPrs();
+    await store.selectRepo("acme/second");
+    expect(store.prs).toEqual([]);
+    expect(store.prsError).toBe("Offline");
+    resolve([first]);
+    await pending;
+    expect(store.prs).toEqual([]);
+    expect(store.prsError).toBe("Offline");
+
+    failure = false;
+    await store.refreshPrs();
+    expect(store.prsError).toBeNull();
+  });
+
   it("refreshPrs does nothing when no repository is targeted", async () => {
     let calls = 0;
     const store = createStore(fakeApi({ listPrs: async () => { calls += 1; return []; } }));
@@ -793,6 +847,51 @@ it("discards an old server's delayed refresh after the server changes", async ()
   await pending;
   expect(store.view?.reviewSessionId).toBe("B");
   expect(store.view?.files[0]!.checked).toBe(false);
+});
+
+it("replaces the list source on a server change even when reopening the review fails", async () => {
+  const original = { ...prView().pr, reviewProgress: { done: 1, total: 2 } };
+  const replacement = { ...prView().pr, reviewProgress: null };
+  let delayed: Promise<PrListItem[]> | null = null;
+  let newServer = false;
+  let offline = false;
+  const store = createStore(fakeApi({
+    listPrs: async () => {
+      if (!newServer) return delayed ?? [original];
+      if (offline) throw new Error("Destination offline");
+      return [replacement];
+    },
+    openPr: async () => {
+      if (newServer) throw new Error("Cannot reopen review");
+      return prView(["a.rb"]);
+    },
+  }));
+  await store.selectRepo("acme/atlas");
+  await store.openPr(1);
+  expect(store.prs).toEqual([original]);
+  const source = store.prsSourceGeneration;
+  let resolve!: (prs: PrListItem[]) => void;
+  delayed = new Promise((done) => { resolve = done; });
+  const inFlight = store.refreshPrs();
+  expect(store.prsLoading).toBe(true);
+
+  newServer = offline = true;
+  await store.reloadReviewServer();
+  expect(store.prsSourceGeneration).toBeGreaterThan(source);
+  expect(store.prs).toEqual([]);
+  expect(store.prsError).toBe("Destination offline");
+  expect(store.prsLoading).toBe(false);
+  resolve([original]);
+  await inFlight;
+  expect(store.prs).toEqual([]);
+  expect(store.prsError).toBe("Destination offline");
+  expect(store.prsLoading).toBe(false);
+
+  offline = false;
+  await store.refreshPrs();
+  expect(store.prs).toEqual([replacement]);
+  expect(store.prsError).toBeNull();
+  expect(store.prsLoading).toBe(false);
 });
 
 it("does not let a refresh response overwrite a later checkoff", async () => {

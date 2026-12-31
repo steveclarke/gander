@@ -58,10 +58,16 @@ const initials = computed(() => name.value.split(/\s+/u).slice(0, 2)
 
 <style scoped>
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
-.pr-details { display: grid; flex: 1; min-width: 0; gap: 3px; }
+.pr-details { container: pr-details / inline-size; display: grid; flex: 1; min-width: 0; gap: 3px; }
 .pr-title, .pr-owner-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pr-metadata { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 5px; min-width: 0; }
-.pr-metadata .pr-progress { max-width: 100%; white-space: normal; }
+.pr-metadata { display: flex; align-items: center; gap: 3px 5px; min-width: 0; }
+/* Review progress can arrive while the pointer is over the files below this row.
+   Reserve its line at narrow widths so adding progress cannot move those files. */
+.pr-metadata .pr-progress { flex: none; max-width: 100%; overflow: hidden; white-space: nowrap; }
+@container pr-details (max-width: 155px) {
+  .pr-metadata { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 16px 13px; gap: 3px; }
+  .pr-metadata .pr-progress { justify-self: end; }
+}
 .pr-owner {
   display: flex;
   align-items: center;

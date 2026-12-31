@@ -91,6 +91,63 @@ test("two repositories keep separate servers through reviews, settings and resta
   } finally { await service.close(); storage.close(); }
 });
 
+for (const openReview of [false, true]) {
+  test(`server reassignment clears held rows when the destination is unreachable (open review: ${openReview})`, async ({ world }) => {
+    const repo = await world.addRepository({ repoId: "acme/server-reassignment" });
+    const storage = openStorage(join(world.root, "origin-service.db"));
+    const origin = buildServer({ storage, token: "origin-token", version: SERVICE_VERSION });
+    const originUrl = await origin.listen({ host: "127.0.0.1", port: 0 });
+    try {
+      const config = JSON.parse(await readFile(world.configPath, "utf8"));
+      delete config.serviceUrl; delete config.serviceToken;
+      config.servers = [
+        { id: "origin", name: "Original", url: originUrl, token: "origin-token" },
+        { id: "destination", name: "Destination", url: world.serviceUrl, token: world.serviceToken },
+      ];
+      config.repos[0].serverId = "origin";
+      await writeFile(world.configPath, JSON.stringify(config), { mode: 0o600 });
+
+      const { page } = await world.launch({ connectionFromEnvironment: false });
+      const review = new ReviewDriver(page);
+      const row = review.pullRequest(repo.title);
+      const refresh = page.getByRole("button", { name: "Refresh pull requests" });
+      await review.workbench.openPullRequests();
+      await expect(row).toBeVisible();
+      if (openReview) {
+        await review.open(repo.title);
+        await review.checkFile("a.rb");
+      } else {
+        // Seed the original server through the real IPC without opening a renderer review.
+        await page.evaluate(async ({ repoId, number }) => {
+          const api = (window as unknown as { gander: GanderApi }).gander;
+          const view = await api.openPr(repoId, number);
+          await api.setChecked(repoId, number, "a.rb", true, view.reviewSessionId);
+        }, { repoId: repo.repoId, number: repo.number });
+        await refresh.click();
+      }
+      await expect(row).toContainText("1/2 reviewed");
+      await row.hover();
+      await world.stopService();
+      await page.evaluate((repoId) =>
+        (window as unknown as { gander: GanderApi }).gander.setRepoServer(repoId, "destination"), repo.repoId);
+      await expect(page.locator(".pull-section .empty.failed")).toContainText("Could not list pull requests.");
+      await expect(row).toHaveCount(0);
+      await expect(page.getByText("Loading pull requests…")).toHaveCount(0);
+      await expect(page.locator(".target-status")).toHaveCount(0);
+
+      await world.startService();
+      // Trigger the normal health/focus refresh without moving the pointer off the sidebar.
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await expect(row).toBeVisible();
+      await expect(row).not.toContainText("reviewed");
+      await expect(page.locator(".pull-section .empty.failed")).toHaveCount(0);
+    } finally {
+      await origin.close();
+      storage.close();
+    }
+  });
+}
+
 test("adds a tested server while existing repositories keep their migrated server", async ({ world }) => {
   const repo = await world.addRepository({ repoId: "acme/atlas" });
   const app = await world.launch({ connectionFromEnvironment: false });

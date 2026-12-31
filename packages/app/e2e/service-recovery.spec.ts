@@ -24,6 +24,92 @@ async function pollServiceHealth(page: Page): Promise<void> {
   await page.evaluate(() => window.dispatchEvent(new Event("test:service-health")));
 }
 
+test("keeps sidebar rows stationary through an outage and recovery", async ({ world }, testInfo) => {
+  const repository = await world.addRepository({ repoId: "acme/layout-recovery" });
+  const app = await world.launch();
+  await controlRecoveryPolls(app.page);
+  const review = new ReviewDriver(app.page);
+  const row = review.pullRequest(repository.title);
+  const checkbox = review.file("b.rb").getByRole("checkbox");
+  const listError = app.page.getByText("Could not list pull requests.", { exact: false });
+  await review.open(repository.title);
+  const before = { row: await row.boundingBox(), checkbox: await checkbox.boundingBox() };
+  expect(before.row).not.toBeNull();
+  expect(before.checkbox).not.toBeNull();
+
+  await world.stopService();
+  await app.page.getByRole("button", { name: "Refresh pull requests" }).click();
+  await expect(listError).toBeVisible();
+  const offline = { row: await row.boundingBox({ timeout: 1000 }).catch(() => null), checkbox: await checkbox.boundingBox() };
+  console.log("Sidebar positions before/offline:", JSON.stringify({ before, offline }));
+  expect(offline).toEqual(before);
+  await app.page.locator(".pull-sidebar").screenshot({ path: testInfo.outputPath("sidebar-offline.png") });
+
+  await checkbox.hover();
+  await world.startService();
+  await pollServiceHealth(app.page);
+  await expect(listError).toHaveCount(0);
+  const recovered = { row: await row.boundingBox(), checkbox: await checkbox.boundingBox() };
+  console.log("Sidebar positions recovered:", JSON.stringify(recovered));
+  expect(recovered).toEqual(before);
+  await app.page.locator(".pull-sidebar").screenshot({ path: testInfo.outputPath("sidebar-recovered.png") });
+});
+
+test("keeps the files stationary when recovery adds a pull request", async ({ world }) => {
+  const repository = await world.addRepository({ repoId: "acme/recovered-list" });
+  const { page } = await world.launch();
+  await controlRecoveryPolls(page);
+  const review = new ReviewDriver(page);
+  const refresh = page.getByRole("button", { name: "Refresh pull requests" });
+  const listError = page.getByText("Could not list pull requests.", { exact: false });
+  await review.open(repository.title);
+  const checkbox = review.file("b.rb").getByRole("checkbox");
+  const row = review.pullRequest(repository.title);
+  const before = await checkbox.boundingBox();
+  const rowBefore = await row.boundingBox();
+  await world.stopService();
+  await refresh.click();
+  await expect(listError).toBeVisible();
+  await checkbox.hover();
+
+  world.github.addPullRequest(repository.repoId, {
+    number: 2, title: "New review", baseSha: repository.baseSha, headSha: repository.headSha,
+  });
+  await world.startService();
+  await pollServiceHealth(page);
+  await expect(listError).toHaveCount(0);
+  await expect(page.locator(".pull-section header > span").first()).toHaveText("2");
+  expect(await checkbox.boundingBox()).toEqual(before);
+  await expect(review.pullRequest("New review")).toHaveCount(0);
+  await review.checkFile("b.rb");
+  await expect(row).toContainText("1/2 reviewed");
+  expect(await row.boundingBox()).toEqual(rowBefore);
+  expect(await checkbox.boundingBox()).toEqual(before);
+
+  await refresh.click();
+  await expect(review.pullRequest("New review")).toBeVisible();
+});
+
+test("does not carry the previous repository's pull requests into a failed first load", async ({ world }) => {
+  const first = await world.addRepository({ repoId: "acme/first", title: "First review" });
+  const second = await world.addRepository({ repoId: "acme/second", title: "Second review" });
+  const { page } = await world.launch();
+  await controlRecoveryPolls(page);
+  const review = new ReviewDriver(page);
+  await review.open(first.title);
+  await world.stopService();
+  await page.getByRole("button", { name: "Refresh pull requests" }).click();
+  await expect(page.getByText("Could not list pull requests.", { exact: false })).toBeVisible();
+  await review.workbench.selectRepository(second.repoId);
+  await expect(page.getByRole("button", { name: "Refresh local changes" })).toBeEnabled();
+  await review.workbench.openPullRequests();
+  await expect(page.locator(".pull-section .empty.failed")).toContainText("Could not list pull requests.");
+  await expect(review.pullRequest(first.title)).toHaveCount(0);
+  await world.startService();
+  await pollServiceHealth(page);
+  await expect(review.pullRequest(second.title)).toBeVisible();
+});
+
 test("keeps cached reads, rejects offline writes, and refreshes authoritatively after recovery", async ({ world }) => {
   const repository = await world.addRepository({ repoId: "acme/service-recovery" });
   const app = await world.launch();
@@ -108,6 +194,7 @@ test("reconnects the open review and pull request list on the health poll", asyn
   await expect(review.pullRequest(repository.title)).toBeVisible();
   await expect(review.file("a.rb").getByRole("checkbox")).toHaveAttribute("aria-checked", "false");
   await expect(status).toContainText("Service connected");
+  await expect(listError).toHaveCount(0);
   await expect(error).toHaveCount(0);
   await expect(check).toHaveAttribute("aria-checked", "false");
   await review.checkFile("b.rb");
