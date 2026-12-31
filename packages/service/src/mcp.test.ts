@@ -57,7 +57,7 @@ describe("MCP endpoint", () => {
   it("offers the note workflow tools", async () => {
     const client = await connect();
     const names = (await client.listTools()).tools.map((t) => t.name).sort();
-    expect(names).toEqual(["get_review_notes", "mark_note_addressed", "mark_note_in_progress", "reopen_note", "resolve_note"]);
+    expect(names).toEqual(["get_review_inbox", "get_review_notes", "handoff_review", "mark_note_addressed", "mark_note_in_progress", "reopen_note", "resolve_note", "withdraw_review_handoff"]);
     await client.close();
   });
 
