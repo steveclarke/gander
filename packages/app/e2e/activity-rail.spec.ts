@@ -7,7 +7,7 @@ test("opens Pull Requests on launch and after using another view", async ({ worl
 
   async function expectPullRequests(): Promise<void> {
     await expect(app.page.locator(".review-inbox")).toBeVisible();
-    await app.page.getByRole("button", { name: "Pull Requests" }).click();
+    await app.page.getByRole("button", { name: "Pull Requests", exact: true }).click();
     await expect(app.page.getByRole("option").filter({ hasText: title })).toBeVisible();
   }
 

@@ -38,7 +38,7 @@ function summary(pr: GithubInboxPr, enriched?: PrSummary): PrSummary {
   const assignee = pr.assignees.nodes[0];
   const author = pr.author;
   const owner = assignee ? { login: assignee.login, name: assignee.name ?? assignee.login, avatarUrl: assignee.avatarUrl, isBot: false }
-    : author ? { login: author.login, name: author.login, avatarUrl: null, isBot: author.__typename === "Bot" } : null;
+    : author ? { login: author.login, name: author.name ?? author.login, avatarUrl: author.avatarUrl || null, isBot: author.__typename === "Bot" } : null;
   return {
     githubId: pr.id, number: pr.number, title: pr.title, body: enriched?.body ?? "",
     draft: pr.isDraft, baseRef: pr.baseRefName, headRef: pr.headRefName,

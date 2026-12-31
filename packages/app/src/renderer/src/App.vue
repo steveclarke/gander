@@ -75,10 +75,21 @@ async function selectInbox(key: InboxKey): Promise<void> {
 }
 const selectedRow = computed(() => inbox.value?.rows.find(row => row.repoId === selectedInboxKey.value?.repoId && row.prNumber === selectedInboxKey.value.prNumber));
 const readyNext = computed(() => inbox.value?.rows.some(row => row.needsYou && (!scope.value || row.repoId === scope.value) && row !== selectedRow.value));
-const completed = ref<string | null>(null);
+const completed = ref<{ key: string; headSha: string; baseSha: string; handoffRevision: number } | null>(null);
+const finishedCurrent = computed(() => {
+  const view = store.view;
+  const marker = completed.value;
+  return !!view && !!marker && marker.key === reviewKey.value &&
+    marker.headSha === (view.reviewHeadSha ?? view.pr.headSha) && marker.baseSha === view.pr.baseSha &&
+    marker.handoffRevision === (selectedRow.value?.review?.handoffState.revision ?? 0) &&
+    view.files.every(file => file.checked) && !view.notes.some(note => note.state === "addressed");
+});
+watch([reviewKey, finishedCurrent], ([key, finished]) => {
+  if (!finished && key && completed.value?.key === key) completed.value = null;
+});
 const finishDetail = computed(() => {
   if (!store.view) return "";
-  if (completed.value === reviewKey.value) return "Review finished";
+  if (finishedCurrent.value) return "Review finished";
   if (noteDraft.value) return "Save or dismiss the note first";
   if (store.view.closedAs) return "";
   if (store.view.notes.some(note => note.state === "addressed")) return "Confirm answered notes";
@@ -86,7 +97,6 @@ const finishDetail = computed(() => {
   if (store.view.files.some(file => !file.checked)) return "Review remaining files";
   return "";
 });
-const finishedCurrent = computed(() => completed.value === reviewKey.value && reviewKey.value !== null);
 const finishDisabled = computed(() => !store.view || store.busy || store.writingReview ||
   (finishedCurrent.value && !readyNext.value && !store.error) ||
   (store.view.notes.some(note => note.state === "addressed") ? false : !!finishDetail.value && !finishedCurrent.value));
@@ -95,13 +105,13 @@ async function finishReview(): Promise<void> {
   if (finishDisabled.value || !store.view || !selectedInboxKey.value || !store.view.reviewSessionId) return;
   const key = selectedInboxKey.value;
   const current = reviewKey.value;
-  if (completed.value === current) { await store.openInbox(undefined, scope.value ?? undefined, key); return; }
+  if (finishedCurrent.value) { await store.openInbox(undefined, scope.value ?? undefined, key); return; }
   const view = store.view;
   const version = selectedRow.value?.review?.reviewVersion ?? 0;
   const request = { key, reviewSessionId: view.reviewSessionId!, headSha: view.reviewHeadSha ?? view.pr.headSha, baseSha: view.pr.baseSha,
     reviewVersion: version, handoffRevision: selectedRow.value?.review?.handoffState.revision ?? 0, notes: JSON.parse(JSON.stringify(view.notes)), scope: scope.value ?? undefined, files: JSON.parse(JSON.stringify(view.files)) };
   if (await store.finishInbox(request)) {
-    completed.value = current;
+    if (current) completed.value = { key: current, headSha: request.headSha, baseSha: request.baseSha, handoffRevision: request.handoffRevision };
     expanded.value = false;
   } else {
     await store.refresh();
@@ -153,6 +163,10 @@ onMounted(() => {
 });
 
 // The notes belong to the pull request being reviewed, so leaving it puts them away.
+watch(() => store.serviceStatus, (status, previous) => {
+  if ((status.state === "connected" || status.state === "newer") && (previous.state === "unreachable" || previous.state === "incompatible")) void refreshInbox();
+});
+
 watch(activeMode, (mode) => {
   if (mode === "pulls") return;
   drawerOpen.value = false;

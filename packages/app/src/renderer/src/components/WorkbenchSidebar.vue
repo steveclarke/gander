@@ -68,7 +68,7 @@ onBeforeUnmount(() => { clearTimeout(settle); });
 .right-files { border-right: 0; border-left: 1px solid var(--workbench-border); }
 .right-files :deep(.tnode) { white-space: normal; height: auto; min-height: 24px; gap: 3px; padding: 3px 4px 3px 0; font-size: 12px; }
 .right-files :deep(.tnode .fname) { overflow: hidden; overflow-wrap: normal; text-overflow: ellipsis; flex: 1; min-width: 0; }
-.right-files :deep(.tnode:not(.isdir)) { white-space: nowrap; }
+.right-files :deep(.tnode:not(.isdir) .fname) { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere; }
 .right-files :deep(.tnode .cb) { order: 2; width: 13px; height: 13px; }
 .right-files :deep(.tnode .hierarchy-slot) { width: 9px; }
 .right-files :deep(.tnode .st) { font-size: 9px; }

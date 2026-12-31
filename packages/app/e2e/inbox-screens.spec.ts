@@ -8,6 +8,8 @@ const firstTitle = "feat: Add a detailed review of the new account preferences a
 const firstLine = "const firstChangedLine = " + JSON.stringify("A".repeat(130)) + ";";
 const source = Array.from({ length: 60 }, (_, n) => `// unchanged context ${n}`).join("\n");
 const changedSource = source.replace("// unchanged context 23", firstLine);
+const nestedPaths = Array.from({ length: 27 }, (_, i) => `application/${["accounts", "billing", "preferences", "reporting", "security", "notifications"][i % 6]}/components/${i % 2 ? "shared" : "details"}/long-descriptive-component-name-${i + 1}.ts`);
+
 
 const readSnapshot = (page: Page) => page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.inboxSnapshot());
 const refresh = (page: Page) => page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.refreshInbox());
@@ -37,6 +39,15 @@ async function assertTitles(page: Page) {
   }))).toBe(true);
 }
 
+async function assertHeaderTitle(page: Page) {
+  expect(await page.locator(".review-title").evaluate(title => {
+    const bounds = title.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(title);
+    return [...range.getClientRects()].every(rect => rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1 && rect.right <= bounds.right + 1);
+  })).toBe(true);
+}
+
 async function captureState(page: Page, testInfo: TestInfo, state: string) {
   for (const width of [1400, 1920]) {
     await page.setViewportSize({ width, height: width === 1400 ? 1360 : 1200 });
@@ -49,8 +60,9 @@ test("opens the cross-project inbox, keeps reading anchored, and finishes agains
   test.setTimeout(180_000);
   const repositories: RepositoryFixture[] = [];
   for (let index = 0; index < 12; index++) {
+    const nested = index === 1 ? nestedPaths : [];
     const repo = await world.addRepository({ repoId: `example/project-${String(index).padStart(2,"0")}`, title: index === 0 ? firstTitle : `Review account preferences in project ${index}`,
-      baseFiles: { "0-long.ts": source }, featureFiles: { "0-long.ts": changedSource } });
+      baseFiles: { "0-long.ts": source, ...Object.fromEntries(nested.map(path => [path, "export const value = 1;\n"])) }, featureFiles: { "0-long.ts": changedSource, ...Object.fromEntries(nested.map(path => [path, "export const value = 2;\n"])) } });
     repositories.push(repo);
     world.github.updatePullRequest(repo.repoId, { number: 1, title: repo.title, headSha: repo.headSha, baseSha: repo.baseSha, requestedReviewers: index === 11 ? [] : ["e2e-reviewer"], updatedAt: `2026-01-${String(index + 1).padStart(2,"0")}T00:00:00Z`, checks: index === 1 ? "FAILURE" : "SUCCESS" });
     for (let number = 2; number <= (index < 4 ? 4 : 3); number++) {
@@ -65,6 +77,8 @@ test("opens the cross-project inbox, keeps reading anchored, and finishes agains
   const { page } = await world.launch();
   await page.setViewportSize({ width: 1400, height: 1360 });
   await expect(page.locator(".context-title")).toContainText(firstTitle);
+  await expect(page.locator(".review-owner")).toHaveText("Mira Quill");
+  await expect(page.locator(".review-meta")).toContainText("Checks passed");
   await firstChangeVisible(page);
   await expect.poll(async () => (await readSnapshot(page)).rows.length, { timeout: 60_000 }).toBe(40);
   const before = await positions(page);
@@ -114,6 +128,7 @@ test("opens the cross-project inbox, keeps reading anchored, and finishes agains
       await page.screenshot({ path: testInfo.outputPath(`${theme}-${width}-compact.png`) });
       await page.keyboard.press("q");
       await assertTitles(page);
+      await assertHeaderTitle(page);
       await page.screenshot({ path: testInfo.outputPath(`${theme}-${width}-full.png`) });
       await page.keyboard.press("q");
     }
@@ -123,6 +138,9 @@ test("opens the cross-project inbox, keeps reading anchored, and finishes agains
   await captureState(page, testInfo, "long-title");
   await page.keyboard.press("q");
   await captureState(page, testInfo, "queue");
+  const stack = page.getByRole("group", { name: "Stack of 2 pull requests" });
+  await expect(stack.getByRole("option")).toHaveCount(2);
+  expect(await stack.getByRole("option").evaluateAll(rows => rows.map(row => JSON.parse((row as HTMLElement).dataset.inboxKey!)[1]))).toEqual([2, 4]);
   await page.locator(`[data-inbox-key='${JSON.stringify([first.repoId, 2])}']`).click();
   await expect(page.locator(".context-title")).toContainText("project 0 and change 2");
   await captureState(page, testInfo, "bot");
@@ -136,6 +154,8 @@ test("opens the cross-project inbox, keeps reading anchored, and finishes agains
   await expect(page.locator(".context-title")).toContainText(repositories[1]!.title);
   await captureState(page, testInfo, "failed");
   await captureState(page, testInfo, "project");
+  await expect(page.locator(".review-footer")).toContainText("0/30 files reviewed");
+  await captureState(page, testInfo, "nested-tree");
   await page.keyboard.press("q");
   await page.locator(`[data-inbox-key='${JSON.stringify([first.repoId, 1])}']`).click();
   await expect(page.locator(".context-title")).toContainText(firstTitle);
@@ -177,6 +197,25 @@ test("opens the cross-project inbox, keeps reading anchored, and finishes agains
   const { entries } = await response.json() as { entries: Array<{ finish: { headSha: string; handoffRevision: number } | null }> };
   expect(entries[0]?.finish).toMatchObject({ headSha: first.headSha, handoffRevision: 1 });
   const timings = [Date.now() - started];
+  // The same PR is handed back on a new head. A session-local completion marker from
+  // the earlier attempt must neither disable Finish nor skip the new record.
+  await world.rewritePullRequest(first, { "0-long.ts": changedSource.replace("AAA", "CCC") });
+  const nextHandoff = await fetch(`${world.serviceUrl}/api/reviews/${encodeURIComponent(first.repoId)}/1/handoff`, { method: "PUT", headers, body: JSON.stringify({ expectedRevision: 1, headSha: first.headSha, by: "fixture-agent", message: "Revised and ready" }) });
+  expect(nextHandoff.status).toBe(200);
+  await refresh(page);
+  await page.keyboard.press("q");
+  await page.locator(`[data-inbox-key='${JSON.stringify([first.repoId, 1])}']`).click();
+  await expect(page.locator(".context-title")).toContainText(firstTitle);
+  await expect(check).toHaveAttribute("aria-checked", "false");
+  await check.click();
+  await expect(check).toHaveAttribute("aria-checked", "true");
+  await check.focus();
+  await page.keyboard.press("f");
+  await expect(page.locator(".context-title")).toContainText(repositories[1]!.title);
+  const secondFinishResponse = await fetch(`${world.serviceUrl}/api/inbox`, { method: "POST", headers, body: JSON.stringify({ repositories: [{ repoId: first.repoId, prNumbers: [1] }] }) });
+  const secondFinish = await secondFinishResponse.json() as { entries: Array<{ finish: { headSha: string; handoffRevision: number } | null }> };
+  expect(secondFinish.entries[0]?.finish).toMatchObject({ headSha: first.headSha, handoffRevision: 2 });
+
   await captureState(page, testInfo, "next");
   for (let run = 1; run < 20; run++) {
     const selected = await page.locator(".inbox-row.selected").getAttribute("data-inbox-key");

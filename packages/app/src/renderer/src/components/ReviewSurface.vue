@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { MessageSquare, Plus } from "@lucide/vue";
+import type { PrOwner } from "@gander/shared";
 import type { InboxRow } from "../../../inbox.js";
 import type { Store } from "../store.js";
 import type { EditorSettings } from "../../../settings.js";
@@ -30,6 +31,12 @@ const emit = defineEmits<{
 }>();
 
 const diffPane = ref<InstanceType<typeof DiffPane> | null>(null);
+const owner = ref<PrOwner | null>(null);
+const reviewIdentity = computed(() => `${props.store.currentRepoId ?? ""}#${props.store.view?.pr.number ?? ""}`);
+watch([reviewIdentity, () => props.inboxRow?.pr.owner], ([identity, rowOwner], previous) => {
+  if (identity !== previous?.[0]) owner.value = rowOwner ?? props.store.view?.pr.owner ?? null;
+  else if (!owner.value && rowOwner) owner.value = rowOwner;
+}, { immediate: true });
 const noteCount = computed(() => props.store.view?.notes.length ?? 0);
 const notesSize = computed({
   get: () => (notesDock.value === "right" ? notesWidth.value : notesHeight.value),
@@ -51,13 +58,16 @@ defineExpose({
   <header v-if="store.view && store.currentRepoId === store.targetRepoId" class="context-toolbar review-context">
     <div class="context-title">
       <div class="context-top"><span>{{ repoName }} #{{ store.view.pr.number }}</span><span v-if="store.view.pr.stack"><StackPosition :position="store.view.pr.stack.position" :size="store.view.pr.stack.size" /></span></div>
-      <strong class="review-title">{{ store.view.pr.title }}</strong>
+      <button class="review-title" popovertarget="full-pr-title" :title="store.view.pr.title">{{ store.view.pr.title }}</button>
+      <div id="full-pr-title" popover="auto" class="full-pr-title">{{ store.view.pr.title }}</div>
       <div class="review-meta">
-        <span v-if="store.view.pr.owner">{{ store.view.pr.owner.name }}</span>
+        <span v-if="owner" class="review-owner">{{ owner.name }}</span>
         <span v-if="store.view.closedAs" role="status">{{ store.view.closedAs === "merged" ? "Merged" : "Closed" }}</span>
         <span v-else-if="inboxRow" :title="[inboxRow.review?.handoffState.handoff?.by, inboxRow.review?.handoffState.handoff?.at, inboxRow.review?.handoffState.handoff?.message].filter(Boolean).join(' · ')">{{ inboxRow.reason }}</span>
         <span v-if="inboxRow?.checks === 'FAILURE' || inboxRow?.checks === 'ERROR'" class="failed">Checks failed</span>
         <span v-else-if="inboxRow?.checks === 'PENDING'">Checks running</span>
+        <span v-else-if="inboxRow?.checks === 'SUCCESS'">Checks passed</span>
+        <span class="progress">{{ store.progress().done }}/{{ store.progress().total }} reviewed</span>
         <a v-if="store.currentRepoId" class="pr-link" :href="`https://github.com/${store.currentRepoId}/pull/${store.view.pr.number}`" target="_blank" rel="noopener">GitHub</a>
       </div>
     </div>
@@ -65,7 +75,7 @@ defineExpose({
       <button :disabled="store.openingPrNumber !== null || store.view.serviceStateFresh === false || store.view.diffOutdated" aria-label="Add note (N)" title="Add note (N)" @click="emit('addNote')"><Plus :size="14" /> Note</button>
       <button aria-label="Notes" :title="`Notes (${noteCount})`" @click="emit('update:drawerOpen', !drawerOpen)"><MessageSquare :size="15" /> Notes <span v-if="noteCount">{{ noteCount }}</span></button>
       <button :disabled="store.busy" aria-label="Fetch origin" title="Fetch origin" @click="store.fetchNow()"><RefreshCw :size="14" :class="{spin: store.busy}" /></button>
-      <span class="progress">{{ store.progress().done }}/{{ store.progress().total }} reviewed</span>
+
     </div>
   </header>
   <section class="work-surface">
@@ -109,17 +119,18 @@ defineExpose({
 <style scoped src="../styles/work-surface.css"></style>
 
 <style scoped>
-.review-context { height: 88px; flex: none; display: flex; position: relative; padding: 9px 10px; border-bottom: 1px solid var(--workbench-border); background: var(--panel-background); gap: 8px; }
+.review-context { height: 94px; flex: none; display: flex; position: relative; padding: 9px 10px; border-bottom: 1px solid var(--workbench-border); background: var(--panel-background); gap: 8px; }
 .context-title { display: flex; flex: 1; flex-direction: column; min-width: 0; gap: 5px; }
-.context-top { display: flex; align-items: center; color: var(--muted-foreground); font: 12px var(--mono); gap: 6px; }
-.review-title { font-size: 14px; line-height: 1.3; overflow: hidden; overflow-wrap: anywhere; }
+.context-top { padding-right: 210px; display: flex; align-items: center; color: var(--muted-foreground); font: 12px var(--mono); gap: 6px; }
+.review-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; width: 100%; height: 36px; flex: 0 0 36px; text-align: left; border: 0; background: transparent; color: var(--workbench-foreground); font: 600 14px/18px var(--sans, system-ui); overflow: hidden; overflow-wrap: anywhere; padding: 0; cursor: pointer; }
+.full-pr-title { max-width: min(720px, 85vw); padding: 18px; background: var(--panel-background); color: var(--workbench-foreground); border: 1px solid var(--workbench-border); border-radius: var(--radius-md); font-size: 16px; line-height: 1.5; overflow-wrap: anywhere; }
 .review-meta { height: 15px; flex: none; margin-top: auto; display: flex; align-items: center; gap: 8px; color: var(--muted-foreground); font-size: 11px; }
 .pr-link { color: var(--accent); }
 .failed { color: var(--danger); }
-.review-actions { flex: none; display: flex; align-items: flex-start; gap: 5px; }
+.review-actions { position: absolute; top: 9px; right: 10px; flex: none; display: flex; align-items: flex-start; gap: 5px; }
 .review-actions button { display: flex; align-items: center; gap: 4px; padding: 4px 6px; color: var(--muted-foreground); background: var(--elevated-background); border: 1px solid var(--workbench-border); border-radius: var(--radius-sm); font: inherit; cursor: pointer; }
 .review-actions button:disabled { opacity: .5; }
-.progress { position: absolute; right: 10px; bottom: 9px; color: var(--muted-foreground); font-size: 10px; }
+.progress { margin-left: auto; color: var(--muted-foreground); font-size: 10px; }
 .review-body { flex: 1; min-width: 0; min-height: 0; display: flex; }
 .workspace { flex: 1; display: flex; min-width: 0; min-height: 0; }
 .workspace.right { flex-direction: row; }

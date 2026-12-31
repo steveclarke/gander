@@ -255,7 +255,7 @@ export class GithubServer {
       headRefOid: pr.headSha, baseRefOid: pr.baseSha, headRefName: pr.headRef ?? "feature", baseRefName: pr.baseRef ?? "main",
       state: pr.closedAs === "merged" ? "MERGED" : pr.closedAs === "closed" ? "CLOSED" : "OPEN",
       isDraft: pr.draft ?? false, updatedAt: pr.updatedAt ?? "2026-01-01T00:00:00.000Z",
-      author: { login: author.login, __typename: author.type ?? "User" },
+      author: { login: author.login, __typename: author.type ?? "User", name: author.name ?? null, avatarUrl: author.avatarUrl ?? "" },
       assignees: { nodes: (pr.assignees ?? []).map(actor => ({ login: actor.login, name: actor.name ?? null, avatarUrl: actor.avatarUrl ?? "" })) },
       reviewRequests: this.graphqlRequests(pr),
       commits: { nodes: [{ commit: { oid: pr.headSha, statusCheckRollup: pr.checks ? { state: pr.checks } : null } }] },

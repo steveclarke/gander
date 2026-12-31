@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch, nextTick } from "vue";
-import { CheckCircle2, CircleAlert, Clock, RefreshCw } from "@lucide/vue";
+import { CheckCircle2, CircleAlert, Clock, RefreshCw, Layers3 } from "@lucide/vue";
 import PullRequestAvatar from "./PullRequestAvatar.vue";
 import Splitter from "./Splitter.vue";
 import { compactInboxWidth, fullInboxWidth } from "../layout.js";
@@ -37,6 +37,24 @@ const visibleRows = computed(() => frozen.value ?? rows.value);
 const panelWidth = computed({ get: () => props.expanded ? fullInboxWidth.value : compactInboxWidth.value,
   set: value => { if (props.expanded) fullInboxWidth.value = value; else compactInboxWidth.value = value; } });
 const group = (row: InboxRow) => row.needsYou ? "Needs you" : row.reason === "Draft" ? "Drafts" : ["Reviewed", "Merged", "Closed"].includes(row.reason) ? "Finished" : "Waiting and other open PRs";
+type RowGroup = { key: string; stack?: { size: number }; rows: InboxRow[] };
+const sections = computed(() => {
+  const sections: { title: string; groups: RowGroup[] }[] = [];
+  for (const row of visibleRows.value) {
+    const title = props.expanded ? group(row) : row.needsYou ? "" : "Current review";
+    let section = sections.find(section => section.title === title);
+    if (!section) { section = { title, groups: [] }; sections.push(section); }
+    const stack = row.pr.stack;
+    const key = stack ? `${row.repoId}#stack-${stack.id}` : keyOf(row);
+    let bucket = section.groups.find(group => group.key === key);
+    if (!bucket) { bucket = { key, stack: stack ?? undefined, rows: [] }; section.groups.push(bucket); }
+    bucket.rows.push(row);
+  }
+  for (const section of sections) for (const bucket of section.groups) {
+    if (bucket.stack) bucket.rows.sort((a, b) => a.pr.stack!.position - b.pr.stack!.position);
+  }
+  return sections;
+});
 const latest = computed(() => new Map((props.snapshot?.rows ?? []).map(row => [keyOf(row), row])));
 function reason(row: InboxRow): string {
   const status = latest.value.get(keyOf(row));
@@ -88,10 +106,11 @@ watch(() => props.snapshot, snapshot => { if (explicitRefresh) { explicitRefresh
     <div v-if="expanded" class="inbox-filters"><button :aria-pressed="!readyOnly" @click="readyOnly = false">All PRs</button><button :aria-pressed="readyOnly" @click="readyOnly = true">Needs you</button></div>
     
     <div ref="list" class="inbox-list" role="listbox" aria-label="Open pull requests">
-      <template v-for="(row, index) in visibleRows" :key="keyOf(row)">
-      <div v-if="expanded && (index === 0 || group(row) !== group(visibleRows[index - 1]!))" class="group-label">{{ group(row) }}</div>
-      <div v-else-if="!expanded && !row.needsYou && keyOf(row) === selectedKey" class="group-label">Current review</div>
-      <button class="inbox-row" role="option" :aria-selected="keyOf(row) === selectedKey" :class="{ selected: keyOf(row) === selectedKey }" :data-inbox-key="keyOf(row)" :aria-current="keyOf(row) === selectedKey ? 'true' : undefined" @click="select(row)">
+      <template v-for="section in sections" :key="section.title">
+        <div v-if="section.title" class="group-label">{{ section.title }}</div>
+        <div v-for="bucket in section.groups" :key="bucket.key" :class="{ 'stack-group': bucket.stack }" :role="bucket.stack ? 'group' : undefined" :aria-label="bucket.stack ? `Stack of ${bucket.stack.size} pull requests` : undefined">
+          <div v-if="bucket.stack" class="stack-heading"><Layers3 :size="13" /> Stack · Base first</div>
+      <button v-for="row in bucket.rows" :key="keyOf(row)" class="inbox-row" role="option" :aria-selected="keyOf(row) === selectedKey" :class="{ selected: keyOf(row) === selectedKey }" :data-inbox-key="keyOf(row)" :aria-current="keyOf(row) === selectedKey ? 'true' : undefined" @click="select(row)">
         <PullRequestAvatar :owner="latest.get(keyOf(row))?.pr.owner ?? row.pr.owner" />
         <span class="row-main">
           <span class="row-title">{{ row.pr.title }}</span>
@@ -100,6 +119,7 @@ watch(() => props.snapshot, snapshot => { if (explicitRefresh) { explicitRefresh
         </span>
         <span class="check-mark" :title="latest.get(keyOf(row))?.checks ?? ''"><CircleAlert v-if="['FAILURE','ERROR'].includes(latest.get(keyOf(row))?.checks ?? '')" :size="12" class="failed"/><Clock v-else-if="latest.get(keyOf(row))?.checks === 'PENDING'" :size="12"/><CheckCircle2 v-else-if="expanded && latest.get(keyOf(row))?.checks === 'SUCCESS'" :size="12"/></span>
       </button>
+        </div>
       </template>
       <p v-if="!visibleRows.length" class="empty">{{ !snapshot ? 'Loading pull requests…' : unavailable.length ? 'Inbox unavailable' : expanded && !readyOnly ? 'No open pull requests' : 'No reviews need you' }}</p>
     </div>
@@ -115,6 +135,8 @@ header strong { margin-right: auto; }
 header button, .inbox-filters button, .source-warning button { background: transparent; border: 1px solid var(--workbench-border); border-radius: var(--radius-sm); color: inherit; cursor: pointer; padding: 3px 6px; }
 .inbox-filters { display: flex; gap: 5px; padding: 7px; }
 .inbox-filters button[aria-pressed=true] { background: var(--elevated-background); color: var(--accent); }
+.stack-heading { display: flex; align-items: center; gap: 5px; padding: 6px 8px; color: var(--muted-foreground); font-size: 10px; }
+.stack-group .inbox-row { padding-left: 15px; }
 .group-label { font-size: 10px; padding: 5px 8px; background: var(--elevated-background); color: var(--muted-foreground); }
 .expanded .row-main { display: block; }
 .expanded .row-title { display: block; margin-bottom: 3px; }

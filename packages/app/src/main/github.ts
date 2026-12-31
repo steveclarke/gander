@@ -344,7 +344,7 @@ export const InboxGithubPrSchema = z.object({
   id: z.string(), number: z.number().int(), title: z.string(),
   headRefOid: z.string(), baseRefOid: z.string(), headRefName: z.string(), baseRefName: z.string(),
   state: z.enum(["OPEN", "CLOSED", "MERGED"]), isDraft: z.boolean(), updatedAt: z.string(),
-  author: z.object({ login: z.string(), __typename: z.string() }).nullable(),
+  author: z.object({ login: z.string(), __typename: z.string(), name: z.string().nullable().optional(), avatarUrl: z.string().optional() }).nullable(),
   assignees: z.object({ nodes: z.array(z.object({ login: z.string(), name: z.string().nullable(), avatarUrl: z.string() })) }),
   reviewRequests: inboxRequests,
   commits: z.object({ nodes: z.array(z.object({ commit: z.object({
@@ -365,7 +365,7 @@ export interface GithubInboxListing {
 }
 
 const inboxFields = `id number title headRefOid baseRefOid headRefName baseRefName state isDraft updatedAt
-  author { login __typename }
+  author { login __typename avatarUrl ... on User { name } }
   assignees(first: 1) { nodes { login name avatarUrl } }
   reviewRequests(first: 20) { pageInfo { hasNextPage endCursor } nodes { requestedReviewer { ... on User { login } ... on Team { slug } } } }
   commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }`;
