@@ -8,7 +8,7 @@ import { GithubServer, type PullRequestFixture } from "../../e2e/fixtures/github
 import { makeFixtureRepo } from "./fixtures.js";
 import { createGitEngine } from "./git.js";
 import { createInboxCache } from "./inbox-cache.js";
-import { getInboxPr, listInboxPrs } from "./github.js";
+import { getInboxPr, listInboxPrs, listOpenPrs } from "./github.js";
 import type { RepoEntry } from "@gander/shared";
 
 let github: GithubServer;
@@ -25,7 +25,8 @@ afterEach(async () => {
   else process.env.GANDER_GITHUB_API_URL = previousUrl;
 });
 
-async function integration(version = "0.11.2") {
+async function integration(version = "0.11.2", firstGate?: () => Promise<void>) {
+  let elapsed = 0;
   const root = mkdtempSync(join(tmpdir(), "gander-inbox-"));
   const fixture = await makeFixtureRepo();
   const baseSha = await fixture.git(["rev-parse", "main"]);
@@ -38,7 +39,10 @@ async function integration(version = "0.11.2") {
     const storage = openStorage(join(root, repo.serverId + ".db"));
     const server = buildServer({ storage, token: "t", version });
     const reads: Array<{ method: string; url: string; body: unknown }> = [];
-    server.addHook("preHandler", async request => { reads.push({ method: request.method, url: request.url, body: request.body }); });
+    server.addHook("preHandler", async request => {
+      reads.push({ method: request.method, url: request.url, body: request.body });
+      if (repo.serverId === "0" && request.url === "/api/inbox") await firstGate?.();
+    });
     const url = await server.listen({ host: "127.0.0.1", port: 0 });
     close.push(async () => { await server.close(); storage.close(); });
     github.register(repo.repoId, [pr]);
@@ -48,9 +52,9 @@ async function integration(version = "0.11.2") {
     repos: () => repositories,
     connection: repoId => ({ url: services[repositories.findIndex(repo => repo.repoId === repoId)]!.url, token: "t" }),
     token: async () => github.token, git: createGitEngine(join(root, "clones")),
-    cachePath: join(root, "candidates.json"), changed: () => {},
+    cachePath: join(root, "candidates.json"), changed: () => {}, now: () => Date.now() + elapsed,
   });
-  return { cache, repositories, services, pr, fixture };
+  return { cache, repositories, services, pr, fixture, advancePoll: () => { elapsed += 120_001; } };
 }
 
 describe("cross-project inbox integration", () => {
@@ -84,6 +88,48 @@ describe("cross-project inbox integration", () => {
     expect(next.rows[0]?.service.observedAt).toBe(first.rows[0]?.service.observedAt);
     expect(next.rows[0]?.service.error).toBeTruthy();
     expect(next.rows[1]?.service.error).toBeNull();
+  });
+
+  it("publishes the available server before a slow server answers", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const { cache, repositories } = await integration("0.11.3", () => gate);
+    let completed = false;
+    const firstRow = new Promise<void>(resolve => {
+      cache.subscribe(() => {
+        if (cache.snapshot().rows.some(row => row.repoId === repositories[1]!.repoId && row.needsYou)) resolve();
+      });
+    });
+    const pending = cache.refresh().finally(() => { completed = true; });
+    try {
+      await firstRow;
+      expect(completed).toBe(false);
+      expect(cache.snapshot().rows.map(row => row.repoId)).toEqual([repositories[1]!.repoId]);
+    } finally { release(); await pending; }
+    expect(cache.snapshot().rows).toHaveLength(2);
+  });
+
+  it("retains cached GitHub facts and age when one repository's list fails", async () => {
+    const { cache, repositories, advancePoll } = await integration();
+    const first = await cache.refresh();
+    const repoId = repositories[0]!.repoId;
+    github.unavailableRepositories.add(repoId);
+    advancePoll();
+    const next = await cache.refresh();
+    const retained = next.rows.find(row => row.repoId === repoId);
+    expect(retained?.needsYou).toBe(true);
+    expect(retained?.github.observedAt).toBe(first.rows.find(row => row.repoId === repoId)?.github.observedAt);
+    expect(retained?.github.error).toBeTruthy();
+    expect(next.rows.find(row => row.repoId !== repoId)?.github.error).toBeNull();
+  });
+
+  it("uses conditional REST enrichment and retains matching-head metadata on 304", async () => {
+    const { repositories } = await integration();
+    const repo = repositories[0]!;
+    const first = await listOpenPrs(repo.repoId, github.token, fetch, true);
+    const second = await listOpenPrs(repo.repoId, github.token, fetch, true);
+    expect(second).toEqual(first);
+    expect(github.conditionalListRequests).toBe(1);
   });
 
   it("never lets a late list replace a newer tick", async () => {

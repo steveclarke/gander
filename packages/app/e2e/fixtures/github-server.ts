@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import Fastify, { type FastifyInstance } from "fastify";
 
 export interface GithubActorFixture {
@@ -55,6 +56,7 @@ export class GithubServer {
   beforeInboxCandidate?: () => void | Promise<void>;
   inboxListRequests = 0;
   inboxCandidateRequests = 0;
+  conditionalListRequests = 0;
   unavailableRepositories = new Set<string>();
   beforeDetails?: (repoId: string, number: number) => void | Promise<void>;
   private viewedMutationGate: Promise<void> | null = null;
@@ -154,8 +156,15 @@ export class GithubServer {
         repository.requestCount += 1;
         await repository.onList?.(repository.requestCount);
         if (request.query.page && request.query.page !== "1") return [];
-        return repository.pullRequests.filter((pullRequest) => !pullRequest.closedAs)
-          .map((pullRequest) => github.restPullRequest(repoId, pullRequest));
+        const rows = repository.pullRequests.filter(pullRequest => !pullRequest.closedAs)
+          .map(pullRequest => github.restPullRequest(repoId, pullRequest));
+        const etag = '"' + createHash("sha256").update(JSON.stringify(rows)).digest("hex") + '"';
+        reply.header("etag", etag).header("x-ratelimit-remaining", "4000").header("x-ratelimit-reset", String(Math.floor(Date.now() / 1000) + 3600));
+        if (request.headers["if-none-match"] === etag) {
+          github.conditionalListRequests++;
+          return reply.code(304).send();
+        }
+        return rows;
       },
     );
     github.server.get<{ Params: { owner: string; repo: string; number: string } }>(

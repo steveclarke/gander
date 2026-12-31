@@ -16,6 +16,7 @@ export interface InboxDeps {
   git: GitEngine;
   cachePath: string;
   changed(snapshot: InboxSnapshot): void;
+  now?: () => number;
 }
 
 interface CachedCandidateList {
@@ -46,6 +47,7 @@ function summary(pr: GithubInboxPr, enriched?: PrSummary): PrSummary {
 }
 
 export function createInboxCache(deps: InboxDeps) {
+  const now = deps.now ?? Date.now;
   let sequence = 0;
   let identity = "";
   let viewer: string | null = null;
@@ -56,6 +58,19 @@ export function createInboxCache(deps: InboxDeps) {
   let content = new Map<string, ContentFacts>();
   let lastList = 0;
   let pending: Promise<InboxSnapshot> | null = null;
+  const listeners = new Set<() => void>();
+  const backgroundGitWaiters: Array<() => void> = [];
+  let backgroundGit = 0;
+  async function withBackgroundGit<T>(action: () => Promise<T>): Promise<T> {
+    if (backgroundGit >= 2) await new Promise<void>(resolve => backgroundGitWaiters.push(resolve));
+    else backgroundGit++;
+    try { return await action(); }
+    finally {
+      const next = backgroundGitWaiters.shift();
+      if (next) next();
+      else backgroundGit--;
+    }
+  }
   let candidates: CachedCandidateList | null = null;
   try {
     const parsed = JSON.parse(readFileSync(deps.cachePath, "utf8")) as CachedCandidateList;
@@ -68,6 +83,11 @@ export function createInboxCache(deps: InboxDeps) {
   }
   function publish() {
     deps.changed(snapshot());
+    for (const listener of listeners) listener();
+  }
+  function subscribe(listener: () => void) {
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
   }
   function configIdentity(token: string, repos: RepoEntry[]) {
     return createHash("sha256").update(JSON.stringify([githubApiUrl(), token, repos.map(repo => [repo.repoId, repo.serverId, deps.connection(repo.repoId)])])).digest("hex");
@@ -147,7 +167,7 @@ export function createInboxCache(deps: InboxDeps) {
     let nextViewer = viewer;
     let listed = false;
     const current = () => tick === sequence && fingerprint === configIdentity(token, deps.repos());
-    if (!lastList || Date.now() - lastList >= (kind === "all" ? 30_000 : 120_000)) {
+    if (!lastList || now() - lastList >= (kind === "all" ? 30_000 : 120_000)) {
       listed = true;
       const listing = await listInboxPrs(repos.map(repo => repo.repoId), token);
       nextViewer = listing.viewer ?? viewer;
@@ -178,7 +198,7 @@ export function createInboxCache(deps: InboxDeps) {
       }
       // Publish GraphQL and service facts independently of REST owner/stack enrichment.
       enrichment = mapWorkers(repos, 4, async repo => {
-        try { return await listOpenPrs(repo.repoId, token); }
+        try { return await listOpenPrs(repo.repoId, token, fetch, true); }
         catch (error) {
           console.warn("Could not enrich inbox stack metadata", String(error));
           return [];
@@ -196,24 +216,15 @@ export function createInboxCache(deps: InboxDeps) {
       }
       groups.set(id, group);
     }
-    await mapWorkers([...groups.values()], 2, async group => {
-      if (!group.keys.length) return;
-      try {
-        const result = await readInbox(group.connection, group.keys);
-        for (const [key, value] of result) nextReviews.set(key, value);
-      } catch (error) {
-        for (const key of group.keys) nextServiceErrors.set(inboxKey(key), String(error));
-      }
-    });
     const requests = repos.flatMap(repo => [...nextGit].filter(([key]) => key.startsWith(repo.repoId + "#")).map(([key, value]) => ({ repo, key, value })));
-    const nextRows = await mapWorkers(requests, 2, async ({ repo, key, value }): Promise<InboxRow> => {
+    async function buildRow({ repo, key, value }: typeof requests[number]): Promise<InboxRow> {
       const previousRow = previous.get(key);
       const read = nextReviews.get(key);
       let files: ChangedFile[] = [];
       let contentSource = missing();
       if (read && (read.entry.files.length || read.entry.finish)) {
         try {
-          files = await filesFor(repo, value.pr);
+          files = await withBackgroundGit(() => filesFor(repo, value.pr));
           nextContent.set(key, { head: value.pr.headRefOid, base: value.pr.baseRefOid, files });
           contentSource = fresh();
         } catch (error) {
@@ -235,10 +246,31 @@ export function createInboxCache(deps: InboxDeps) {
         review: read?.entry ?? null, github: value.source, service, content: contentSource,
         supportsFinish: read?.supportsFinish ?? false,
       };
+    }
+    const completed = new Map<string, InboxRow>();
+    const requestByKey = new Map(requests.map(request => [request.key, request]));
+    await mapWorkers([...groups.values()], 2, async group => {
+      if (!group.keys.length) return;
+      try {
+        const result = await readInbox(group.connection, group.keys);
+        for (const [key, value] of result) nextReviews.set(key, value);
+      } catch (error) {
+        for (const key of group.keys) nextServiceErrors.set(inboxKey(key), String(error));
+      }
+      const groupRows = await mapWorkers(group.keys, 2, key => buildRow(requestByKey.get(inboxKey(key))!));
+      if (!current() || fingerprint !== configIdentity(await deps.token(), deps.repos())) return;
+      if (!current()) return;
+      for (const row of groupRows) completed.set(inboxKey(row), row);
+      // One slow server cannot hold ready rows from another server off screen.
+      rows = orderInbox([...previous.values()].filter(row => !completed.has(inboxKey(row))).concat([...completed.values()]));
+      viewer = nextViewer;
+      repositories = nextSources;
+      publish();
     });
+    const nextRows = [...completed.values()];
     if (!current() || fingerprint !== configIdentity(await deps.token(), deps.repos())) return snapshot();
     if (!current()) return snapshot();
-    if (listed) lastList = Date.now();
+    if (listed) lastList = now();
     github = nextGit;
     reviews = nextReviews;
     content = nextContent;
@@ -267,7 +299,7 @@ export function createInboxCache(deps: InboxDeps) {
       const pr = github.get(inboxKey(key))?.pr;
       if (!repo || !pr) return;
       try {
-        const files = await filesFor(repo, pr);
+        const files = await withBackgroundGit(() => filesFor(repo, pr));
         if (current()) {
           content.set(inboxKey(key), { head: pr.headRefOid, base: pr.baseRefOid, files });
           while (content.size > 40) content.delete(content.keys().next().value!);
@@ -329,5 +361,5 @@ export function createInboxCache(deps: InboxDeps) {
     saveCandidates();
     publish();
   }
-  return { snapshot, refresh, verify, candidateKeys, invalidate, applyEntry };
+  return { snapshot, refresh, verify, candidateKeys, invalidate, applyEntry, subscribe };
 }

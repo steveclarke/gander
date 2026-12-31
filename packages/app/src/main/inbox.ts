@@ -36,10 +36,14 @@ export class Inbox {
   }
 
   async openCandidate({ scope, after }: InboxCandidateOptions = {}): Promise<{ key: InboxKey; view: PrView } | null> {
+    let publications = 0;
+    let finished = false;
+    let wake = () => {};
+    const unsubscribe = this.#cache.subscribe(() => { publications++; wake(); });
     const refreshing = this.refresh().catch(error => {
       console.warn("Inbox refresh failed", String(error));
       return this.snapshot();
-    });
+    }).finally(() => { finished = true; wake(); });
     const tried = new Set(after ? [inboxKey(after)] : []);
     const tryCandidates = async () => {
       const keys = await this.#cache.candidateKeys(scope);
@@ -47,7 +51,7 @@ export class Inbox {
       const previous = after && rows.find(row => inboxKey(row) === inboxKey(after));
       if (previous?.pr.stack) {
         const stack = previous.pr.stack;
-        const next = rows.filter(row => row.repoId === previous.repoId && row.needsYou && row.pr.stack?.id === stack.id
+        const next = rows.filter(row => row.repoId === previous.repoId && (!scope || row.repoId === scope) && row.needsYou && row.pr.stack?.id === stack.id
           && row.pr.stack.position > stack.position).sort((a, b) => a.pr.stack!.position - b.pr.stack!.position);
         keys.unshift(...next.map(({ repoId, prNumber }) => ({ repoId, prNumber })));
       }
@@ -64,11 +68,17 @@ export class Inbox {
       }
       return null;
     };
-    const cached = await tryCandidates();
-    if (cached) {
-      return cached;
+    try {
+      for (;;) {
+        const observed = publications;
+        const candidate = await tryCandidates();
+        if (candidate) return candidate;
+        if (finished) return null;
+        if (observed === publications) await new Promise<void>(resolve => { wake = resolve; });
+      }
+    } finally {
+      unsubscribe();
+      void refreshing;
     }
-    await refreshing;
-    return tryCandidates();
   }
 }

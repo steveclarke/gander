@@ -194,15 +194,51 @@ async function lookupOwnerNames(
   }
 }
 
-export async function listOpenPrs(repoId: string, token: string, fetchImpl: typeof fetch = fetch): Promise<PrSummary[]> {
+interface RestInboxPage { etag: string; prs: GhPr[] }
+interface RestInboxBudget { remaining: number; resetAt: number; retryAt: number; pages: Map<string, RestInboxPage> }
+const restInboxBudgets = new Map<string, RestInboxBudget>();
+
+function restInboxBudget(apiUrl: string, token: string): RestInboxBudget {
+  const key = `${apiUrl}|${createHash("sha256").update(token).digest("hex")}`;
+  const state = restInboxBudgets.get(key) ?? { remaining: Infinity, resetAt: 0, retryAt: 0, pages: new Map() };
+  restInboxBudgets.set(key, state);
+  return state;
+}
+
+export async function listOpenPrs(repoId: string, token: string, fetchImpl: typeof fetch = fetch, conditional = false): Promise<PrSummary[]> {
   const headers = githubHeaders(token);
   const apiUrl = githubApiUrl();
+  const budget = conditional ? restInboxBudget(apiUrl, token) : null;
   const all: GhPr[] = [];
   let page = 1;
   for (;;) {
-    const res = await fetchImpl(`${apiUrl}/repos/${repoId}/pulls?state=open&per_page=${PER_PAGE}&page=${page}`, { headers });
-    if (!res.ok) throw new Error(`GitHub API ${res.status} for ${repoId}: ${await res.text()}`);
-    const prs = (await res.json()) as GhPr[];
+    const url = `${apiUrl}/repos/${repoId}/pulls?state=open&per_page=${PER_PAGE}&page=${page}`;
+    const previous = budget?.pages.get(url);
+    if (budget && (Date.now() < budget.retryAt || budget.remaining < 1 && Date.now() < budget.resetAt)) {
+      throw new Error("GitHub REST rate limit: try again after the server reset.");
+    }
+    const res = await fetchImpl(url, {
+      headers: previous ? { ...headers, "If-None-Match": previous.etag } : headers,
+      ...(conditional ? { signal: AbortSignal.timeout(15_000) } : {}),
+    });
+    if (budget) {
+      const remaining = res.headers.get("x-ratelimit-remaining");
+      const reset = res.headers.get("x-ratelimit-reset");
+      if (remaining !== null) budget.remaining = Number(remaining);
+      if (reset !== null) budget.resetAt = Number(reset) * 1000;
+      const retryAfter = res.headers.get("retry-after");
+      if (retryAfter !== null) budget.retryAt = /^\d+$/.test(retryAfter)
+        ? Date.now() + Number(retryAfter) * 1000 : Date.parse(retryAfter);
+    }
+    let prs: GhPr[];
+    if (res.status === 304 && previous) prs = previous.prs;
+    else {
+      if (!res.ok) throw new Error(`GitHub API ${res.status} for ${repoId}: ${await res.text()}`);
+      prs = await res.json() as GhPr[];
+      const etag = res.headers.get("etag");
+      if (etag) budget?.pages.set(url, { etag, prs });
+      else budget?.pages.delete(url);
+    }
     all.push(...prs);
     if (prs.length < PER_PAGE) break;
     page += 1;

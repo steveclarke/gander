@@ -1,21 +1,10 @@
 import { type InboxEntry, type InboxRequest } from "@gander/shared";
+export { mapWorkers } from "./worker-pool.js";
 import { createServiceClient } from "./service-client.js";
 import type { InboxKey } from "../inbox.js";
 
 export interface InboxConnection { url: string; token: string }
 export interface InboxRead { entry: InboxEntry; supportsFinish: boolean; observedAt: number }
-
-export async function mapWorkers<T, R>(items: readonly T[], count: number, action: (item: T) => Promise<R>): Promise<R[]> {
-  const results: R[] = [];
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(count, items.length) }, async () => {
-    while (next < items.length) {
-      const index = next++;
-      results[index] = await action(items[index]!);
-    }
-  }));
-  return results;
-}
 
 export const inboxKey = ({ repoId, prNumber }: InboxKey): string => `${repoId}#${prNumber}`;
 
@@ -35,23 +24,6 @@ export async function readInbox(connection: InboxConnection, keys: readonly Inbo
   if (status.state === "unreachable" || status.state === "incompatible") throw new Error(status.reason);
   const supportsFinish = Number(status.serviceVersion.match(/^0\.11\.(\d+)/)?.[1]) >= 3;
   const results = new Map<string, InboxRead>();
-  if (!supportsFinish) {
-    const request = requestFor(keys);
-    const reviews = await mapWorkers(request.repositories, 4, async ({ repoId }) => client.listReviews(repoId));
-    const files = new Map(reviews.flat().map(review => [inboxKey(review), review.files]));
-    await mapWorkers(keys, 4, async key => {
-      const notes = await client.listNotes(key.repoId, key.prNumber);
-      const entry: InboxEntry = {
-        ...key, files: files.get(inboxKey(key)) ?? [], reviewVersion: 0,
-        handoffState: { revision: 0, handoff: null }, finish: null,
-        addressedNoteIds: notes.filter(n => n.state === "addressed").map(n => n.id),
-        inProgressNoteIds: notes.filter(n => n.state === "in_progress" && n.inProgressNote === null).map(n => n.id),
-        waitingNoteIds: notes.filter(n => n.state === "in_progress" && n.inProgressNote !== null).map(n => n.id),
-      };
-      results.set(inboxKey(key), { entry, supportsFinish, observedAt: Date.now() });
-    });
-    return results;
-  }
   let cursor = 0;
   while (cursor < keys.length) {
     const batch: InboxKey[] = [];
