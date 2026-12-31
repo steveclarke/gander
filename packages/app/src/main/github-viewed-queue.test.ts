@@ -167,7 +167,7 @@ describe("GitHub Viewed queue", () => {
     viewedQueue.stop();
   });
 
-  it("looks up an unavailable repository account once per round, including newly saved marks", async () => {
+  it("looks up an unavailable repository account once per round and wakes for new marks", async () => {
     let clock = 1000;
     const commandRepos: string[] = [];
     const credentials = createGithubTokenResolver(async (_file, _args, options) => {
@@ -191,20 +191,38 @@ describe("GitHub Viewed queue", () => {
 
     clock += 30_000;
     viewedQueue.enqueue(account, "PR_1", ["f.ts"], true, "alpha/project");
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(signIn).toHaveBeenCalledTimes(2);
-    expect(commandsForAlpha()).toBe(commandsPerRound);
-    viewedQueue.retryFailed();
     await vi.waitFor(() => expect(signIn).toHaveBeenCalledTimes(3));
     await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(signIn.mock.calls.at(-1)).toEqual(["alpha/project"]);
     expect(commandsForAlpha()).toBe(commandsPerRound * 2);
+    viewedQueue.retryFailed();
+    await vi.waitFor(() => expect(signIn).toHaveBeenCalledTimes(4));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(signIn.mock.calls.at(-1)).toEqual(["alpha/project"]);
+    expect(commandsForAlpha()).toBe(commandsPerRound * 3);
 
     clock += MAX_JOB_AGE_MS + 1;
     viewedQueue.enqueue(account, "PR_4", ["g.ts"], true, "beta/project");
     await vi.waitFor(() => expect(viewedQueue.status()).toEqual({ pending: 0, failed: 0, message: null }));
-    expect(signIn.mock.calls).toEqual([["alpha/project"], ["beta/project"], ["alpha/project"], ["beta/project"]]);
-    expect(commandsForAlpha()).toBe(commandsPerRound * 2);
+    expect(signIn.mock.calls).toEqual([["alpha/project"], ["beta/project"], ["alpha/project"], ["alpha/project"], ["beta/project"]]);
+    expect(commandsForAlpha()).toBe(commandsPerRound * 3);
+    viewedQueue.stop();
+  });
+
+  it.each(["refresh", "tick"] as const)("wakes a waiting account immediately after a successful %s", async (source) => {
+    let signedIn = false;
+    const sent: string[] = [];
+    const viewedQueue = queue({ send: async (job) => {
+      if (!signedIn) throw new GithubAccountMismatchError("Wrong account");
+      sent.push(job.path);
+    } });
+    viewedQueue.enqueue(account, "PR_1", ["a.ts", "b.ts"], true, "alpha/project");
+    viewedQueue.start();
+    await vi.waitFor(() => expect(JSON.parse(readFileSync(path, "utf8")).jobs.every((job: { state: string }) => job.state === "waiting_account")).toBe(true));
+    signedIn = true;
+    if (source === "refresh") viewedQueue.wakeAccount(account, "alpha/project");
+    else viewedQueue.enqueue(account, "PR_1", ["c.ts"], true, "alpha/project");
+    await vi.waitFor(() => expect(viewedQueue.status()).toEqual({ pending: 0, failed: 0, message: null }));
+    expect(sent).toEqual(source === "refresh" ? ["a.ts", "b.ts"] : ["a.ts", "b.ts", "c.ts"]);
     viewedQueue.stop();
   });
 

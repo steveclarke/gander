@@ -81,22 +81,29 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     accounts.set(key, account);
     return account;
   }
-  const activeAccounts = new Map<string, GithubAccount>();
+  const activeAccounts = new Map<string, { configToken?: string; account: GithubAccount }>();
   async function withReviewAccount<T>(repoId: string, operation: (token: string) => Promise<T>): Promise<T> {
-    return credentials.run(repoId, cfg.githubToken, async (token) => {
+    const configToken = cfg.githubToken;
+    return credentials.run(repoId, configToken, async (token) => {
       const account = await accountForToken(token);
       const result = await operation(token);
-      activeAccounts.set(repoId, account);
+      // A refresh may finish after Settings changes. Only its own configuration
+      // can make the account current or wake marks that belong to that account.
+      if (cfg.githubToken === configToken) {
+        activeAccounts.set(repoId, { configToken, account });
+        githubViewedQueue.wakeAccount(account, repoId);
+      }
       return result;
     });
   }
   async function withQueuedAccount<T>(job: { repoId?: string; account: GithubAccount }, operation: (token: string) => Promise<T>): Promise<T> {
     if (!job.repoId) throw new Error("Saved GitHub Viewed job has no repository");
     const repoId = job.repoId;
+    const configToken = cfg.githubToken;
     let mismatch: GithubAccountMismatchError | undefined;
     let matchedAccount = false;
     try {
-      return await credentials.run(repoId, cfg.githubToken, async (token) => {
+      return await credentials.run(repoId, configToken, async (token) => {
         const account = await accountForToken(token);
         if (account.apiUrl !== job.account.apiUrl || account.login !== job.account.login) {
           mismatch = new GithubAccountMismatchError(`Waiting for the GitHub account ${job.account.login} for ${repoId}`);
@@ -109,7 +116,10 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
       // A revoked source and a valid credential for a different account still mean
       // the intended account is unavailable. An actual refusal for the intended
       // account, or a transient credential outage, must retain its error instead.
-      if (mismatch && !matchedAccount && !isRetryableGithubError(error)) throw mismatch;
+      if (mismatch && !matchedAccount && !isRetryableGithubError(error)) {
+        if (cfg.githubToken !== configToken) return withQueuedAccount(job, operation);
+        throw mismatch;
+      }
       throw error;
     }
   }
@@ -162,18 +172,22 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     listPrs: (repoId) => withReviewAccount(repoId, (token) => listOpenPrs(repoId, token)),
     getPr: (repoId, number) => withReviewAccount(repoId, (token) => getPullRequest(repoId, number, token)),
     enqueueFilesViewed: async (pullRequestId, paths, viewed, repoId) => {
-      let account = activeAccounts.get(repoId);
-      if (!account) {
+      for (;;) {
+        const configToken = cfg.githubToken;
+        const known = activeAccounts.get(repoId);
         // Settings may have changed while the review stayed open. Resolve the
         // account for this PR before recording a durable mark under that account.
-        account = await withReviewAccount(repoId, async (token) => {
-          if (!(await pullRequestRepository(pullRequestId, token))) {
-            throw new GithubApiError(`Pull request is inaccessible for ${repoId}`, false, true);
-          }
-          return accountForToken(token);
-        });
+        const account = known && known.configToken === configToken ? known.account
+          : await withReviewAccount(repoId, async (token) => {
+            if (!(await pullRequestRepository(pullRequestId, token))) {
+              throw new GithubApiError(`Pull request is inaccessible for ${repoId}`, false, true);
+            }
+            return accountForToken(token);
+          });
+        if (cfg.githubToken !== configToken) continue;
+        githubViewedQueue.enqueue(account, pullRequestId, paths, viewed, repoId);
+        return;
       }
-      githubViewedQueue.enqueue(account, pullRequestId, paths, viewed, repoId);
     },
     repoUrl: (repoId) => requireRepo(repoId).url,
     machine: hostname(),

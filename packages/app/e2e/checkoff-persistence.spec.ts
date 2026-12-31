@@ -42,14 +42,19 @@ test("updates the local checkoff immediately and mirrors it to GitHub in the bac
 
 
 test("reviews repositories with independent credentials from a desktop environment", async ({ world }) => {
-  const first = await world.addRepository({ repoId: "alpha/project", title: "Alpha change" });
-  const second = await world.addRepository({ repoId: "beta/project", title: "Beta change" });
+  const first = await world.addRepository({ repoId: "alpha/alpha-project", title: "Alpha change" });
+  const second = await world.addRepository({ repoId: "beta/beta-project", title: "Beta change" });
   world.github.requireToken(first.repoId, "alpha-fixture");
   world.github.requireToken(second.repoId, "beta-fixture");
   const app = await world.launch({ repositoryCredentials: { [first.repoId]: "alpha-fixture", [second.repoId]: "beta-fixture" } });
   const review = new ReviewDriver(app.page);
   for (const repository of [first, second]) {
     await review.workbench.selectRepository(repository.repoId);
+    // Repository selection finishes by opening its local checkout. Wait for that
+    // operation before switching to Pull Requests, which would otherwise race it.
+    await expect(app.page.locator(".context-title strong")).toHaveText(repository.repoId.split("/")[1]!);
+    await expect(app.page.getByRole("complementary", { name: "Explorer" })).toBeVisible();
+    await expect(app.page.getByRole("button", { name: "Refresh local changes" })).toBeEnabled();
     await review.open(repository.title);
     await review.selectFile("a.rb");
     await review.addNote(`Review ${repository.title}`);
@@ -60,6 +65,9 @@ test("reviews repositories with independent credentials from a desktop environme
   const reopened = new ReviewDriver(app.page);
   for (const repository of [first, second]) {
     await reopened.workbench.selectRepository(repository.repoId);
+    await expect(app.page.locator(".context-title strong")).toHaveText(repository.repoId.split("/")[1]!);
+    await expect(app.page.getByRole("complementary", { name: "Explorer" })).toBeVisible();
+    await expect(app.page.getByRole("button", { name: "Refresh local changes" })).toBeEnabled();
     await reopened.open(repository.title);
     await reopened.expectProgress(1, 2);
     await reopened.openNotes();
@@ -68,25 +76,46 @@ test("reviews repositories with independent credentials from a desktop environme
 });
 
 
-test("queues the next tick in an open review when the Settings token is saved or cleared", async ({ world }) => {
-  const repository = await world.addRepository({ repoId: "alpha/checkoffs" });
-  world.github.requireToken(repository.repoId, "git-fixture", "git-reviewer");
-  const app = await world.launch({ repositoryCredentials: { [repository.repoId]: "git-fixture" } });
-  const review = new ReviewDriver(app.page);
-  await review.open(repository.title);
+for (const heldRefresh of [false, true]) {
+  test(`queues the next tick when the Settings token is saved or cleared (refresh held: ${heldRefresh})`, async ({ world }) => {
+    const repository = await world.addRepository({ repoId: "alpha/checkoffs" });
+    world.github.requireToken(repository.repoId, "git-fixture", "git-reviewer");
+    const app = await world.launch({ repositoryCredentials: { [repository.repoId]: "git-fixture" } });
+    const review = new ReviewDriver(app.page);
+    await review.open(repository.title);
 
-  // The Settings control uses this same preload IPC call. Keep the review open
-  // throughout so that the next tick cannot accidentally refresh its account.
-  const setToken = (token: string) => app.page.evaluate((value) =>
-    (window as unknown as { gander: GanderApi }).gander.setGithubToken(value), token);
-  world.github.requireToken(repository.repoId, "settings-fixture", "settings-reviewer");
-  expect(await setToken("settings-fixture")).toEqual({ ok: true, login: "settings-reviewer" });
-  await review.checkFile("a.rb");
-  await expect.poll(() => world.github.isViewed(repository.repoId, "a.rb")).toBe(true);
+    // Settings uses this same preload IPC call. Keep the review open throughout,
+    // optionally holding its previously authorized refresh across the change.
+    async function changeSignIn(token: string, fixtureToken: string, login: string) {
+      let release = () => {};
+      let entered = false;
+      if (heldRefresh) {
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        world.github.beforeDetails = () => { entered = true; return gate; };
+      }
+      try {
+        if (heldRefresh) {
+          await review.fetchOrigin();
+          await expect.poll(() => entered).toBe(true);
+        }
+        world.github.requireToken(repository.repoId, fixtureToken, login);
+        const result = await app.page.evaluate((value) =>
+          (window as unknown as { gander: GanderApi }).gander.setGithubToken(value), token);
+        expect(result).toEqual({ ok: true, login: token ? login : "" });
+      } finally {
+        world.github.beforeDetails = undefined;
+        release();
+      }
+      if (heldRefresh) await expect(app.page.getByRole("button", { name: "Fetch origin" })).toBeEnabled();
+    }
 
-  world.github.requireToken(repository.repoId, "git-fixture", "git-reviewer");
-  expect(await setToken("")).toEqual({ ok: true, login: "" });
-  await review.checkFile("b.rb");
-  await expect.poll(() => world.github.isViewed(repository.repoId, "b.rb")).toBe(true);
-  await review.expectProgress(2, 2);
-});
+    await changeSignIn("settings-fixture", "settings-fixture", "settings-reviewer");
+    await review.checkFile("a.rb");
+    await expect.poll(() => world.github.isViewed(repository.repoId, "a.rb")).toBe(true);
+
+    await changeSignIn("", "git-fixture", "git-reviewer");
+    await review.checkFile("b.rb");
+    await expect.poll(() => world.github.isViewed(repository.repoId, "b.rb")).toBe(true);
+    await review.expectProgress(2, 2);
+  });
+}

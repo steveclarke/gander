@@ -45,6 +45,8 @@ export const MAX_JOB_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface GithubViewedQueue {
   enqueue(account: GithubAccount, pullRequestId: string, paths: string[], viewed: boolean, repoId: string): void;
+  /** A successful review operation has confirmed this repository and account. */
+  wakeAccount(account: GithubAccount, repoId: string): void;
   start(): void;
   stop(): void;
   retryFailed(): void;
@@ -132,6 +134,19 @@ export function createGithubViewedQueue(deps: QueueDeps): GithubViewedQueue {
     const previousCount = jobs.length;
     jobs = jobs.filter((job) => job.state !== "waiting_account" || now() - job.createdAt <= MAX_JOB_AGE_MS);
     return jobs.length !== previousCount;
+  }
+
+  function wakeWaiting(account: GithubAccount, repoId: string): boolean {
+    let changed = expireWaiting();
+    for (const job of jobs) {
+      if (job.state !== "waiting_account" || job.repoId !== repoId || !sameAccount(job.account, account)) continue;
+      job.state = "pending";
+      job.attempts = 0;
+      job.nextAttemptAt = now();
+      job.error = null;
+      changed = true;
+    }
+    return changed;
   }
 
   function resetDeferred(): void {
@@ -246,17 +261,23 @@ export function createGithubViewedQueue(deps: QueueDeps): GithubViewedQueue {
 
   return {
     enqueue(account, pullRequestId, paths, viewed, repoId) {
-      const waiting = jobs.find((job) => job.state === "waiting_account" && sameRepositoryAccount(job, { account, repoId, pullRequestId }));
+      wakeWaiting(account, repoId);
       for (const path of paths) {
         jobs = jobs.filter((job) => !sameTarget(job, account, pullRequestId, path));
         jobs.push({
           account: { ...account }, repoId, pullRequestId, path, viewed,
           revision: ++revision, createdAt: now(), attempts: 0,
-          nextAttemptAt: waiting?.nextAttemptAt ?? now(), state: waiting ? "waiting_account" : "pending", error: null,
+          nextAttemptAt: now(), state: "pending", error: null,
         });
       }
       persist();
       schedule();
+    },
+    wakeAccount(account, repoId) {
+      if (wakeWaiting(account, repoId)) {
+        persist();
+        schedule();
+      }
     },
     start() {
       stopped = false;

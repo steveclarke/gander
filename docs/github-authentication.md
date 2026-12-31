@@ -76,8 +76,8 @@ entries store the repository, GitHub API base and account login. The worker
 resolves the repository credential when it sends and verifies the original
 account. Marks for another account wait quietly until that account is available,
 without blocking marks for other repositories. They retry as a repository/account
-group on launch, Settings changes, manual retry, or once an hour, and expire
-after a week. Older jobs without a repository
+group on launch, Settings changes, manual retry, a successful review refresh
+or new checkoff for that account, or once an hour. They expire after a week. Older jobs without a repository
 use their pull-request node ID to locate it under a matching account among
 registered repositories and persist the discovered repository before sending
 the mark.
