@@ -40,7 +40,7 @@ export interface GanderApi {
   listPrs(repoId: string): Promise<PrListItem[]>;
   inboxSnapshot(): Promise<InboxSnapshot>;
   refreshInbox(kind?: InboxRefresh): Promise<InboxSnapshot>;
-  openInboxCandidate(scope?: string): Promise<PrView | null>;
+  openInboxCandidate(scope?: string): Promise<{ key: InboxKey; view: PrView } | null>;
   openInboxPr(key: InboxKey): Promise<PrView>;
   onInboxChanged(listener: (snapshot: InboxSnapshot) => void): () => void;
   lastReview(): Promise<{ repoId: string; prNumber: number } | null>;
