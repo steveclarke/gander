@@ -13,7 +13,7 @@ import { z } from "zod";
  *
  * Not the app's release version: releases happen far more often than the contract moves.
  */
-export const SERVICE_VERSION = "0.11.2";
+export const SERVICE_VERSION = "0.11.3";
 
 export const FileStatusSchema = z.enum(["A", "M", "D", "R"]);
 export type FileStatus = z.infer<typeof FileStatusSchema>;
@@ -27,6 +27,52 @@ export const FileCheckoffSchema = z.object({
   machine: z.string().nullable(),
 });
 export type FileCheckoff = z.infer<typeof FileCheckoffSchema>;
+
+export const RepoIdSchema = z.string().regex(/^[^/\s\u0000-\u001f\u007f-\u009f]+\/[^/\s\u0000-\u001f\u007f-\u009f]+(?![\s\S])/);
+export const PrNumberSchema = z.number().int().positive();
+export const RevisionSchema = z.number().int().nonnegative();
+export const HeadShaSchema = z.string().regex(/^[0-9a-f]{40}(?![\s\S])/);
+const attribution = /^[^\s\u0000-\u001f\u007f-\u009f](?:[^\u0000-\u001f\u007f-\u009f]*[^\s\u0000-\u001f\u007f-\u009f])?(?![\s\S])/;
+export const PutHandoffSchema = z.strictObject({
+  expectedRevision: RevisionSchema,
+  headSha: HeadShaSchema,
+  by: z.string().min(1).max(128).regex(attribution),
+  message: z.string().min(1).max(280).regex(attribution).nullable(),
+});
+export type PutHandoff = z.infer<typeof PutHandoffSchema>;
+export const HandoffSchema = PutHandoffSchema.omit({ expectedRevision: true }).extend({
+  revision: RevisionSchema, at: z.iso.datetime({ precision: 3 }),
+});
+export const HandoffStateSchema = z.strictObject({ revision: RevisionSchema, handoff: HandoffSchema.nullable() });
+export type HandoffState = z.infer<typeof HandoffStateSchema>;
+export const FinishSchema = z.strictObject({
+  headSha: HeadShaSchema, baseSha: HeadShaSchema, handoffRevision: RevisionSchema.nullable(),
+  at: z.iso.datetime({ precision: 3 }),
+  files: z.array(FileCheckoffSchema.pick({ path: true, baseHash: true, headHash: true })),
+});
+export type Finish = z.infer<typeof FinishSchema>;
+export const PutFinishSchema = z.strictObject({
+  expectedReviewVersion: RevisionSchema, headSha: HeadShaSchema, baseSha: HeadShaSchema,
+  paths: z.array(FileCheckoffSchema.shape.path).max(10000),
+}).refine(({ paths }) => new Set(paths).size === paths.length, "Duplicate Finish paths");
+export type PutFinish = z.infer<typeof PutFinishSchema>;
+export const InboxRequestSchema = z.strictObject({ repositories: z.array(z.strictObject({
+  repoId: RepoIdSchema, prNumbers: z.array(PrNumberSchema).min(1).max(500),
+})).min(1).max(50) }).refine(({ repositories }) =>
+  repositories.reduce((n, repo) => n + repo.prNumbers.length, 0) <= 500 &&
+  new Set(repositories.map(repo => repo.repoId)).size === repositories.length &&
+  repositories.every(repo => new Set(repo.prNumbers).size === repo.prNumbers.length),
+  "Duplicate repository or PR number, or more than 500 PR numbers");
+export type InboxRequest = z.infer<typeof InboxRequestSchema>;
+export const InboxEntrySchema = z.strictObject({
+  repoId: RepoIdSchema, prNumber: PrNumberSchema, files: z.array(FileCheckoffSchema),
+  addressedNoteIds: z.array(PrNumberSchema), inProgressNoteIds: z.array(PrNumberSchema), waitingNoteIds: z.array(PrNumberSchema),
+  handoffState: HandoffStateSchema, finish: FinishSchema.nullable(), reviewVersion: RevisionSchema,
+});
+export type InboxEntry = z.infer<typeof InboxEntrySchema>;
+export const InboxResponseSchema = z.strictObject({ entries: z.array(InboxEntrySchema) });
+export const HandoffReviewSchema = PutHandoffSchema.extend({ repoId: RepoIdSchema, prNumber: PrNumberSchema });
+export const WithdrawHandoffSchema = z.strictObject({ repoId: RepoIdSchema, prNumber: PrNumberSchema, expectedRevision: RevisionSchema });
 
 export const ConditionalUncheckSchema = FileCheckoffSchema.extend({
   checked: z.literal(true),
