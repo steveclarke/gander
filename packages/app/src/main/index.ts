@@ -9,7 +9,7 @@ import { connectionIsFromEnvironment, loadConfig, saveConfig, type GanderConfig 
 import { parseOpenTarget } from "./cli.js";
 import { createGitEngine, type GitEngine } from "./git.js";
 import { checkGithubToken, getGithubAccount, getPullRequest, GithubApiError, pullRequestRepository, isPullRequestOpen, isRetryableGithubError, listOpenPrs, createGithubTokenResolver, setFileViewed } from "./github.js";
-import { createGithubViewedQueue, type GithubAccount, type GithubViewedQueue } from "./github-viewed-queue.js";
+import { createGithubViewedQueue, GithubAccountMismatchError, type GithubAccount, type GithubViewedQueue } from "./github-viewed-queue.js";
 import { startOpenServer } from "./open-socket.js";
 import { openEndpoint } from "./open-endpoint.mjs";
 import type { Reviewer, CheckoffResult } from "./review.js";
@@ -93,18 +93,32 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
   async function withQueuedAccount<T>(job: { repoId?: string; account: GithubAccount }, operation: (token: string) => Promise<T>): Promise<T> {
     if (!job.repoId) throw new Error("Saved GitHub Viewed job has no repository");
     const repoId = job.repoId;
-    return credentials.run(repoId, cfg.githubToken, async (token) => {
-      const account = await accountForToken(token);
-      if (account.apiUrl !== job.account.apiUrl || account.login !== job.account.login) {
-        throw new GithubApiError(`GitHub account ${account.login} does not match ${job.account.login} for ${repoId}`, false, true);
-      }
-      return operation(token);
-    }, job.account);
+    let mismatch: GithubAccountMismatchError | undefined;
+    let matchedAccount = false;
+    try {
+      return await credentials.run(repoId, cfg.githubToken, async (token) => {
+        const account = await accountForToken(token);
+        if (account.apiUrl !== job.account.apiUrl || account.login !== job.account.login) {
+          mismatch = new GithubAccountMismatchError(`Waiting for the GitHub account ${job.account.login} for ${repoId}`);
+          throw mismatch;
+        }
+        matchedAccount = true;
+        return operation(token);
+      }, job.account);
+    } catch (error) {
+      // A revoked source and a valid credential for a different account still mean
+      // the intended account is unavailable. An actual refusal for the intended
+      // account, or a transient credential outage, must retain its error instead.
+      if (mismatch && !matchedAccount && !isRetryableGithubError(error)) throw mismatch;
+      throw error;
+    }
   }
+
   async function resolveQueuedRepository(job: { pullRequestId: string; account: GithubAccount }): Promise<string> {
     // Old queues have only a global PR node ID. Search registered repositories with
     // their own credentials, requiring the original account and a visible PR node.
     let transient: unknown;
+    let mismatch: GithubAccountMismatchError | undefined;
     for (const { repoId } of cfg.repos) {
       try {
         return await withQueuedAccount({ ...job, repoId }, async (token) => {
@@ -112,9 +126,13 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
           if (!repository) throw new GithubApiError(`Saved PR is inaccessible using credentials for ${repoId}`, false, true);
           return repository;
         });
-      } catch (error) { if (isRetryableGithubError(error)) transient = error; }
+      } catch (error) {
+        if (isRetryableGithubError(error)) transient = error;
+        if (error instanceof GithubAccountMismatchError) mismatch = error;
+      }
     }
     if (transient) throw transient;
+    if (mismatch) throw mismatch;
     throw new Error("Could not locate the repository for a saved GitHub Viewed job. Restore its repository credentials and retry.");
   }
   const githubViewedQueue = createGithubViewedQueue({

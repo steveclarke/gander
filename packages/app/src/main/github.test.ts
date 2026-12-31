@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { homedir, tmpdir } from "node:os";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { execFile } from "node:child_process";
+import { GithubAccountMismatchError } from "./github-viewed-queue.js";
 import { GithubServer } from "../../e2e/fixtures/github-server.js";
 import { join } from "node:path";
 import { createGithubTokenResolver, GithubApiError, getGithubAccount, isPullRequestOpen, isRetryableGithubError, listOpenPrs, resolveGithubToken, setFileViewed } from "./github.js";
@@ -328,6 +329,23 @@ describe("resolveGithubToken", () => {
     expect(await credentials.run("alpha/project", "stale-settings", access)).toBe("ok");
     expect(attempts.slice(-3)).toEqual(["alpha-token", "stale-settings", "rotated-token"]);
     expect(execute).toHaveBeenCalledTimes(2);
+  });
+
+  it("preserves an account mismatch when no credential for that account is available", async () => {
+    const credentials = createGithubTokenResolver(async () => ({ stdout: "wrong-account-token" }));
+    await expect(credentials.run("alpha/project", "other-settings-token", async () => {
+      throw new GithubAccountMismatchError("Waiting for original account");
+    })).rejects.toBeInstanceOf(GithubAccountMismatchError);
+  });
+
+  it("reports a timeout as retryable if no other credential answers", async () => {
+    const credentials = createGithubTokenResolver(async (_file, _args, options) => {
+      if (options?.input) throw new GithubApiError("Credential command timed out", true);
+      throw new Error("gh unavailable");
+    });
+    const result = credentials.run("alpha/project", undefined, async () => "ok");
+    await expect(result).rejects.toThrow(/sign-in did not answer for alpha\/project/);
+    await expect(result).rejects.toSatisfy(isRetryableGithubError);
   });
 
   it("does not fall through an explicit environment override", async () => {

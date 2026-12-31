@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { PrSummary } from "@gander/shared";
 import { z } from "zod";
-import type { GithubAccount } from "./github-viewed-queue.js";
+import { GithubAccountMismatchError, type GithubAccount } from "./github-viewed-queue.js";
 import { windowsToolPaths } from "./windows-tools.js";
 
 interface CredentialOptions { env: NodeJS.ProcessEnv; input?: string }
@@ -12,7 +12,8 @@ type ExecFileFn = (file: string, args: readonly string[], options?: CredentialOp
 
 const runCredential: ExecFileFn = (file, args, options) => new Promise((resolve, reject) => {
   const child = execFile(file, args, { windowsHide: true, timeout: 5000, env: options?.env }, (error, stdout) => {
-    if (error) reject(new Error("Credential command failed"));
+    if (error?.killed) reject(new GithubApiError("GitHub sign-in command did not answer", true));
+    else if (error) reject(new Error("Credential command failed"));
     else resolve({ stdout });
   });
   child.stdin?.on("error", () => {});
@@ -304,6 +305,7 @@ export async function resolveGithubToken(
   preferred?: string,
 ): Promise<string> {
   const tried = new Set<string>();
+  let timedOut = false;
   async function tryToken(token: string): Promise<boolean> {
     if (tried.has(token)) return false;
     tried.add(token);
@@ -333,16 +335,17 @@ export async function resolveGithubToken(
         env, input: `protocol=https\nhost=github.com\npath=${repoId}.git\n\n`,
       });
       password = stdout.split(/\r?\n/).find((line) => line.startsWith("password="))?.slice(9);
-    } catch { /* no usable Git helper */ }
+    } catch (error) { timedOut ||= isRetryableGithubError(error); }
     if (password && await tryToken(password)) return password;
   }
   const ghPaths = process.platform === "win32" ? windowsToolPaths("gh", env) : GH_PATHS;
   for (const gh of ghPaths) {
     let token: string | undefined;
     try { token = (await execute(gh, ["auth", "token"], { env })).stdout.trim(); }
-    catch { /* not there, or not logged in */ }
+    catch (error) { timedOut ||= isRetryableGithubError(error); }
     if (token && await tryToken(token)) return token;
   }
+  if (timedOut) throw new GithubApiError(`GitHub sign-in did not answer for ${repoId}. Retry when the credential helper is available.`, true);
   throw new Error(message);
 }
 
@@ -356,20 +359,23 @@ export function createGithubTokenResolver(execute: ExecFileFn = runCredential) {
       const previous = preferred.get(key);
       let result: T;
       let rejection: GithubApiError | undefined;
+      let mismatch: GithubAccountMismatchError | undefined;
       try {
         const token = await resolveGithubToken(repoId, configToken, execute, async (candidate) => {
           try {
             result = await operation(candidate);
             return true;
           } catch (error) {
-            if (!(error instanceof GithubApiError) || !error.credentialRejected) throw error;
+            if (error instanceof GithubAccountMismatchError) mismatch = error;
+            else if (error instanceof GithubApiError && error.credentialRejected) rejection = error;
+            else throw error;
             if (preferred.get(key)?.token === candidate) preferred.delete(key);
-            rejection = error;
             return false;
           }
         }, previous?.configToken === configToken ? previous?.token : undefined);
         preferred.set(key, { configToken, token });
       } catch (error) {
+        if (mismatch && !(error instanceof GithubApiError) && !rejection) throw mismatch;
         if (rejection && !(error instanceof GithubApiError)) {
           throw new Error(`${(error as Error).message} ${rejection.message}`);
         }

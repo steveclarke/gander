@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MAX_JOB_AGE_MS, createGithubViewedQueue, type GithubAccount, type GithubViewedSyncStatus } from "./github-viewed-queue.js";
+import { MAX_JOB_AGE_MS, createGithubViewedQueue, GithubAccountMismatchError, type GithubAccount, type GithubViewedSyncStatus } from "./github-viewed-queue.js";
 
 const account: GithubAccount = { apiUrl: "https://api.github.com", login: "reviewer" };
 let dir: string;
@@ -127,7 +127,7 @@ describe("GitHub Viewed queue", () => {
     let current = other;
     const viewedQueue = queue({
       send: async (job) => {
-        if (job.account.login !== current.login) throw new Error("GitHub account mismatch");
+        if (job.account.login !== current.login) throw new GithubAccountMismatchError("GitHub account mismatch");
         calls.push(job.account.login);
       },
     });
@@ -136,10 +136,33 @@ describe("GitHub Viewed queue", () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(calls).toEqual([]);
 
-    await vi.waitFor(() => expect(viewedQueue.status().failed).toBe(1));
+    expect(viewedQueue.status()).toEqual({ pending: 1, failed: 0, message: null });
     current = account;
     viewedQueue.retryFailed();
     await vi.waitFor(() => expect(calls).toEqual(["reviewer"]));
+    viewedQueue.stop();
+  });
+
+  it("waits quietly for an account without spinning or holding up other repositories", async () => {
+    const attempts: string[] = [];
+    let signedIn = false;
+    const viewedQueue = queue({
+      send: async (job) => {
+        attempts.push(job.repoId!);
+        if (job.repoId === "alpha/project" && !signedIn) throw new GithubAccountMismatchError("Wrong account");
+      },
+    });
+    viewedQueue.enqueue(account, "PR_1", ["a.ts"], true, "alpha/project");
+    viewedQueue.enqueue(account, "PR_2", ["b.ts"], true, "beta/project");
+    viewedQueue.start();
+    await vi.waitFor(() => expect(attempts).toEqual(["alpha/project", "beta/project"]));
+    await vi.waitFor(() => expect(viewedQueue.status()).toEqual({ pending: 1, failed: 0, message: null }));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(attempts).toHaveLength(2);
+    signedIn = true;
+    viewedQueue.retryFailed();
+    await vi.waitFor(() => expect(viewedQueue.status().pending).toBe(0));
+    expect(attempts).toEqual(["alpha/project", "beta/project", "alpha/project"]);
     viewedQueue.stop();
   });
 

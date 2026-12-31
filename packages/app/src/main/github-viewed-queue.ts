@@ -7,6 +7,9 @@ export interface GithubAccount {
   login: string;
 }
 
+/** The original account is unavailable; preserve its mark until the reviewer signs in again. */
+export class GithubAccountMismatchError extends Error {}
+
 export interface GithubViewedSyncStatus {
   pending: number;
   failed: number;
@@ -26,7 +29,7 @@ const JobSchema = z.object({
   createdAt: z.number().int().nonnegative().optional(),
   attempts: z.number().int().nonnegative(),
   nextAttemptAt: z.number().int().nonnegative(),
-  state: z.enum(["pending", "failed"]),
+  state: z.enum(["pending", "waiting_account", "failed"]),
   error: z.string().nullable(),
 }).strict();
 const QueueFileSchema = z.object({ version: z.literal(1), jobs: z.array(JobSchema) }).strict();
@@ -37,6 +40,7 @@ type Job = z.infer<typeof JobSchema> & { createdAt: number };
  * the Gander review, which is already saved; a week-old mark GitHub still refuses is not
  * worth a permanent warning.
  */
+const ACCOUNT_WAIT_MS = 30_000;
 export const MAX_JOB_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface GithubViewedQueue {
@@ -100,7 +104,7 @@ export function createGithubViewedQueue(deps: QueueDeps): GithubViewedQueue {
   let stopped = true;
 
   function status(): GithubViewedSyncStatus {
-    const pending = jobs.filter((job) => job.state === "pending").length;
+    const pending = jobs.filter((job) => job.state !== "failed").length;
     const failures = jobs.filter((job) => job.state === "failed");
     const first = failures[0];
     return {
@@ -121,9 +125,9 @@ export function createGithubViewedQueue(deps: QueueDeps): GithubViewedQueue {
     publish();
   }
 
-  function resetFailed(): void {
+  function resetDeferred(): void {
     for (const job of jobs) {
-      if (job.state !== "failed") continue;
+      if (job.state === "pending") continue;
       job.state = "pending";
       job.attempts = 0;
       job.nextAttemptAt = now();
@@ -156,11 +160,11 @@ export function createGithubViewedQueue(deps: QueueDeps): GithubViewedQueue {
     running = true;
     let scheduleAfter: number | null = null;
     try {
-      if (!jobs.some((job) => job.state === "pending")) {
+      if (!jobs.some((job) => job.state !== "failed")) {
         publish();
         return;
       }
-      const candidates = jobs.filter((job) => job.state === "pending")
+      const candidates = jobs.filter((job) => job.state !== "failed")
         .sort((left, right) => left.nextAttemptAt - right.nextAttemptAt);
       const job = candidates[0];
       if (!job) return;
@@ -185,6 +189,17 @@ export function createGithubViewedQueue(deps: QueueDeps): GithubViewedQueue {
         persist();
         scheduleAfter = 0;
       } catch (error) {
+        if (error instanceof GithubAccountMismatchError) {
+          const current = jobs.find((candidate) => candidate.revision === snapshot.revision);
+          if (current) {
+            current.state = "waiting_account";
+            current.error = null;
+            current.nextAttemptAt = now() + ACCOUNT_WAIT_MS;
+            persist();
+          }
+          scheduleAfter = 0;
+          return;
+        }
         const drop = await abandoned(snapshot);
         const current = jobs.find((candidate) => sameTarget(candidate, snapshot.account, snapshot.pullRequestId, snapshot.path));
         if (!current || current.revision !== snapshot.revision) {
@@ -228,11 +243,10 @@ export function createGithubViewedQueue(deps: QueueDeps): GithubViewedQueue {
     },
     start() {
       stopped = false;
-      // Each launch gives failed marks one more try: the GitHub outage or credential
-      // problem behind them has often passed, and a mark that fails again is dropped
-      // once its pull request has closed or it has aged out.
-      if (jobs.some((job) => job.state === "failed")) {
-        resetFailed();
+      // Each launch gives failed marks and account-waiting marks another try,
+      // since the outage or sign-in behind them may have changed.
+      if (jobs.some((job) => job.state !== "pending")) {
+        resetDeferred();
         persist();
       } else {
         publish();
@@ -245,7 +259,7 @@ export function createGithubViewedQueue(deps: QueueDeps): GithubViewedQueue {
       timer = null;
     },
     retryFailed() {
-      resetFailed();
+      resetDeferred();
       persist();
       schedule();
     },
