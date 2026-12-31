@@ -18,6 +18,53 @@ async function firstChange(page: Page, index: number) {
   }), index), { intervals: [10, 20, 50], timeout: 30_000 }).toBe(true);
 }
 
+// Observe both surfaces from the same renderer clock. Sequential Playwright
+// requests after the editor appears include transport/scheduling time in the list
+// result, even when the list was already painted before the editor.
+async function launchMilestones(page: Page, started: number) {
+  return page.evaluate(started => new Promise<{ firstChange: number; list: number }>((resolve, reject) => {
+    let firstChange: number | undefined;
+    let list: number | undefined;
+    const deadline = Date.now() + 30_000;
+    const observe = () => {
+      const now = Date.now();
+      if (list === undefined && document.querySelectorAll(".inbox-row").length === 40) list = now - started;
+      if (firstChange === undefined && [...document.querySelectorAll(".view-line")].some(element => {
+        if (!element.textContent?.includes("firstChangedLine0")) return false;
+        const viewport = element.closest(".monaco-editor")?.getBoundingClientRect();
+        const line = element.getBoundingClientRect();
+        return !!viewport && line.top >= viewport.top && line.bottom <= viewport.bottom && line.height > 0;
+      })) firstChange = now - started;
+      if (firstChange !== undefined && list !== undefined) resolve({ firstChange, list });
+      else if (now >= deadline) reject(new Error("The first review or the full inbox never appeared."));
+      else setTimeout(observe, 10);
+    };
+    observe();
+  }), started);
+}
+
+type InsideTiming = {
+  launch: { firstChange: number | null; list: number | null };
+  action: { kind: "click" | "finish"; key: string; start: number; firstChange: number | null; unlock: number | null } | null;
+};
+const readTiming = (page: Page) => page.evaluate(() => (window as unknown as { ganderE2eTiming(): InsideTiming }).ganderE2eTiming());
+async function insideLaunch(page: Page) {
+  let result: InsideTiming["launch"];
+  await expect.poll(async () => {
+    result = (await readTiming(page)).launch;
+    return result.firstChange !== null && result.list !== null;
+  }, { intervals: [10, 20, 50], timeout: 30_000 }).toBe(true);
+  return { firstChange: result!.firstChange!, list: result!.list! };
+}
+async function insideAction(page: Page, kind: "click" | "finish", key: string, paint: boolean, unlock: boolean) {
+  let result: InsideTiming["action"];
+  await expect.poll(async () => {
+    result = (await readTiming(page)).action;
+    return result?.kind === kind && result.key === key && (!paint || result.firstChange !== null) && (!unlock || result.unlock !== null);
+  }, { intervals: [10, 20, 50], timeout: 30_000 }).toBe(true);
+  return result!;
+}
+
 test("real network inbox launch, prepared clicks, revisits and Finish", async ({ world }, testInfo) => {
   test.setTimeout(600_000);
   const titles: string[] = [];
@@ -37,29 +84,37 @@ test("real network inbox launch, prepared clicks, revisits and Finish", async ({
   trace("speed.launch.start");
   let app = await world.launch();
   let page = app.page;
+  // Inside timings exclude Playwright attachment, input transport and screenshot-tracing overhead; outside elapsed times remain alongside them.
+  const outsideFirstLaunch = await launchMilestones(page, started);
+  const firstLaunch = await insideLaunch(page);
   await expect(page.locator(".context-title")).toContainText(titles[0]!);
-  await firstChange(page, 0);
-  const launch = [Date.now() - started];
-  trace("speed.launch.firstChange", { ms: launch[0] });
-  await expect.poll(() => page.evaluate(async () => (await (window as unknown as { gander: GanderApi }).gander.inboxSnapshot()).rows.length), { timeout: 60_000 }).toBe(40);
-  await expect.poll(() => page.locator(".inbox-row").count(), { intervals: [10, 20, 50] }).toBe(40);
-  const list = [Date.now() - started];
-  trace("speed.launch.list", { ms: list[0] });
+  const launch = [firstLaunch.firstChange];
+  const list = [firstLaunch.list];
+  const outside = { launch: [outsideFirstLaunch.firstChange], list: [outsideFirstLaunch.list], files: [] as number[], unlock: [] as number[], revisitFiles: [] as number[], revisitUnlock: [] as number[], finish: [] as number[] };
+  trace("speed.launch.firstChange", { ms: launch[0], outsideMs: outside.launch[0] });
+  trace("speed.launch.list", { ms: list[0], outsideMs: outside.list[0] });
+  expect(await page.evaluate(async () => (await (window as unknown as { gander: GanderApi }).gander.inboxSnapshot()).rows.length)).toBe(40);
   const files: number[] = [], unlock: number[] = [], revisitFiles: number[] = [], revisitUnlock: number[] = [], finish: number[] = [];
   const open = async (index: number, timings: number[], unlocks: number[], number = 1) => {
     await expect.poll(() => app.prepared(`example/speed-${index}`, number), { timeout: 60_000 }).toBe(true);
     await new ReviewDriver(page).workbench.openPullRequests();
-    const row = page.locator(`[data-inbox-key='${JSON.stringify([`example/speed-${index}`, number])}']`);
+    const key = JSON.stringify([`example/speed-${index}`, number]);
+    const row = page.locator(`[data-inbox-key='${key}']`);
     started = Date.now();
     trace("speed.click.start", { index, number });
     await row.click();
     await expect.poll(() => row.getAttribute("aria-selected"), { intervals: [10, 20, 50] }).toBe("true");
     await firstChange(page, index);
-    timings.push(Date.now() - started);
-    trace("speed.click.firstChange", { index, ms: timings.at(-1) });
+    const outsidePaint = Date.now() - started;
     await expect.poll(() => page.getByRole("button", { name: "Add note (N)" }).isEnabled(), { intervals: [10, 20, 50], timeout: 30_000 }).toBe(true);
-    unlocks.push(Date.now() - started);
-    trace("speed.click.unlocked", { index, ms: unlocks.at(-1) });
+    const outsideUnlock = Date.now() - started;
+    const timing = await insideAction(page, "click", key, true, true);
+    timings.push(timing.firstChange!);
+    unlocks.push(timing.unlock!);
+    if (timings === files) { outside.files.push(outsidePaint); outside.unlock.push(outsideUnlock); }
+    if (timings === revisitFiles) { outside.revisitFiles.push(outsidePaint); outside.revisitUnlock.push(outsideUnlock); }
+    trace("speed.click.firstChange", { index, ms: timing.firstChange, outsideMs: outsidePaint, insideStartedAt: timing.start });
+    trace("speed.click.unlocked", { index, ms: timing.unlock, outsideMs: outsideUnlock });
   };
   const selections = [...Array.from({ length: 11 }, (_, i) => [i + 1, 1] as const), ...Array.from({ length: 9 }, (_, i) => [i, 2] as const)];
   for (const [index, number] of selections) await open(index, files, unlock, number);
@@ -79,13 +134,16 @@ test("real network inbox launch, prepared clicks, revisits and Finish", async ({
     trace("speed.launch.start", { run });
     app = await world.launch();
     page = app.page;
-    await firstChange(page, 0);
-    launch.push(Date.now() - started);
-    trace("speed.launch.firstChange", { run, ms: launch.at(-1) });
+    const outsideMilestones = await launchMilestones(page, started);
+    const milestones = await insideLaunch(page);
+    launch.push(milestones.firstChange);
+    list.push(milestones.list);
+    outside.launch.push(outsideMilestones.firstChange);
+    outside.list.push(outsideMilestones.list);
+    trace("speed.launch.firstChange", { run, ms: milestones.firstChange, outsideMs: outsideMilestones.firstChange });
+    trace("speed.launch.list", { run, ms: milestones.list, outsideMs: outsideMilestones.list });
     const count = await page.evaluate(async () => (await (window as unknown as { gander: GanderApi }).gander.inboxSnapshot()).rows.length);
     expect(count).toBe(40);
-    await expect.poll(() => page.locator(".inbox-row").count(), { intervals: [10, 20, 50] }).toBe(40);
-    list.push(Date.now() - started);
   }
   await expect.poll(() => app.prepared("example/speed-1", 1), { timeout: 60_000 }).toBe(true);
   await expect(page.getByRole("button", { name: "Add note (N)" })).toBeEnabled();
@@ -95,8 +153,10 @@ test("real network inbox launch, prepared clicks, revisits and Finish", async ({
   trace("speed.finish.start");
   await page.keyboard.press("f");
   await firstChange(page, 1);
-  finish.push(Date.now() - started);
-  trace("speed.finish.firstChange", { ms: finish[0] });
+  outside.finish.push(Date.now() - started);
+  const initialFinish = await insideAction(page, "finish", JSON.stringify(["example/speed-0", 1]), true, false);
+  finish.push(initialFinish.firstChange!);
+  trace("speed.finish.firstChange", { ms: finish[0], outsideMs: outside.finish[0], insideStartedAt: initialFinish.start });
   for (let run = 1; run < 20; run++) {
     await expect(page.getByRole("button", { name: "Add note (N)" })).toBeEnabled({ timeout: 30_000 });
     const selected = await page.locator(".inbox-row.selected").getAttribute("data-inbox-key");
@@ -113,8 +173,10 @@ test("real network inbox launch, prepared clicks, revisits and Finish", async ({
     await expect.poll(() => page.locator(".inbox-row.selected").getAttribute("data-inbox-key"), { intervals: [10, 20, 50] }).not.toBe(selected);
     const next = JSON.parse((await page.locator(".inbox-row.selected").getAttribute("data-inbox-key"))!) as [string, number];
     await firstChange(page, Number(next[0].split("-").at(-1)));
-    finish.push(Date.now() - started);
-    trace("speed.finish.firstChange", { run, ms: finish.at(-1) });
+    outside.finish.push(Date.now() - started);
+    const timing = await insideAction(page, "finish", selected!, true, false);
+    finish.push(timing.firstChange!);
+    trace("speed.finish.firstChange", { run, ms: finish.at(-1), outsideMs: outside.finish.at(-1), insideStartedAt: timing.start });
   }
   await expect(page.getByRole("button", { name: "Add note (N)" })).toBeEnabled({ timeout: 30_000 });
   const response = await fetch(`${world.serviceUrl}/api/inbox`, { method: "POST", headers: { Authorization: `Bearer ${world.serviceToken}`, "Content-Type": "application/json" }, body: JSON.stringify({ repositories: Array.from({ length: 12 }, (_, index) => ({ repoId: `example/speed-${index}`, prNumbers: index < 4 ? [1, 2, 3, 4] : [1, 2, 3] })) }) });
@@ -122,12 +184,13 @@ test("real network inbox launch, prepared clicks, revisits and Finish", async ({
   expect(entries.filter(entry => entry.finish)).toHaveLength(20);
   const samples = { launch, list, files, unlock, revisitFiles, revisitUnlock, finish };
   const results = Object.fromEntries(Object.entries(samples).map(([key, values]) => [key, p95(values)]));
-  await writeFile(testInfo.outputPath("real-speed.json"), JSON.stringify({ samples, p95: results, residentMb }, null, 2));
-  trace("speed.summary", { ...results, residentMb });
+  await writeFile(testInfo.outputPath("real-speed.json"), JSON.stringify({ samples, outside, p95: results, outsideP95: Object.fromEntries(Object.entries(outside).map(([key, values]) => [key, p95(values)])), residentMb }, null, 2));
+  trace("speed.summary", { ...results, residentMb, outsideP95: Object.fromEntries(Object.entries(outside).map(([key, values]) => [key, p95(values)])) });
   expect(launch[0]).toBeLessThanOrEqual(2000);
   expect(residentMb).toBeLessThanOrEqual(1000);
   expect.soft(results.launch).toBeLessThanOrEqual(2000);
   expect.soft(results.list).toBeLessThanOrEqual(results.launch! + 100);
+  expect.soft(p95(list.map((time, index) => time - launch[index]!))).toBeLessThanOrEqual(100);
   expect.soft(results.files).toBeLessThanOrEqual(200);
   expect.soft(results.revisitFiles).toBeLessThanOrEqual(200);
   expect.soft(results.unlock).toBeLessThanOrEqual(1500);
@@ -188,3 +251,40 @@ for (const action of ["switch", "refuse", "quit"] as const) {
     } finally { held.release(); }
   });
 }
+
+
+test("legacy work service opens a prepared PR without downloading its large review history", async ({ world }, testInfo) => {
+  test.setTimeout(180_000);
+  const first = await world.addRepository({ repoId: "example/first-review", title: "First review" });
+  const large = await world.addRepository({ repoId: "example/large-history", title: "Large work review" });
+  for (const [index, repo] of [first, large].entries()) {
+    world.github.updatePullRequest(repo.repoId, { number: 1, title: repo.title, headSha: repo.headSha, baseSha: repo.baseSha, requestedReviewers: ["e2e-reviewer"], updatedAt: `2026-01-0${index + 1}T00:00:00Z` });
+  }
+  for (let number = 2; number < 40; number++) {
+    await first.checkout.git(["update-ref", `refs/pull/${number}/head`, first.headSha]);
+    world.github.addPullRequest(first.repoId, { number, title: `Additional review ${number}`, headSha: first.headSha, baseSha: first.baseSha, requestedReviewers: ["e2e-reviewer"], updatedAt: "2026-03-01T00:00:00Z" });
+  }
+  world.seedLargeReviewHistory(large.repoId);
+  await world.useRealNetworkDelays("0.11.2");
+  const app = await world.launch();
+  const page = app.page;
+  const review = new ReviewDriver(page);
+  await expect(page.locator(".inbox-row")).toHaveCount(40, { timeout: 30_000 });
+  await expect.poll(() => app.prepared(large.repoId, 1), { timeout: 30_000 }).toBe(true);
+  const samples: number[] = [], outsideSamples: number[] = [];
+  for (let run = 0; run < 3; run++) {
+    await review.open(first.title);
+    await review.workbench.openPullRequests();
+    const row = review.pullRequest(large.title);
+    const started = Date.now();
+    await row.click();
+    await expect.poll(() => page.getByRole("button", { name: "Add note (N)" }).isEnabled(), { intervals: [10, 20, 50], timeout: 30_000 }).toBe(true);
+    outsideSamples.push(Date.now() - started);
+    const timing = await insideAction(page, "click", JSON.stringify([large.repoId, 1]), false, true);
+    samples.push(timing.unlock!);
+  }
+  const residentMb = await app.residentMemoryMb();
+  trace("legacy.summary", { samples, outsideSamples, p95: p95(samples), outsideP95: p95(outsideSamples), residentMb });
+  await writeFile(testInfo.outputPath("legacy-speed.json"), JSON.stringify({ samples, outsideSamples, p95: p95(samples), outsideP95: p95(outsideSamples), residentMb }, null, 2));
+  expect(p95(samples)).toBeLessThanOrEqual(1500);
+});

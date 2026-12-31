@@ -31,7 +31,7 @@ export class GanderApplication {
       timeout: 30_000,
     });
     this.captureProcessOutput(this.electronApp);
-    await this.electronApp.context().tracing.start({ screenshots: true, snapshots: true });
+    if (!this.environment.GANDER_E2E_TIMING) await this.electronApp.context().tracing.start({ screenshots: true, snapshots: true });
     this.currentPage = await this.electronApp.firstWindow();
     await this.currentPage.getByRole("button", { name: "Editor settings" }).waitFor();
     if (this.environment.GANDER_E2E === "1" && await this.isVisible()) {
@@ -95,17 +95,16 @@ export class GanderApplication {
           contentType: "image/png",
         });
       }
-      const tracePath = this.testInfo.outputPath("trace.zip");
-      await app.context().tracing.stop({ path: tracePath });
-      await this.testInfo.attach("trace.zip", {
-        path: tracePath,
-        contentType: "application/zip",
-      });
+      if (!this.environment.GANDER_E2E_TIMING) {
+        const tracePath = this.testInfo.outputPath("trace.zip");
+        await app.context().tracing.stop({ path: tracePath });
+        await this.testInfo.attach("trace.zip", { path: tracePath, contentType: "application/zip" });
+      }
       await this.testInfo.attach("electron-output.txt", {
         body: Buffer.from(this.output.join(""), "utf8"),
         contentType: "text/plain",
       });
-    } else {
+    } else if (!this.environment.GANDER_E2E_TIMING) {
       await app.context().tracing.stop();
     }
     await app.close();

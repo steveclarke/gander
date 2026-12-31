@@ -3,10 +3,10 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import type { ChangedFile, PrSummary, PrView, RepoEntry } from "@gander/shared";
 import type { InboxKey, InboxRefresh, InboxRow, InboxSnapshot, InboxSource } from "../inbox.js";
-import { getInboxPr, listInboxPrs, listOpenPrs, githubApiUrl, InboxGithubPrSchema, type GithubInboxPr } from "./github.js";
+import { getInboxPr, getPullRequest, getGithubAccount, listInboxPrs, listOpenPrs, githubApiUrl, InboxGithubPrSchema, type GithubInboxPr } from "./github.js";
 import type { ServiceClient } from "./service-client.js";
 import type { GitEngine } from "./git.js";
-import { inboxContent, type PreparedInboxContent } from "./inbox-content.js";
+import { inboxContent, type InboxRevision, type PreparedInboxContent } from "./inbox-content.js";
 import { deriveInboxEntry } from "./inbox-eligibility.js";
 import { orderInbox } from "./inbox-order.js";
 import { inboxKey, mapWorkers, readInbox, type InboxConnection, type InboxRead } from "./inbox-service.js";
@@ -172,9 +172,9 @@ export function createInboxCache(deps: InboxDeps) {
     return keys;
   }
 
-  const preparedKey = (repo: RepoEntry, pr: GithubInboxPr) => JSON.stringify([repo.repoId, repo.url, pr.headRefOid, pr.baseRefOid]);
+  const preparedKey = (repo: RepoEntry, pr: InboxRevision) => JSON.stringify([repo.repoId, repo.url, pr.headRefOid, pr.baseRefOid]);
 
-  async function filesFor(repo: RepoEntry, pr: GithubInboxPr, background = false): Promise<PreparedInboxContent> {
+  async function filesFor(repo: RepoEntry, pr: InboxRevision, background = false): Promise<PreparedInboxContent> {
     const key = inboxKey({ repoId: repo.repoId, prNumber: pr.number });
     // A commit pair identifies its immutable blobs and merge base irrespective of which
     // pull-request ref supplied those objects. Repo identity still scopes the clone.
@@ -391,7 +391,7 @@ export function createInboxCache(deps: InboxDeps) {
     await mapWorkers([...groups.values()], 2, async group => {
       if (!group.keys.length) return;
       try {
-        const result = await readInbox(group.connection, group.keys);
+        const result = await readInbox(group.connection, group.keys, undefined, true);
         for (const [key, value] of result) nextReviews.set(key, value);
       } catch (error) {
         for (const key of group.keys) nextServiceErrors.set(inboxKey(key), String(error));
@@ -495,47 +495,59 @@ export function createInboxCache(deps: InboxDeps) {
     return { pr, files, notes: [], reviewHeadSha: prepared.headSha, serviceStateFresh: false };
   }
 
-  async function verify(key: InboxKey, eligibleOnly: boolean): Promise<{ pr: GithubInboxPr; eligible: boolean; summary: PrSummary; viewer: string; prepared?: PreparedInboxContent; stackPrs?: PrSummary[] } | null> {
+  async function verify(key: InboxKey, eligibleOnly: boolean): Promise<{ summary: PrSummary; closedAs?: "merged" | "closed"; viewer: string; prepared?: PreparedInboxContent; stackPrs?: PrSummary[] } | null> {
     const token = await deps.token();
     const repos = deps.repos();
     const repo = repos.find(repo => repo.repoId === key.repoId);
     if (!repo) return null;
     const fingerprint = configIdentity(token, repos);
     finishTrace("verify.live.start", inboxKey(key));
-    const known = enrichmentByKey.get(inboxKey(key));
-    const sharedStackRead = !known && enrichmentRequests.has(JSON.stringify([key.repoId, token]));
-    const stackRead = !known || known.stack ? readStackMetadata(key.repoId, token, !!known?.stack).then(value => ({ value }), error => ({ error })) : undefined;
-    const [live, reads, stack] = await Promise.all([getInboxPr(key.repoId, key.prNumber, token), readInbox(deps.connection(key.repoId), [key], deps.serviceClient?.(key.repoId)).then(value => ({ value }), error => ({ error })), stackRead]);
+    const row = rows.find(row => inboxKey(row) === inboxKey(key));
+    const known = identity === fingerprint ? row?.pr : undefined;
+    // REST is authoritative for stack membership. An automatic candidate also needs
+    // GraphQL's complete reviewer requests; its fresh stack listing runs alongside it.
+    const detailsRead = eligibleOnly ? (async () => {
+      const [live, stackPrs] = await Promise.all([getInboxPr(key.repoId, key.prNumber, token), readStackMetadata(key.repoId, token, true)]);
+      const closedAs = live.pr.state === "OPEN" ? undefined : live.pr.state === "MERGED" ? "merged" as const : "closed" as const;
+      if (closedAs) return { summary: summary(live.pr), closedAs, viewer: live.viewer, live: live.pr, stackPrs };
+      const metadata = stackPrs.find(pr => pr.number === key.prNumber);
+      if (!metadata || metadata.headSha !== live.pr.headRefOid || metadata.baseSha !== live.pr.baseRefOid || metadata.baseRef !== live.pr.baseRefName) {
+        throw new Error("The pull request changed while checking its stack. Try again.");
+      }
+      return { summary: summary(live.pr, metadata), viewer: live.viewer, live: live.pr, stackPrs, closedAs };
+    })() : (async () => {
+      const [details, account, stackPrs] = await Promise.all([
+        getPullRequest(key.repoId, key.prNumber, token),
+        identity === fingerprint && viewer ? Promise.resolve({ login: viewer }) : getGithubAccount(token),
+        known?.stack ? readStackMetadata(key.repoId, token, true) : undefined,
+      ]);
+      // A remembered owner name is display metadata only. Never inherit its stack.
+      const display = { ...details.pr, owner: known?.owner?.login === details.pr.owner?.login ? known?.owner ?? null : details.pr.owner };
+      const siblings = stackPrs?.some(pr => pr.number === key.prNumber && pr.headSha === display.headSha && pr.stack?.id === display.stack?.id && pr.stack?.position === display.stack?.position && pr.stack?.size === display.stack?.size) ? stackPrs : undefined;
+      return { summary: display, viewer: account.login, live: undefined, stackPrs: siblings, closedAs: details.closedAs };
+    })();
+    const [details, reads] = await Promise.all([
+      detailsRead,
+      readInbox(deps.connection(key.repoId), [key], deps.serviceClient?.(key.repoId)).then(value => ({ value }), error => ({ error })),
+    ]);
     finishTrace("verify.live.end", inboxKey(key));
-    const stackPrs = stack && "value" in stack ? stack.value : undefined;
-    const metadata = stackPrs?.find(pr => pr.number === key.prNumber && pr.headSha === live.pr.headRefOid) ?? known;
-    const display = summary(live.pr, metadata);
-    if (stack && "error" in stack && !known) console.warn("Could not enrich the selected PR stack metadata", String(stack.error));
-    if (live.pr.state !== "OPEN") {
-      if (eligibleOnly || fingerprint !== configIdentity(await deps.token(), deps.repos())) return null;
-      return { pr: live.pr, eligible: false, summary: display, viewer: live.viewer };
-    }
-    if (stack && "error" in stack && known?.stack) throw stack.error;
+    const { summary: display, closedAs, live, stackPrs } = details;
+    if (fingerprint !== configIdentity(await deps.token(), deps.repos())) return null;
+    if (closedAs) return eligibleOnly ? null : { summary: display, closedAs, viewer: details.viewer };
     if ("error" in reads) throw reads.error;
     const review = reads.value.get(inboxKey(key));
     if (!review) return null;
-    const prepared = await filesFor(repo, live.pr);
+    const prepared = await filesFor(repo, { number: key.prNumber, headRefOid: display.headSha, baseRefOid: display.baseSha, baseRefName: display.baseRef });
     if (fingerprint !== configIdentity(await deps.token(), deps.repos())) return null;
-    const eligibility = classify(live.pr, live.viewer, review, prepared.files);
-    const row = rows.find(row => inboxKey(row) === inboxKey(key));
-    // A saved list can be visible long before its bulk refresh finishes. Publish the
-    // targeted review version and handoff before the verified view unlocks Finish.
-    if (row && row.pr.headSha === live.pr.headRefOid && row.pr.baseSha === live.pr.baseRefOid &&
+    if (row && row.pr.headSha === display.headSha && row.pr.baseSha === display.baseSha &&
       (row.review?.reviewVersion ?? 0) <= review.entry.reviewVersion) {
       reviews.set(inboxKey(key), review);
-      // A click completing must not move the rows in a list the reviewer has since
-      // reopened. The bulk refresh owns their classification and ordering.
+      // Keep the reopened list stationary; the bulk refresh owns classification.
       rows = rows.map(current => current === row ? { ...row, review: review.entry, supportsFinish: review.supportsFinish } : current);
       publish();
     }
-    const eligible = eligibility.needsYou === true;
-    if (eligibleOnly && !eligible) return null;
-    return { pr: live.pr, eligible, summary: display, viewer: live.viewer, prepared, stackPrs: sharedStackRead ? undefined : stackPrs };
+    if (eligibleOnly && (!live || !classify(live, details.viewer, review, prepared.files).needsYou)) return null;
+    return { summary: display, viewer: details.viewer, prepared, stackPrs };
   }
 
   async function candidateKeys(scope?: string, after?: InboxKey): Promise<InboxKey[]> {

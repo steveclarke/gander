@@ -33,9 +33,9 @@ export class Inbox {
     // Opening records context and can reconcile stale ticks. The next candidate may
     // be read and checked speculatively, but these writes wait for Finish to commit.
     if (approved) await approved;
-    if (verified.pr.state !== "OPEN") return this.deps.terminal?.(key, verified.summary, verified.pr.state === "MERGED" ? "merged" : "closed") ?? null;
-    const view = await this.deps.open(key, { headSha: verified.pr.headRefOid, baseSha: verified.pr.baseRefOid }, verified.prepared, verified.summary, verified.viewer, verified.stackPrs);
-    if (view.serviceStateFresh === false || view.pr.headSha !== verified.pr.headRefOid || view.pr.baseSha !== verified.pr.baseRefOid || view.reviewHeadSha !== verified.pr.headRefOid)
+    if (verified.closedAs) return this.deps.terminal?.(key, verified.summary, verified.closedAs) ?? null;
+    const view = await this.deps.open(key, { headSha: verified.summary.headSha, baseSha: verified.summary.baseSha }, verified.prepared, verified.summary, verified.viewer, verified.stackPrs);
+    if (view.serviceStateFresh === false || view.pr.headSha !== verified.summary.headSha || view.pr.baseSha !== verified.summary.baseSha || view.reviewHeadSha !== verified.summary.headSha)
       throw new Error("The pull request changed during verification. Try again.");
     if (eligibleOnly && view.pr.draft) return null;
     return view;

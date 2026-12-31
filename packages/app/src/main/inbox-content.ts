@@ -4,6 +4,8 @@ import type { GitEngine, KnownShas } from "./git.js";
 import type { GithubInboxPr } from "./github.js";
 
 /** Only immutable Git-derived data is prepared ahead of reviewing a candidate. */
+export type InboxRevision = Pick<GithubInboxPr, "number" | "headRefOid" | "baseRefOid" | "baseRefName">;
+
 export interface PreparedInboxContent extends KnownShas {
   repoId: string;
   clone: string;
@@ -31,7 +33,7 @@ export async function readReviewFiles(git: GitEngine, clone: string, mergeBase: 
 }
 
 /** Preparing immutable git objects and reading hashes has no authored-state side effects. */
-export async function inboxContent(git: GitEngine, repoId: string, url: string, pr: GithubInboxPr): Promise<PreparedInboxContent> {
+export async function inboxContent(git: GitEngine, repoId: string, url: string, pr: InboxRevision): Promise<PreparedInboxContent> {
   const key = `${repoId}#${pr.number}`;
   const headSha = pr.headRefOid;
   const baseSha = pr.baseRefOid;

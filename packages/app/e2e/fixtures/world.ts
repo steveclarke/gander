@@ -140,13 +140,26 @@ export class GanderWorld {
   private serviceDelay = 0;
   beforeFinishWrite?: () => void | Promise<void>;
   private gitRemoteDelay = 0;
+  private largeHistoryRepo: string | null = null;
+  private timingMode: "speed" | "legacy" | null = null;
 
-  async useRealNetworkDelays(): Promise<void> {
+  seedLargeReviewHistory(repoId: string): void {
+    this.largeHistoryRepo = repoId;
+    for (let number = 100; number < 420; number++) {
+      this.storage.putFileStates(repoId, number, Array.from({ length: 240 }, (_, index) => ({
+        path: `packages/application/src/history-${number}/nested/folder-${index}/reviewed-file.ts`, checked: true as const,
+        baseHash: "a".repeat(64), headHash: "b".repeat(64), baseContent: "old\n", headContent: "new\n", machine: "fixture-reviewer",
+      })));
+    }
+  }
+
+  async useRealNetworkDelays(version?: string): Promise<void> {
+    this.timingMode = version === "0.11.2" ? "legacy" : "speed";
     this.github.graphqlDelay = 550;
     this.github.restDelay = 1050;
     this.serviceDelay = 220;
     this.gitRemoteDelay = 1100;
-    await this.restartService();
+    await this.restartService({ version });
   }
 
   async stopService(): Promise<void> {
@@ -166,8 +179,9 @@ export class GanderWorld {
     this.service.addHook("preHandler", async request => {
       if (request.method === "PUT" && request.url.endsWith("/finish")) await this.beforeFinishWrite?.();
     });
-    if (this.serviceDelay) this.service.addHook("preHandler", async () => {
-      await new Promise(resolve => setTimeout(resolve, this.serviceDelay));
+    if (this.serviceDelay) this.service.addHook("preHandler", async request => {
+      const largeHistory = this.largeHistoryRepo && decodeURIComponent(request.url) === `/api/reviews/${this.largeHistoryRepo}`;
+      await new Promise(resolve => setTimeout(resolve, largeHistory ? 3100 : this.serviceDelay));
     });
     if (this.inboxReadDelay) this.service.addHook("preHandler", async request => {
       if (request.url === "/api/inbox") await new Promise(resolve => setTimeout(resolve, this.inboxReadDelay));
@@ -244,6 +258,7 @@ export class GanderWorld {
       GANDER_APP_SOCKET: this.socketPath,
       GANDER_E2E_GIT_REMOTE_DELAY_MS: String(this.gitRemoteDelay),
       ...(this.gitRemoteDelay ? { GANDER_TRACE_FINISH: "1" } : {}),
+      ...(this.timingMode ? { GANDER_E2E_TIMING: this.timingMode } : {}),
       GIT_CONFIG_GLOBAL: join(this.root, "empty-gitconfig"),
       GIT_CONFIG_SYSTEM: join(this.root, "empty-gitconfig"),
       GIT_CONFIG_COUNT: String(this.repositories.length),

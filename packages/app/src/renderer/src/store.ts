@@ -118,6 +118,7 @@ export function createStore(api: GanderApi): Store {
   let checkoffGeneration = 0;
   let targetContextRequest = 0;
   let contextsRepo: string | null = null;
+  let inboxContexts = false;
   let serviceStatusRequest = 0;
   const busyActions = ref(0);
   const reviewWrites = ref(0);
@@ -294,6 +295,7 @@ export function createStore(api: GanderApi): Store {
             store.worktrees = [];
             store.targetWorktreePath = null;
           }
+          inboxContexts = true;
           store.inboxPreview = { key, pr: summary };
           store.currentRepoId = key.repoId;
           store.targetRepoId = key.repoId;
@@ -520,7 +522,7 @@ export function createStore(api: GanderApi): Store {
       if (repoId === null) return;
       // Deliberately quiet: no busy flag and no error reset, because this also runs when the
       // window regains focus, where a spinner and a cleared error would arrive unasked for.
-      await guard(() => loadContexts(repoId));
+      await guard(() => loadContexts(repoId, inboxContexts));
     },
     async setChecked(path: string, checked: boolean) {
       await guard(async () => {
@@ -694,18 +696,23 @@ export function createStore(api: GanderApi): Store {
   function clearPrSource(loading: boolean): void {
     targetContextRequest++;
     contextsRepo = null;
+    inboxContexts = false;
     store.prsSourceGeneration++;
     store.prs = [];
     store.prsLoading = loading;
     store.prsError = null;
   }
 
-  async function loadContexts(repoId: string): Promise<void> {
+  async function loadContexts(repoId: string, fromInbox = false): Promise<void> {
     if (store.targetRepoId !== repoId) return;
     const request = ++targetContextRequest;
     contextsRepo = repoId;
+    inboxContexts = fromInbox;
     store.prsLoading = true;
-    const [prs, worktrees] = await Promise.allSettled([api.listPrs(repoId), api.listWorktrees(repoId)]);
+    // The inbox already owns the open-PR listing. Only discover local worktrees here;
+    // running the old progress loader would download history and recompute every diff.
+    const prRead = fromInbox ? api.inboxSnapshot().then(snapshot => snapshot.rows.filter(row => row.repoId === repoId && row.reason !== "Merged" && row.reason !== "Closed").map(row => ({ ...row.pr, reviewProgress: null }))) : api.listPrs(repoId);
+    const [prs, worktrees] = await Promise.allSettled([prRead, api.listWorktrees(repoId)]);
     if (request !== targetContextRequest || store.targetRepoId !== repoId) return;
     store.prsLoading = false;
     if (prs.status === "fulfilled") store.prs = prs.value;
@@ -772,6 +779,7 @@ export function createStore(api: GanderApi): Store {
         store.targetWorktreePath = null;
       }
       if (store.inboxPreview && (store.inboxPreview.key.repoId !== key.repoId || store.inboxPreview.key.prNumber !== key.prNumber)) store.error = "The previous pull request could not be confirmed as ready. Checking the next one.";
+      inboxContexts = true;
       store.inboxPreview = { key, pr: view.pr };
       store.currentRepoId = store.targetRepoId = key.repoId;
       store.selectedPrNumber = store.openingPrNumber = key.prNumber;
@@ -814,7 +822,7 @@ export function createStore(api: GanderApi): Store {
     }
     void guard(() => store.checkService());
     if (needsContexts) void guard(async () => {
-      await loadContexts(selected.repoId);
+      await loadContexts(selected.repoId, true);
       if (store.targetRepoId === selected.repoId) store.targetWorktreePath = preferredWorktreePath(selected.repoId);
     });
   }

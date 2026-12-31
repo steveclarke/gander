@@ -16,7 +16,7 @@ export class CheckConflictError extends Error {
 
 export interface ServiceClient {
   finishReview(repoId: string, prNumber: number, input: PutFinish): Promise<InboxEntry>;
-  getInbox(repositories: InboxRequest["repositories"]): Promise<InboxEntry[]>;
+  getInbox(repositories: InboxRequest["repositories"], bulk?: boolean): Promise<InboxEntry[]>;
   getReview(repoId: string, prNumber: number): Promise<ReviewState>;
   listReviews(repoId: string): Promise<ReviewState[]>;
   putFileState(repoId: string, prNumber: number, input: PutFileState): Promise<FileCheckoff>;
@@ -202,23 +202,31 @@ export function createServiceClient(connection: Connection): ServiceClient {
         allowBeforeRecoveryRead: true,
       }));
     },
-    getInbox: async repositories => {
+    getInbox: async (repositories, bulk = false) => {
       const path = "/api/inbox";
       const request = InboxRequestSchema.parse({ repositories });
       const status = await ensureCompatible(connection().url, "GET");
       if (Number(status.serviceVersion.match(/^0\.11\.(\d+)/)?.[1]) >= 3) {
         return validate(InboxResponseSchema, path, await req("POST", path, request, { readOnly: true })).entries;
       }
-      const reviews = await mapWorkers(request.repositories, 4, async ({ repoId }) => {
+      // A single PR can have thousands of unrelated historical checkoffs in its
+      // repository. Only use the bulk route for a group large enough to save RTTs.
+      const bulkRepos = new Set(bulk ? request.repositories.filter(repo => repo.prNumbers.length >= 16).map(repo => repo.repoId) : []);
+      const reviews = await mapWorkers(request.repositories.filter(repo => bulkRepos.has(repo.repoId)), 2, async ({ repoId, prNumbers }) => {
         const path = `/api/reviews/${enc(repoId)}`;
-        return validate(ReviewStateSchema.array(), path, await req("GET", path));
+        const wanted = new Set(prNumbers);
+        return validate(ReviewStateSchema.array(), path, await req("GET", path)).filter(review => wanted.has(review.prNumber));
       });
       const byKey = new Map(reviews.flat().map(review => [reviewKey(review.repoId, review.prNumber), review.files]));
       return mapWorkers(request.repositories.flatMap(({ repoId, prNumbers }) => prNumbers.map(prNumber => ({ repoId, prNumber }))), 4, async key => {
         const path = `${reviewPath(key.repoId, key.prNumber)}/notes`;
-        const notes = validate(NoteSchema.array(), path, await req("GET", path));
+        const [files, notes] = await Promise.all([
+          bulkRepos.has(key.repoId) ? Promise.resolve(byKey.get(reviewKey(key.repoId, key.prNumber)) ?? []) :
+            req("GET", reviewPath(key.repoId, key.prNumber)).then(data => validate(ReviewStateSchema, reviewPath(key.repoId, key.prNumber), data).files),
+          req("GET", path).then(data => validate(NoteSchema.array(), path, data)),
+        ]);
         return {
-          ...key, files: byKey.get(reviewKey(key.repoId, key.prNumber)) ?? [], reviewVersion: 0,
+          ...key, files, reviewVersion: 0,
           handoffState: { revision: 0, handoff: null }, finish: null,
           addressedNoteIds: notes.filter(note => note.state === "addressed").map(note => note.id),
           inProgressNoteIds: notes.filter(note => note.state === "in_progress" && note.inProgressNote === null).map(note => note.id),

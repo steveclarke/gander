@@ -93,7 +93,7 @@ describe("cross-project inbox integration", () => {
         expect(batches[0]?.body).toEqual({ repositories: [{ repoId: repo.repoId, prNumbers: [1] }] });
       } else {
         const paths = service.reads.filter(request => request.url.startsWith("/api/reviews")).map(request => decodeURIComponent(request.url));
-        expect(paths).toEqual([`/api/reviews/${repo.repoId}`, `/api/reviews/${repo.repoId}/1/notes`]);
+        expect(paths.sort()).toEqual([`/api/reviews/${repo.repoId}/1`, `/api/reviews/${repo.repoId}/1/notes`].sort());
       }
       expect(await cache.verify({ repoId: repo.repoId, prNumber: 1 }, true)).not.toBeNull();
       expect(service.storage.getPrContext(repo.repoId, 1)).toBeNull();
@@ -337,4 +337,29 @@ describe("cross-project inbox integration", () => {
     const targeted = await getInboxPr("example/many", 101, github.token);
     expect(targeted.pr.reviewRequests.nodes).toHaveLength(21);
   });
+});
+
+
+it.each([
+  { name: "joins", before: undefined, after: { id: 14, size: 2, position: 1 } },
+  { name: "moves", before: { id: 14, size: 2, position: 1 }, after: { id: 14, size: 2, position: 2 } },
+  { name: "leaves", before: { id: 14, size: 2, position: 1 }, after: undefined },
+])("records live stack membership when a listed PR $name a stack", async ({ before, after }) => {
+  const { deps, repositories, services, pr } = await integration("0.11.3");
+  const repo = repositories[0]!;
+  github.updatePullRequest(repo.repoId, { ...pr, stack: before });
+  const reviewer = createReviewer({
+    git: deps.git, service: createServiceClient(() => deps.connection(repo.repoId)),
+    listPrs: async repoId => listOpenPrs(repoId, github.token),
+    getPr: async (repoId, number) => getPullRequest(repoId, number, github.token),
+    enqueueFilesViewed: () => {}, repoUrl: () => repo.url, machine: "test",
+  });
+  const inbox = new Inbox({ ...deps, open: (key, revision, prepared, summary, _viewer, siblings) => reviewer.openVerifiedPr(key.repoId, key.prNumber, revision, prepared, summary, siblings) });
+  await inbox.refresh();
+  await new Promise(resolve => setTimeout(resolve, 50));
+  await reviewer.listPrsWithProgress(repo.repoId);
+  github.updatePullRequest(repo.repoId, { ...pr, stack: after });
+  const view = await inbox.openPr({ repoId: repo.repoId, prNumber: 1 });
+  expect(view.pr.stack).toEqual(after ?? null);
+  expect(services[0]!.storage.getPrContext(repo.repoId, 1)).toMatchObject({ stackId: after?.id ?? null, stackSize: after?.size ?? null, stackPosition: after?.position ?? null });
 });

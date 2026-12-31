@@ -312,12 +312,15 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     saveConfig(cfg);
     inbox.prepareAfter(scope, key);
   }
-  function sendInboxPreview(sender: WebContents, generation: number, previewId?: number) {
+  function sendInboxPreview(sender: WebContents, generation: number, previewId?: number, publishList = false) {
     return ({ key, view }: InboxPreview) => {
       if (previewId === undefined || sender.isDestroyed() || localOpenGenerations.get(sender.id) !== generation) return;
       const { reviewer, sessionId, serverKey } = routing(key.repoId);
       const cached = reviewer.cachedPr(key.repoId, key.prNumber);
       const saved = cached && !cached.closedAs && (cached.reviewHeadSha ?? cached.pr.headSha) === view.pr.headSha && cached.pr.baseSha === view.pr.baseSha ? cached : view;
+      // Startup may have found a saved candidate before the renderer's own initial
+      // snapshot request returns. Deliver the list before its first review.
+      if (publishList) sender.send("gander:inboxChanged", inbox.snapshot());
       sender.send("gander:inboxPreview", previewId, { key, view: { ...saved, serviceStateFresh: false, reviewSessionId: sessionId, reviewServerKey: serverKey } });
     };
   }
@@ -331,7 +334,8 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
   ipcMain.handle("gander:openInboxCandidate", async (event, scope?: string, after?: InboxKey, previewId?: number) => {
     inboxActive = true;
     const generation = nextLocalOpenGeneration(event.sender.id);
-    const result = await inbox.openCandidate({ scope, after }, sendInboxPreview(event.sender, generation, previewId));
+    const result = await inbox.openCandidate({ scope, after }, sendInboxPreview(event.sender, generation, previewId, true));
+    if (result && localOpenGenerations.get(event.sender.id) === generation && !event.sender.isDestroyed()) event.sender.send("gander:inboxChanged", inbox.snapshot());
     if (result) recordInboxOpen(event.sender.id, generation, result.key, scope);
     return result;
   });
@@ -553,7 +557,7 @@ async function createWindow(cfg: GanderConfig): Promise<void> {
     webPreferences: {
       preload: join(import.meta.dirname, "../preload/index.mjs"),
       sandbox: false,
-      additionalArguments: appearance.preloadArguments,
+      additionalArguments: [...appearance.preloadArguments, ...(process.env.GANDER_E2E === "1" && process.env.GANDER_E2E_TIMING ? [`--gander-e2e-process-start=${Math.round(Date.now() - process.uptime() * 1000)}`] : [])],
     },
   });
   // On macOS the web content paints beneath the traffic lights. Reveal only the themed

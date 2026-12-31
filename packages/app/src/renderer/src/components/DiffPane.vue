@@ -292,12 +292,12 @@ watch([snapshotKey, view], async ([key]) => {
 // than leave the reader on an empty tab after switching files.
 watch(canShowDelta, (can) => { if (!can && view.value === "since") view.value = "diff"; });
 
-watch(imageKey, async (key) => {
+watch([imageKey, () => !props.store.isLocal() && (props.store.openingPrNumber !== null || (props.store.inboxPreview !== null && props.store.view?.serviceStateFresh === false))], async ([key, opening]) => {
   const request = ++imageRequest;
   imagePreview.value = null;
   imageError.value = null;
   imageLoading.value = key !== null;
-  if (key === null || current.value === null) return;
+  if (key === null || current.value === null || opening) return;
   try {
     const preview = await props.store.imagePreview(current.value.path);
     if (request === imageRequest) imagePreview.value = preview;

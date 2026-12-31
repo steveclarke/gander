@@ -1,4 +1,5 @@
 import { finishTrace } from "./finish-trace.js";
+import { mapWorkers } from "./worker-pool.js";
 import type { FinishInboxRequest } from "../inbox.js";
 import type { InboxEntry } from "@gander/shared";
 import type { ChangedFile, FileCheckoff, NewNote, PrFile, PrListItem, PrSummary, PrView, ReviewState, UpdateNote, PutFileState } from "@gander/shared";
@@ -266,7 +267,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     const listed = listedPrs.get(repoId)?.find((item) => item.number === prNumber);
     const pr = {
       ...details.pr,
-      stack: details.pr.stack ?? listed?.stack ?? null,
+      stack: details.pr.stack,
       owner: listed?.owner?.login === details.pr.owner?.login ? listed?.owner ?? null : details.pr.owner,
     };
     // A rejected context write must not leave a Git fetch running after the open returns.
@@ -504,13 +505,13 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
         // the listing, including any failure, so further rows add no network calls.
         let remoteRefs: Promise<ReadonlyMap<string, string> | null> | undefined;
         const readRemoteRefs = () => remoteRefs ??= verifyRemoteRefs(repoId, clone, [...new Set(started.flatMap(pullRequestRefs))]);
-        await Promise.all(started.map(async (pr) => {
+        await mapWorkers(started, 2, async pr => {
           const head = await deps.git.resolveRef(clone, `refs/gander/pr/${pr.number}`);
           const base = await deps.git.resolveRef(clone, `refs/gander/base/${pr.baseRef}`);
           const mergeBase = await deps.git.mergeBase(clone, base, head);
           const files = await computeFiles(repoId, pr, clone, base, head, mergeBase, states.get(pr.number), readRemoteRefs);
           progress.set(pr.number, { done: files.filter((file) => file.checked).length, total: files.length });
-        }));
+        });
       }
 
       return prs.map((pr) => ({ ...pr, reviewProgress: progress.get(pr.number) ?? null }));
