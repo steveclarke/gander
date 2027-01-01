@@ -48,10 +48,17 @@ const sections = computed(() => SECTIONS.map(section => {
 const found = computed(() => sections.value.reduce((sum, section) => sum + section.rows.length, 0));
 const problems = computed(() => {
   const current = held.value ?? props.snapshot;
-  const repos = Object.entries(current?.repositories ?? {}).filter(([, source]) => source.error).map(([repoId]) => repoId);
-  for (const row of current?.rows ?? []) if (row.service.error) repos.push(row.repoId);
-  return [...new Set(repos)].map(shortRepo);
+  const errors = new Set<string>();
+  for (const [repoId, source] of Object.entries(current?.repositories ?? {})) {
+    if (source.error) errors.add(`${shortRepo(repoId)}: ${source.error}`);
+  }
+  for (const row of current?.rows ?? []) {
+    if (row.service.error) errors.add(`${shortRepo(row.repoId)}: ${row.service.error}`);
+  }
+  return [...errors];
 });
+const initialReading = computed(() => !props.snapshot || (props.snapshot.sequence === 0 || props.snapshot.refreshing) && !rows.value.length);
+const answered = computed(() => Object.values(props.snapshot?.repositories ?? {}).some(source => source.observedAt !== null));
 
 /** Why it is in its group; for one already reviewed, when that was. */
 function why(row: InboxRow): string {
@@ -133,7 +140,7 @@ defineExpose({
 
 <template>
   <section class="pulls-view" aria-label="Pull Requests" @pointerenter="pointerInside = true; hold()" @pointerleave="pointerInside = false; release()" @focusin="hold()" @focusout="() => { void nextTick(release); }">
-    <PanelHead id="pulls" :detail="snapshot ? (query ? `${found} of ${live.length}` : `${openCount} open`) : undefined" @menu="(...a) => emit('menu', ...a)" @move="(...a) => emit('move', ...a)">
+    <PanelHead id="pulls" :detail="answered || live.length ? (query ? `${found} of ${live.length}` : `${openCount} open`) : undefined" @menu="(...a) => emit('menu', ...a)" @move="(...a) => emit('move', ...a)">
       <span class="checked" role="status" :title="checkedText ? `Last checked: ${checkedText}` : undefined" :aria-label="`Last checked: ${checkedText}`">{{ checkedText }}</span>
       <button type="button" class="head-action" aria-label="Check for changes now" title="Check for changes now (F5)" :disabled="checking" @click="emit('refresh')"><RefreshCw :size="14" :class="{ spin: checking }" /></button>
     </PanelHead>
@@ -142,7 +149,10 @@ defineExpose({
       <input ref="filter" v-model="query" type="text" spellcheck="false" autocomplete="off" placeholder="Filter by title, project, person" aria-label="Filter pull requests" @keydown="onFilterKey">
       <button v-if="query" type="button" aria-label="Clear the filter" title="Clear the filter" @click="query = ''; filter?.focus()"><X :size="14" /></button>
     </label>
-    <p v-if="problems.length" class="problem" role="status">Could not read {{ problems.join(", ") }}. Showing what was last known.</p>
+    <div v-if="problems.length" class="problem" role="status">
+      <p>Could not read pull requests.{{ rows.length ? " Showing what was last known." : "" }}</p>
+      <p v-for="problem in problems" :key="problem">{{ problem }}</p>
+    </div>
     <div class="scroll-host">
     <div ref="list" class="list" data-own-keys role="group" aria-label="Open pull requests" @keydown="onListKey" @scroll.passive="kept = list?.offsetParent ? list.scrollTop : kept">
       <template v-for="(section, index) in sections" :key="section.id">
@@ -164,8 +174,10 @@ defineExpose({
           </button>
         </template>
       </template>
-      <p v-if="!snapshot" class="note">Reading pull requests…</p>
-      <p v-else-if="query && !found" class="note">Nothing matches “{{ query }}”.</p>
+      <p v-if="initialReading" class="note" role="status">Reading pull requests…</p>
+      <p v-else-if="!problems.length && !rows.length && answered" class="note">No open pull requests.</p>
+      <p v-else-if="!problems.length && !rows.length" class="note">Open a repository to see its pull requests.</p>
+      <p v-else-if="query && !found && rows.length" class="note">Nothing matches “{{ query }}”.</p>
     </div>
     <OverlayScroll />
     </div>
@@ -202,6 +214,7 @@ defineExpose({
 .failed, .pending { flex: none; display: grid; place-items: center; width: 18px; height: 18px; margin: 1px -2px 0 0; }
 .failed { color: var(--danger); }
 .pending { color: var(--faint-foreground); }
-.problem { margin: 0 12px 8px; color: var(--danger); font-size: 12px; }
+.problem { margin: 0 12px 8px; color: var(--danger); font-size: 12px; max-height: 25%; overflow: auto; overflow-wrap: anywhere; }
+.problem p { margin: 0 0 4px; }
 .note { margin: 0; padding: 14px 16px; color: var(--muted-foreground); font-size: 12px; }
 </style>

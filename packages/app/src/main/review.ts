@@ -215,9 +215,9 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       return mergeBase !== entry.mergeBase;
     } catch (error) {
       // A historical base commit may be unavailable after a PR closes. Keep
-      // the retained diff readable and warn when its basis cannot be verified.
+      // the retained diff readable; a mismatched newer checkoff is guarded per file.
       console.warn(`Could not determine the recorded merge base for PR #${pr.number}: ${(error as Error).message}`);
-      return true;
+      return false;
     }
   }
 

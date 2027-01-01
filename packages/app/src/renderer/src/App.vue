@@ -82,6 +82,7 @@ const checkedText = computed(() => {
   return new Date(checkedAt.value).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 });
 const rows = computed(() => inbox.value?.rows ?? []);
+const inboxCountsKnown = computed(() => rows.value.length > 0 || Object.values(inbox.value?.repositories ?? {}).some(source => source.observedAt !== null));
 const openCount = computed(() => rows.value.filter(row => row.reason !== "Merged" && row.reason !== "Closed").length);
 const needsRows = computed(() => rows.value.filter(row => sectionOf(row) === "needs"));
 const viewer = computed(() => inbox.value?.viewer ?? null);
@@ -410,7 +411,15 @@ function ensureLocal(): void {
 function openProjects(at: { x: number; y: number }, keyboard: boolean): void {
   const current = local.targetRepoId;
   const items: MenuItem[] = local.repos.map(repo => ({ kind: "item", label: shortRepo(repo.repoId), checked: repo.repoId === current, run: () => { if (repo.repoId !== current) { reading.value = "review"; void openCheckout(repo.repoId); } } }));
-  if (local.worktrees.length > 1) items.push({ kind: "separator" }, ...local.worktrees.map(tree => ({ kind: "item" as const, label: tree.branch ?? tree.headSha.slice(0, 8), checked: tree.path === local.targetWorktreePath, run: () => { void local.openLocal(tree.path); } })));
+  if (local.worktrees.length) {
+    items.push({ kind: "separator" });
+    for (const tree of local.worktrees) {
+      items.push({ kind: "item", label: tree.branch ?? tree.headSha.slice(0, 8), checked: tree.path === local.targetWorktreePath, run: () => { void local.openLocal(tree.path); } });
+      for (const row of rows.value.filter(row => row.repoId === current && tree.branch !== null && row.pr.headRef === tree.branch && row.reason !== "Merged" && row.reason !== "Closed")) {
+        items.push({ kind: "item", label: `#${row.prNumber} ${row.pr.title}`, hint: tree.branch ?? "", run: () => { void openReview(row); } });
+      }
+    }
+  }
   items.push({ kind: "separator" }, { kind: "item", label: "Open Repository…", run: () => { void chooseRepo(); } });
   if (current) items.push({ kind: "item", label: "Locate Checkout…", run: () => { void chooseRepo(current); } }, { kind: "item", label: "Remove Repository…", run: () => { repoPendingRemoval.value = current; } });
   menu.value = { items, at, keyboard, label: "Projects" };
@@ -587,7 +596,7 @@ onBeforeUnmount(() => stops.forEach(stop => stop()));
 <template>
   <div class="app">
     <TopBar
-      :project="openKey ? nameOf(openKey) : reopening ? nameOf(reopening.key) : null" :title="openPull?.title ?? reopening?.title ?? null" :review-key="openKey ? JSON.stringify([openKey.repoId, openKey.prNumber]) : null" :needs="inbox ? needsRows.length : null" :open="inbox ? openCount : null"
+      :project="openKey ? nameOf(openKey) : reopening ? nameOf(reopening.key) : null" :title="openPull?.title ?? reopening?.title ?? null" :review-key="openKey ? JSON.stringify([openKey.repoId, openKey.prNumber]) : null" :needs="inboxCountsKnown ? needsRows.length : null" :open="inboxCountsKnown ? openCount : null"
       :back="label(backAt)" :forward="label(forwardAt)" :left-open="sideShown('left')" :right-open="sideShown('right')" :has-left="left.length > 0" :has-right="right.length > 0"
       :picker-open="pickerOpen" :integrated-title-bar="integratedTitleBar"
       @pick="pickerOpen = true" @back="go(backAt)" @forward="go(forwardAt)" @toggle-left="toggle('left')" @toggle-right="toggle('right')"

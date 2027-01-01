@@ -30,7 +30,7 @@ watch(() => props.open, (open) => {
 <template>
   <!-- `close` fires for Escape and for the backdrop, so cancelling never needs its own
        key handling. -->
-  <dialog ref="dialog" class="confirm" @close="emit('cancel')" @cancel.prevent="emit('cancel')">
+  <dialog ref="dialog" class="confirm" :aria-label="title" @close="emit('cancel')" @cancel.prevent="emit('cancel')">
     <h2>{{ title }}</h2>
     <p v-if="detail" class="detail">{{ detail }}</p>
     <div class="actions">

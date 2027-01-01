@@ -10,7 +10,7 @@ import { openStorage, type Storage } from "../../../service/src/storage.js";
 import { makeFixtureRepo, type FixtureRepo } from "./fixtures.js";
 import { createGitEngine, type GitEngine } from "./git.js";
 import { createServiceClient, ServiceConnectionError } from "./service-client.js";
-import { OUTDATED_TERMINAL_DIFF, STALE_SERVICE_DATA_WRITE_ERROR } from "../service-errors.js";
+import { STALE_SERVICE_DATA_WRITE_ERROR } from "../service-errors.js";
 import { createReviewer as createRealReviewer, type Reviewer, type ReviewerDeps } from "./review.js";
 
 let fixture: FixtureRepo; let clonesRoot: string; let dbDir: string;
@@ -838,7 +838,7 @@ it("keeps a closed review writable when the base tip moved but the merge base di
 it.each([
   { state: "same merge base", outdated: false },
   { state: "changed merge base", outdated: true },
-  { state: "unreadable merge base", outdated: true },
+  { state: "unreadable merge base", outdated: false },
 ])("uses the same terminal diff warning on refresh and selection for $state", async ({ state, outdated }) => {
   const repo = "acme/atlas";
   let live = await currentPr(fixture);
@@ -879,7 +879,7 @@ it("rechecks a changed file in one click after an unrelated base tip advance", a
 });
 
 
-it("keeps the closed diff readable and blocks ticks when the recorded base cannot be fetched", async () => {
+it("keeps unrelated closed files writable when the recorded base cannot be fetched", async () => {
   const repo = "acme/atlas";
   let closed = false;
   const old = createRealReviewer({
@@ -901,11 +901,11 @@ it("keeps the closed diff readable and blocks ticks when the recorded base canno
   const current = storage.getReview(repo, 1).files[0];
   closed = true;
   const retained = await old.refreshPr(repo, 1);
-  expect(retained.diffOutdated).toBe(true);
+  expect(retained.diffOutdated).toBe(false);
   expect(retained.files.find(file => file.path === "a.rb")?.checkoffStale).toBe(true);
-  await expect(old.setChecked(repo, 1, "a.rb", true)).rejects.toThrow(OUTDATED_TERMINAL_DIFF);
+  await expect(old.setChecked(repo, 1, "a.rb", true)).rejects.toThrow(/reload/i);
   expect(storage.getReview(repo, 1).files[0]).toEqual(current);
-  await expect(old.setChecked(repo, 1, "b.rb", true)).rejects.toThrow(OUTDATED_TERMINAL_DIFF);
+  expect((await old.setChecked(repo, 1, "b.rb", true)).view.files.find(file => file.path === "b.rb")?.checked).toBe(true);
 });
 
 it("guards a mismatched newer snapshot when a lagging listing cannot be verified", async () => {

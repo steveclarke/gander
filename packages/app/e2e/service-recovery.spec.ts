@@ -109,6 +109,25 @@ test("keeps both repositories in the global inbox when a checkout changes during
   await expect(review.pullRequest(second.title)).toBeVisible();
 });
 
+test("keeps a failed first repository listing separate from a successful one", async ({ world }) => {
+  const first = await world.addRepository({ repoId: "example/first-list", title: "First repository review" });
+  const second = await world.addRepository({ repoId: "example/second-list", title: "Second repository review" });
+  world.github.unavailableRepositories.add(second.repoId);
+  const { page } = await world.launch();
+  const review = new ReviewDriver(page);
+  await expect(review.pullRequest(first.title)).toBeVisible();
+  await expect(page.locator(".pulls-view .problem")).toContainText("second-list");
+  await expect(page.locator(".pulls-view .problem")).toContainText("Repository unavailable");
+  const firstRead = await page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.inboxSnapshot());
+  expect(firstRead.rows.map(row => [row.repoId, row.pr.title])).toEqual([[first.repoId, first.title]]);
+  await expect(review.pullRequest(second.title)).toHaveCount(0);
+  world.github.unavailableRepositories.delete(second.repoId);
+  await page.getByRole("button", { name: "Check for changes now" }).click();
+  await page.locator(".top-bar").hover();
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await expect(review.pullRequest(second.title)).toBeVisible();
+});
+
 test("keeps cached reads, rejects offline writes, and refreshes authoritatively after recovery", async ({ world }) => {
   const repository = await world.addRepository({ repoId: "acme/service-recovery" });
   const app = await world.launch();
