@@ -25,6 +25,7 @@ const WORDS: Record<InboxRow["reason"], string> = {
   "Waiting for current handoff": "Agent is still working on it",
   "Handoff withdrawn": "Agent took it back to work on",
   "Note in progress": "Your note is being worked on",
+  "Review in progress": "Ready for you to finish",
   Waiting: "No review asked for yet",
   Draft: "Draft",
   Reviewed: "You finished this review",

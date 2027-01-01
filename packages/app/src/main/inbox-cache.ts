@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import type { ChangedFile, PrSummary, PrView, RepoEntry } from "@gander/shared";
 import type { InboxKey, InboxRefresh, InboxRow, InboxSnapshot, InboxSource } from "../inbox.js";
-import { getInboxPr, getPullRequest, getGithubAccount, listInboxByCredential, listOpenPrs, githubApiUrl, InboxGithubPrSchema, type GithubInboxPr, type InboxCredential } from "./github.js";
+import { getInboxPr, getPullRequest, getGithubAccount, listInboxByCredential, listOpenPrs, enrichInboxChecks, githubApiUrl, InboxGithubPrSchema, type GithubInboxPr, type InboxCredential } from "./github.js";
 import type { ServiceClient } from "./service-client.js";
 import type { GitEngine } from "./git.js";
 import { inboxContent, type InboxRevision, type PreparedInboxContent } from "./inbox-content.js";
@@ -249,10 +249,11 @@ export function createInboxCache(deps: InboxDeps) {
     const terminalThisTick = new Set<string>();
     const absentSinceLaunch = new Set<string>();
     let enrichment: Promise<PrSummary[][]> | null = null;
+    let checkEnrichment: (() => Promise<void>) | null = null;
     let nextViewer = viewer;
     let listed = false;
     const current = () => tick === sequence && fingerprint === configIdentity(deps.repos());
-    if (!lastList || kind === "force" || now() - lastList >= (kind === "all" ? 30_000 : 120_000)) {
+    if (kind !== "service" || !lastList || now() - lastList >= 120_000) {
       listed = true;
       const listing = await listInboxByCredential(repos.map(repo => repo.repoId), deps.withToken);
       const viewers = new Set(Object.values(listing).flatMap(source => "viewer" in source ? [source.viewer] : []));
@@ -321,6 +322,28 @@ export function createInboxCache(deps: InboxDeps) {
         }
       }
       // Publish GraphQL and service facts independently of REST owner/stack enrichment.
+      checkEnrichment = async () => {
+        await Promise.all(repos.map(async repo => {
+          const source = listing[repo.repoId];
+          if (!source || "error" in source) return;
+          const marks = await enrichInboxChecks(repo.repoId, source.prs, source.token);
+          if (!current() || !marks.length) return;
+          const byNumber = new Map(marks.map(mark => [mark.prNumber, mark]));
+          rows = rows.map(row => {
+            const mark = row.repoId === repo.repoId ? byNumber.get(row.prNumber) : undefined;
+            if (!mark || row.pr.headSha !== mark.headSha) return row;
+            const key = inboxKey(row);
+            const fact = github.get(key);
+            if (fact?.pr.headRefOid === mark.headSha) {
+              const pr = { ...fact.pr, commits: { nodes: [{ commit: { oid: mark.headSha, statusCheckRollup: mark.checks ? { state: mark.checks } : null } }] } };
+              github.set(key, { ...fact, pr });
+            }
+            return { ...row, checks: mark.checks };
+          });
+          saveCandidates();
+          publish();
+        }));
+      };
       enrichment = mapWorkers(repos, 4, async repo => {
         const source = listing[repo.repoId];
         if (!source || "error" in source) return [];
@@ -371,7 +394,7 @@ export function createInboxCache(deps: InboxDeps) {
         repoId: repo.repoId, prNumber: value.pr.number, ...eligibility,
         viewer: value.viewer,
         pr: summary(value.pr, match), updatedAt: value.pr.updatedAt,
-        checks: commit?.oid === value.pr.headRefOid ? commit.statusCheckRollup?.state ?? null : "unknown",
+        checks: commit?.oid === value.pr.headRefOid ? commit.statusCheckRollup?.state ?? null : null,
         review: read?.entry ?? null, github: value.source, service, content: contentSource,
         supportsFinish: read?.supportsFinish ?? false,
       };
@@ -391,7 +414,6 @@ export function createInboxCache(deps: InboxDeps) {
         for (const key of group.keys) nextServiceErrors.set(inboxKey(key), String(error));
       }
       const groupRows = await mapWorkers(group.keys, 2, key => buildRow(requestByKey.get(inboxKey(key))!));
-      if (!current() || fingerprint !== configIdentity(deps.repos())) return;
       if (!current()) return;
       for (const row of groupRows) {
         const key = inboxKey(row);
@@ -405,7 +427,6 @@ export function createInboxCache(deps: InboxDeps) {
       publish();
     });
     const nextRows = [...completed.values()];
-    if (!current() || fingerprint !== configIdentity(deps.repos())) return snapshot();
     if (!current()) return snapshot();
     if (listed) lastList = now();
     github = nextGit;
@@ -437,6 +458,7 @@ export function createInboxCache(deps: InboxDeps) {
     }));
     saveCandidates();
     publish();
+    if (checkEnrichment) void checkEnrichment().catch(error => console.warn("Could not enrich inbox checks", String(error)));
     // Service writes can replace the publication while these reads are in progress.
     // Preparation is independently bounded and remains useful for the same commit pair.
     void prepareCandidates(activePreparation).catch(error => console.warn("Could not prepare inbox candidates", String(error)));
@@ -444,8 +466,10 @@ export function createInboxCache(deps: InboxDeps) {
   }
 
   function refresh(kind: InboxRefresh = "all"): Promise<InboxSnapshot> {
-    if (pending && kind === "force") return pending.catch(() => null).then(() => refresh("force"));
-    if (pending) return pending;
+    if (pending) {
+      if (kind === "service") return pending;
+      return pending.then(() => refresh(kind), () => refresh(kind));
+    }
     refreshing = true;
     const task = run(kind, ++sequence).finally(() => { if (pending === task) { pending = null; refreshing = false; publish(); } }).then(() => snapshot());
     pending = task;
@@ -453,7 +477,7 @@ export function createInboxCache(deps: InboxDeps) {
   }
 
   async function refreshCurrent(): Promise<InboxSnapshot> {
-    let task = refresh();
+    let task = refresh("service");
     for (;;) {
       try { await task; }
       catch (error) {

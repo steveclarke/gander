@@ -7,10 +7,13 @@ import ZoomControl from "./ZoomControl.vue";
 const props = defineProps<{
   store: Store;
   zoomLevel: number;
+  isDevelopment: boolean;
+  worktreeLabel: string | null;
 }>();
 defineEmits<{
   changeZoom: [level: number];
   openZoomSettings: [];
+  changeServer: [repoId: string];
 }>();
 
 const repoId = computed(() => props.store.currentRepoId ?? props.store.targetRepoId);
@@ -45,11 +48,12 @@ const savedDiffLabel = computed(() => {
 
 const serviceLabel = computed(() => {
   const status = props.store.serviceStatus;
-  if (status.state === "connected") return "Connected";
+  if (status.state === "connected") return `Service connected · ${status.serviceVersion}`;
   if (status.state === "newer") return `Service ${status.serviceVersion} is newer · app supports ${status.supportedVersion}`;
   if (status.state === "incompatible") return `Service ${status.serviceVersion} is too old · update to ${status.supportedVersion}`;
   return props.store.view ? "Service unreachable · showing cached review" : "Service unreachable";
 });
+const developmentLabel = computed(() => props.worktreeLabel ? `Development build · ${props.worktreeLabel}` : "Development build");
 const serviceTitle = computed(() => {
   const status = props.store.serviceStatus;
   return status.state === "unreachable" || status.state === "incompatible"
@@ -76,6 +80,7 @@ const serviceTitle = computed(() => {
       <span class="dot" />
       <span class="service-label">{{ label }}</span>
     </span>
+    <button v-if="!store.localView && repoId !== null && store.serviceStatus.serverName" type="button" class="change-server" :aria-label="`Change where ${repoId} saves notes`" @click="$emit('changeServer', repoId)">Change</button>
     <span v-if="store.openingPrNumber !== null" class="fetch" role="status">Checking for newer commits…</span>
     <span v-else-if="store.view?.diffOutdated" class="diff-status" role="status" :title="OUTDATED_TERMINAL_DIFF">{{ OUTDATED_TERMINAL_DIFF }}</span>
     <span v-else-if="savedDiffLabel" class="diff-status" :title="savedDiffLabel">{{ savedDiffLabel }}</span>
@@ -107,6 +112,10 @@ const serviceTitle = computed(() => {
     </span>
 
     <span class="spacer" />
+    <span v-if="isDevelopment" class="development" :title="developmentLabel" :aria-label="developmentLabel">
+      <span class="development-kind">DEV</span>
+      <span v-if="worktreeLabel" class="worktree-label">{{ `· ${worktreeLabel}` }}</span>
+    </span>
     <ZoomControl
       :level="zoomLevel"
       @change="$emit('changeZoom', $event)"
@@ -134,6 +143,9 @@ const serviceTitle = computed(() => {
 .service.warning .dot { background: var(--warning); }
 .spacer { flex: 1; }
 .working { color: var(--muted-foreground); }
+.development { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 32ch; color: var(--warning); }
+.development-kind { flex: none; font-weight: 700; letter-spacing: 0.06em; }
+.worktree-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .github-sync { color: var(--muted-foreground); }
 .github-sync.failed {
   anchor-name: --github-sync-trigger;

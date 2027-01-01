@@ -258,13 +258,13 @@ describe("FileTree", () => {
     const wrapper = mount(FileTree, { props: { store, iconTheme: "catppuccin-mocha" } });
 
     const rows = [
-      { row: dirRow(wrapper, "src"), paddingLeft: "10px" },
-      { row: fileRow(wrapper, "root.rb"), paddingLeft: "10px" },
-      { row: dirRow(wrapper, "nested"), paddingLeft: "26px" },
-      { row: fileRow(wrapper, "src/top.rb"), paddingLeft: "26px" },
-      { row: dirRow(wrapper, "deeper"), paddingLeft: "42px" },
-      { row: fileRow(wrapper, "src/nested/middle.rb"), paddingLeft: "42px" },
-      { row: fileRow(wrapper, "src/nested/deeper/leaf.rb"), paddingLeft: "58px" },
+      { row: dirRow(wrapper, "src"), paddingLeft: "8px" },
+      { row: fileRow(wrapper, "root.rb"), paddingLeft: "8px" },
+      { row: dirRow(wrapper, "nested"), paddingLeft: "20px" },
+      { row: fileRow(wrapper, "src/top.rb"), paddingLeft: "20px" },
+      { row: dirRow(wrapper, "deeper"), paddingLeft: "32px" },
+      { row: fileRow(wrapper, "src/nested/middle.rb"), paddingLeft: "32px" },
+      { row: fileRow(wrapper, "src/nested/deeper/leaf.rb"), paddingLeft: "44px" },
     ];
 
     for (const { row, paddingLeft } of rows) {

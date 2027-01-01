@@ -561,7 +561,7 @@ onBeforeUnmount(() => stops.forEach(stop => stop()));
 
       <div v-for="view in VIEW_IDS" v-show="shown(view)" :key="view" class="view-host" :class="[panels.side[view], { floating: isFloating(view) }]" :style="hostStyle(view)" :data-host="view">
         <PullRequestsView v-if="view === 'pulls'" :ref="(el) => { pullsView = el as InstanceType<typeof PullRequestsView> | null; }" :snapshot="inbox" :selected="openKey" :checking="checking" :checked-text="checkedText" @open="openReview($event)" @refresh="refreshAll" @leave="leaveList() || dismissFloating()" @menu="openMenu" @move="move" />
-        <ReviewView v-else-if="view === 'review'" :store="store" :opening="reopening !== null" :row="openRow" :viewer="viewer" :icon-theme="iconTheme" :typography="treeTypography" :jump-targets="treeJump.targetsByPath.value" @list="showList()" @read="reading = 'review'" @open-note="goToNote" @menu="openMenu" @move="move" />
+        <ReviewView v-else-if="view === 'review'" :store="store" :opening="reopening !== null" :row="openRow" :viewer="viewer" :icon-theme="iconTheme" :typography="treeTypography" :jump-targets="treeJump.targetsByPath.value" @list="showList()" @refresh="refreshAll" @read="reading = 'review'" @open-note="goToNote" @menu="openMenu" @move="move" />
         <LocalView v-else :ref="(el) => { localViews[view as 'explorer' | 'changes'] = el as InstanceType<typeof LocalView> | null; }" :store="local" :mode="view" :icon-theme="iconTheme" :typography="treeTypography" @read="reading = view as 'explorer' | 'changes'" @project="openProjects" @menu="openMenu" @move="move" />
         <Splitter class="edge" orientation="vertical" :model-value="panels.width[panels.side[view]] ?? defaultWidth()" :min="MIN_WIDTH" :max="maxWidth()" :inverted="panels.side[view] === 'right'" title="Drag to resize, double-click to reset" @update:model-value="setWidth(panels.side[view], $event)" @dblclick="setWidth(panels.side[view], null)" />
       </div>
@@ -595,7 +595,7 @@ onBeforeUnmount(() => stops.forEach(stop => stop()));
       </template>
     </main>
 
-    <StatusBar :store="store" :zoom-level="zoomLevel" @change-zoom="changeZoom" @open-zoom-settings="openSettings('workbench')" />
+    <StatusBar :store="store" :zoom-level="zoomLevel" :is-development="api.initialWindowState.isDevelopment" :worktree-label="api.initialWindowState.worktreeLabel" @change-zoom="changeZoom" @open-zoom-settings="openSettings('workbench')" @change-server="repo => { void api.changeRepoServer(repo).catch(error => { store.error = readable((error as Error).message); }); }" />
     <ContextMenu v-if="menu" :key="`${menu.label}${menu.at.x}${menu.at.y}`" v-bind="menu" @close="menu = null" />
     <KeymapHelp v-if="helpOpen" @close="helpOpen = false" />
     <PullRequestPicker v-if="pickerOpen" :rows="rows" :current="openKey" :next="nextRow" :viewer="viewer" @choose="pickerOpen = false; openReview($event)" @close="pickerOpen = false" />

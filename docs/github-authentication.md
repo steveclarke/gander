@@ -41,6 +41,20 @@ answer and queued work retries. Git credential helpers must already have
 credentials and may use `credential.https://github.com.useHttpPath` to
 distinguish repositories.
 
+### Inbox permissions
+
+The inbox groups repositories that share a credential into a GraphQL listing
+request, using the viewer returned for each credential. An inaccessible group
+retains its last list and reports the error while other groups are refreshed.
+
+Pull requests read access is sufficient for the list. If GitHub refuses the
+checks rollup, the inbox reads commit statuses and Actions workflow runs for
+the pull request head. Those endpoints require [Commit statuses (read)](https://docs.github.com/en/rest/commits/statuses#get-the-combined-status-for-a-specific-reference)
+and [Actions (read)](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-repository).
+Checks from either available source contribute to the displayed mark, and a
+missing permission leaves the pull request available. Settled fallback marks
+are cached by credential, repository and head commit for the running app.
+
 ### Windows owner-specific credentials
 
 Git Credential Manager distinguishes accounts by their configured usernames.

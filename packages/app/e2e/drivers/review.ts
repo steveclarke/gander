@@ -9,7 +9,7 @@ export class ReviewDriver {
   }
 
   pullRequest(title: string): Locator {
-    return this.page.getByRole("option").filter({ hasText: title });
+    return this.page.locator(".pull-row").filter({ hasText: title });
   }
 
   file(path: string): Locator {
@@ -22,8 +22,9 @@ export class ReviewDriver {
   async open(title: string): Promise<void> {
     await this.workbench.openPullRequests();
     await this.pullRequest(title).click();
-    await expect(this.page.locator(".context-toolbar").filter({ hasText: title })).toBeVisible();
-    await expect(this.page.getByText(/Opening #\d+…/)).toHaveCount(0);
+    await expect(this.page.locator(".top-bar .command")).toContainText(title);
+    await expect(this.page.locator(".review-view .tnode").first()).toBeVisible();
+    await expect(this.page.getByText("Checking for newer commits…")).toHaveCount(0);
   }
 
   async selectFile(path: string): Promise<void> {
@@ -56,6 +57,8 @@ export class ReviewDriver {
   }
 
   async expectProgress(done: number, total: number): Promise<void> {
-    await expect(this.page.locator(".context-toolbar .progress")).toHaveText(`${done}/${total} reviewed`);
+    const progress = this.page.locator(".finish-bar .count");
+    if (done === total) await expect(progress).toContainText(/Both files reviewed|All \d+ files reviewed|The one file is reviewed|You finished this review/);
+    else await expect(progress).toContainText(`${done} of ${total} file`);
   }
 }

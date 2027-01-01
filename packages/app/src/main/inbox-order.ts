@@ -1,12 +1,12 @@
 import type { InboxRow } from "../inbox.js";
 
-const rank = ["Note answered", "Agent handed off", "Changed since your review", "Review requested"];
+const rank = ["Note answered", "Agent handed off", "Changed since your review", "Review requested", "Review in progress"];
 
 function groupRank(row: InboxRow): number {
   if (row.needsYou) return rank.indexOf(row.reason);
-  if (row.reason === "Draft") return 5;
-  if (["Reviewed", "Merged", "Closed"].includes(row.reason)) return 6;
-  return 4;
+  if (row.reason === "Draft") return 6;
+  if (["Reviewed", "Merged", "Closed"].includes(row.reason)) return 7;
+  return 5;
 }
 
 function time(row: InboxRow): string {

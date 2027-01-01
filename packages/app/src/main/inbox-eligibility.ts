@@ -2,7 +2,7 @@ import type { ChangedFile, InboxEntry } from "@gander/shared";
 
 export type InboxReason = "Note answered" | "Agent handed off" | "Changed since your review" | "Review requested"
   | "Merged" | "Closed" | "Draft" | "Waiting for current handoff" | "Handoff withdrawn"
-  | "Reviewed" | "Note in progress" | "Waiting" | "Source unavailable" | "Refreshing";
+  | "Review in progress" | "Reviewed" | "Note in progress" | "Waiting" | "Source unavailable" | "Refreshing";
 
 export interface Eligibility {
   needsYou: boolean | null;
@@ -41,7 +41,7 @@ export function deriveInboxEntry(facts: InboxFacts | null, previous?: Eligibilit
     && files.every(file => review.finish!.files.some(saved => matches(file, saved)));
   const changed = review.finish ? !sameManifest
     : files.some(file => review.files.some(saved => saved.path === file.path && (saved.baseHash !== null || saved.headHash !== null) && !matches(file, saved)));
-  const complete = review.finish ? sameManifest && (checked || files.length === 0) : checked;
+  const complete = review.finish !== null && sameManifest && (checked || files.length === 0);
   if (facts.state === "MERGED") return result(false, "Merged");
   if (facts.state === "CLOSED") return result(false, "Closed");
   if (facts.draft) return result(false, "Draft");
@@ -53,6 +53,7 @@ export function deriveInboxEntry(facts: InboxFacts | null, previous?: Eligibilit
   if (changed) return result(true, "Changed since your review");
   if (requested && !complete && !working) return result(true, "Review requested");
   if (complete) return result(false, "Reviewed");
+  if (checked && !review.finish && !working) return result(true, "Review in progress");
   if (working) return result(false, "Note in progress");
   return result(false, "Waiting");
 }

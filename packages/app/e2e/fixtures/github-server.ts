@@ -31,6 +31,8 @@ export interface PullRequestFixture {
   updatedAt?: string;
   requestedReviewers?: string[];
   checks?: string | null;
+  status?: string;
+  action?: string;
   user?: GithubActorFixture;
   assignees?: GithubActorFixture[];
   stack?: { id: number; size: number; position: number };
@@ -59,6 +61,12 @@ export class GithubServer {
   beforeInboxList?: () => void | Promise<void>;
   beforeInboxCandidate?: () => void | Promise<void>;
   inboxListRequests = 0;
+  rollupDeniedTokens = new Set<string>();
+  statusDeniedTokens = new Set<string>();
+  actionsDeniedTokens = new Set<string>();
+  checkRequests = 0;
+  beforeActions?: (repoId: string) => Promise<number | undefined>;
+  githubRequests = 0;
   inboxCandidateRequests = 0;
   conditionalListRequests = 0;
   unavailableRepositories = new Set<string>();
@@ -69,6 +77,7 @@ export class GithubServer {
 
   private constructor() {
     this.server = Fastify({ logger: false });
+    this.server.addHook("onRequest", async () => { this.githubRequests++; });
     this.server.addHook("preHandler", async request => {
       const delay = request.url === "/graphql" ? this.graphqlDelay : this.restDelay;
       if (delay) await new Promise(resolve => setTimeout(resolve, delay));
@@ -80,10 +89,14 @@ export class GithubServer {
           return reply.code(401).send({ message: "Bad credentials" });
         }
         const variables = request.body.variables ?? {};
+        const token = request.headers.authorization?.slice(7) ?? "";
+        const query = request.body.query ?? "";
+        const deniedField = query.includes("statusCheckRollup") && this.rollupDeniedTokens.has(token) ? "statusCheckRollup" : query.includes("status { state contexts") && this.statusDeniedTokens.has(token) ? "status" : null;
         const rateLimit = { cost: 36, remaining: 4000, resetAt: "2026-12-31T00:00:00.000Z" };
         const viewer = { login: this.tokenAccounts.get(request.headers.authorization?.slice(7) ?? "") ?? "e2e-reviewer" };
         if (request.body.query?.includes("query InboxListing")) {
           this.inboxListRequests++;
+          if (deniedField) return { errors: [{ message: `Resource not accessible for ${deniedField}`, path: ["r0", "pullRequests", "nodes", "0", "commits", "nodes", "0", "commit", deniedField] }] };
           // Capture responses before the gate so a late response can represent older facts.
           const data: Record<string, unknown> = { viewer, rateLimit };
           const errors: Array<{ message: string; path: string[] }> = [];
@@ -105,7 +118,7 @@ export class GithubServer {
             const prs = repo.pullRequests.filter(pr => !pr.closedAs);
             data[alias] = { pullRequests: {
               totalCount: prs.length, pageInfo: { hasNextPage: prs.length > offset + 100, endCursor: String(offset + 100) },
-              nodes: prs.slice(offset, offset + 100).map(pr => this.graphqlPr(repoId, pr)),
+              nodes: prs.slice(offset, offset + 100).map(pr => this.graphqlPr(repoId, pr, query)),
             } };
           }
           await this.beforeInboxList?.();
@@ -113,6 +126,7 @@ export class GithubServer {
         }
         if (request.body.query?.includes("query InboxCandidate")) {
           this.inboxCandidateRequests++;
+          if (deniedField) return { errors: [{ message: `Resource not accessible for ${deniedField}`, path: ["repository", deniedField] }] };
           await this.beforeInboxCandidate?.();
           const repoId = `${variables.owner}/${variables.name}`;
           const number = Number(variables.number);
@@ -122,7 +136,7 @@ export class GithubServer {
           const pr = this.repositories.get(repoId)?.pullRequests.find(pr => pr.number === variables.number);
           if (!this.accepts(request.headers.authorization, repoId)) return { errors: [{ message: "Repository forbidden" }] };
           if (!pr || this.unavailableRepositories.has(repoId)) return { errors: [{ message: "Pull request unavailable" }] };
-          return { data: { viewer, rateLimit, repository: { pullRequest: this.graphqlPr(repoId, pr) } } };
+          return { data: { viewer, rateLimit, repository: { pullRequest: this.graphqlPr(repoId, pr, query) } } };
         }
         if (request.body.query?.includes("query InboxReviewRequests")) {
           for (const [repoId, repo] of this.repositories) {
@@ -214,6 +228,23 @@ export class GithubServer {
         };
       },
     );
+    github.server.get<{ Params: { owner: string; repo: string; sha: string } }>("/repos/:owner/:repo/commits/:sha/status", async (request, reply) => {
+      github.checkRequests++;
+      const { owner, repo, sha } = request.params;
+      const repoId = `${owner}/${repo}`;
+      if (!github.accepts(request.headers.authorization, repoId) || github.statusDeniedTokens.has(request.headers.authorization?.slice(7) ?? "")) return reply.code(403).send({ message: "Resource not accessible" });
+      const pr = github.repositories.get(repoId)?.pullRequests.find(pr => pr.headSha === sha);
+      return { state: pr?.status ?? "PENDING", total_count: pr?.status ? 1 : 0 };
+    });
+    github.server.get<{ Params: { owner: string; repo: string }; Querystring: { head_sha: string } }>("/repos/:owner/:repo/actions/runs", async (request, reply) => {
+      github.checkRequests++;
+      const repoId = `${request.params.owner}/${request.params.repo}`;
+      if (!github.accepts(request.headers.authorization, repoId) || github.actionsDeniedTokens.has(request.headers.authorization?.slice(7) ?? "")) return reply.code(403).send({ message: "Resource not accessible" });
+      const status = await github.beforeActions?.(repoId);
+      if (status) return reply.code(status).send({ message: "Resource not accessible" });
+      const pr = github.repositories.get(repoId)?.pullRequests.find(pr => pr.headSha === request.query.head_sha);
+      return { workflow_runs: pr?.action ? [{ status: pr.action === "pending" ? "in_progress" : "completed", conclusion: pr.action === "pending" ? null : pr.action }] : [] };
+    });
     github.url = await github.server.listen({ host: "127.0.0.1", port: 0 });
     return github;
   }
@@ -284,7 +315,7 @@ export class GithubServer {
     };
   }
 
-  private graphqlPr(repoId: string, pr: PullRequestFixture) {
+  private graphqlPr(repoId: string, pr: PullRequestFixture, query: string) {
     const author = pr.user ?? defaultAuthor;
     return {
       id: this.pullRequestId(repoId, pr.number), number: pr.number, title: pr.title,
@@ -294,7 +325,8 @@ export class GithubServer {
       author: { login: author.login, __typename: author.type ?? "User", name: author.name ?? null, avatarUrl: author.avatarUrl ?? "" },
       assignees: { nodes: (pr.assignees ?? []).map(actor => ({ login: actor.login, name: actor.name ?? null, avatarUrl: actor.avatarUrl ?? "" })) },
       reviewRequests: this.graphqlRequests(pr),
-      commits: { nodes: [{ commit: { oid: pr.headSha, statusCheckRollup: pr.checks ? { state: pr.checks } : null } }] },
+      commits: { nodes: [{ commit: { oid: pr.headSha, ...(query.includes("statusCheckRollup") ? { statusCheckRollup: pr.checks ? { state: pr.checks } : null } : {}),
+        ...(query.includes("status { state contexts") ? { status: pr.status ? { state: pr.status, contexts: [{ state: pr.status }] } : null } : {}) } }] },
     };
   }
 
