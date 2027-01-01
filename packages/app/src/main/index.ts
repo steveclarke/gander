@@ -47,6 +47,7 @@ const pendingFinishes = new Map<number, Promise<unknown>>();
 const localWatchers = new Map<number, LocalViewWatcher>();
 const localViews = new Map<number, LocalView>();
 const localOpenGenerations = new Map<number, number>();
+const worktreeOpenGenerations = new Map<number, number>();
 
 function closeLocalView(senderId: number): void {
   localWatchers.get(senderId)?.close();
@@ -55,9 +56,9 @@ function closeLocalView(senderId: number): void {
 }
 
 /** Invalidates any open still in flight for this window, so a superseded one discards its result. */
-function nextLocalOpenGeneration(senderId: number): number {
-  const generation = (localOpenGenerations.get(senderId) ?? 0) + 1;
-  localOpenGenerations.set(senderId, generation);
+function nextLocalOpenGeneration(senderId: number, generations = localOpenGenerations): number {
+  const generation = (generations.get(senderId) ?? 0) + 1;
+  generations.set(senderId, generation);
   return generation;
 }
 
@@ -221,7 +222,7 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
   });
   ipcMain.handle("gander:openLocal", async (event, repoId: string, path: string) => {
     const senderId = event.sender.id;
-    const generation = nextLocalOpenGeneration(senderId);
+    const generation = nextLocalOpenGeneration(senderId, worktreeOpenGenerations);
     const worktrees = await git.listWorktrees(requireRepo(repoId).localPath);
     const selected = worktrees.find((worktree) => worktree.path === path);
     if (!selected) throw new Error(`${path} is not a worktree of ${repoId}`);
@@ -234,7 +235,7 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
       if (update.view) localViews.set(senderId, update.view);
       event.sender.send("gander:localViewChanged", update);
     }, view);
-    if (localOpenGenerations.get(senderId) !== generation) {
+    if (worktreeOpenGenerations.get(senderId) !== generation) {
       watcher.close();
       return view;
     }
@@ -266,7 +267,7 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     return git.localImage(view.worktree.path, view.mergeBaseSha, path, file.basePath);
   });
   ipcMain.handle("gander:closeLocal", async (event) => {
-    nextLocalOpenGeneration(event.sender.id);
+    nextLocalOpenGeneration(event.sender.id, worktreeOpenGenerations);
     closeLocalView(event.sender.id);
   });
   ipcMain.handle("gander:listPrs", async (_e, repoId: string) => (await withReviewSession(routing, repoId, (reviewer) => reviewer.listPrsWithProgress(repoId))).result);
@@ -307,7 +308,6 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
   ipcMain.handle("gander:refreshInbox", (_event, kind?: InboxRefresh) => { inboxActive = true; return inbox.refresh(kind); });
   function recordInboxOpen(senderId: number, generation: number, key: InboxKey, scope?: string) {
     if (localOpenGenerations.get(senderId) !== generation) return;
-    closeLocalView(senderId);
     cfg.lastReview = key;
     saveConfig(cfg);
     inbox.prepareAfter(scope, key);
@@ -357,7 +357,7 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     // The candidate search can take longer than the write. Attach a rejection handler
     // immediately; opening still awaits its actual result.
     void approved.catch(() => {});
-    const nextRead = inbox.openCandidate({ scope, after: key }, sendInboxPreview(event.sender, generation, previewId), approved)
+    const nextRead = request.openNext === false ? Promise.resolve({ next: null }) : inbox.openCandidate({ scope, after: key }, sendInboxPreview(event.sender, generation, previewId), approved)
       .then(next => ({ next }), error => ({ next: null, nextError: (error as Error).message }));
     let finished;
     try { ({ result: finished } = await write); }
@@ -490,6 +490,7 @@ function installMenu(updates: UpdateController | null): void {
     setZoom: zoomController.set,
     currentZoom: zoomController.current,
     checkForUpdates: updates?.checkManually,
+    command: (id) => (BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0])?.webContents.send("gander:command", id),
   });
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }

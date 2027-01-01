@@ -60,7 +60,7 @@ async function toggleDirectory(path: string): Promise<void> {
         v-if="entry.kind === 'directory'"
         class="tnode isdir"
         type="button"
-        :style="{ paddingLeft: `${10 + depth * 16}px` }"
+        :style="{ paddingLeft: `${8 + depth * 12}px` }"
         :aria-expanded="expanded.has(entry.path)"
         :aria-busy="loading.has(entry.path) || undefined"
         @click="toggleDirectory(entry.path)"
@@ -92,7 +92,7 @@ async function toggleDirectory(path: string): Promise<void> {
         class="tnode"
         :class="{ sel: entry.path === store.selectedPath }"
         type="button"
-        :style="{ paddingLeft: `${10 + depth * 16}px` }"
+        :style="{ paddingLeft: `${8 + depth * 12}px` }"
         @click="store.select(entry.path)"
       >
         <span class="hierarchy-slot" aria-hidden="true" />

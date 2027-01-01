@@ -10,7 +10,7 @@ watch(avatarUrl, () => { loaded.value = false; failed.value = false; });
 const initials = computed(() => (props.owner?.name ?? "").split(/\s+/u).slice(0, 2).map(word => Array.from(word)[0]).join("").toLocaleUpperCase());
 </script>
 <template>
-  <span class="pr-avatar" aria-hidden="true">
+  <span class="pr-avatar" aria-hidden="true" :title="owner?.name ?? 'Unknown'">
     <template v-if="!loaded">
       <Bot v-if="owner?.isBot" :size="11" />
       <UserRound v-else-if="!owner" :size="11" />

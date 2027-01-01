@@ -1,403 +1,539 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, shallowRef, watch } from "vue";
-import { X } from "@lucide/vue";
+import { ArrowLeft, X } from "@lucide/vue";
+import type { Note } from "@gander/shared";
 import type { InboxKey, InboxRow, InboxSnapshot } from "../../inbox.js";
-import ReviewFooter from "./components/ReviewFooter.vue";
-import ReviewInbox from "./components/ReviewInbox.vue";
+import { effectiveTreeTypography } from "../../settings.js";
 import { api } from "./api.js";
 import { createStore, readable } from "./store.js";
 import { createEditorSettingsStore } from "./editor-settings-store.js";
-import { effectiveTreeTypography } from "../../settings.js";
-import { basename } from "./paths.js";
-import { currentLine } from "./selection.js";
+import type { Command } from "./keymap.js";
+import { currentLine, revealLine } from "./selection.js";
 import type { NoteDraft, NoteTarget } from "./selection.js";
-import { useWorkbench } from "./composables/use-workbench.js";
 import { useReviewKeyboard } from "./composables/use-review-keyboard.js";
 import { useWindowZoom } from "./composables/use-window-zoom.js";
 import { useBackgroundRefresh } from "./composables/use-background-refresh.js";
-import ActivityRail from "./components/ActivityRail.vue";
-import ConfirmDialog from "./components/ConfirmDialog.vue";
-import ServerChoiceDialog from "./components/ServerChoiceDialog.vue";
-import KeymapHelp from "./components/KeymapHelp.vue";
-import LocalSurface from "./components/LocalSurface.vue";
-import ReviewSurface from "./components/ReviewSurface.vue";
-import SettingsPane from "./components/SettingsPane.vue";
-import StatusBar from "./components/StatusBar.vue";
-import TargetBar from "./components/TargetBar.vue";
-import WorkbenchSidebar from "./components/WorkbenchSidebar.vue";
-import QuickFilePicker from "./components/QuickFilePicker.vue";
+import type { SettingsCategory } from "./composables/use-workbench.js";
+import {
+  defaultWidth, dismissFloating, hide, isDocked, isFloating, isOnTop, isVisible, maxWidth, MIN_WIDTH, moveView, other, panels,
+  RAIL_WIDTH, resetPanels, setKeep, setWidth, show, toggleSide, VIEW_IDS, VIEW_LABEL, viewsOn, type Side, type ViewId,
+} from "./panels.js";
+import { drag } from "./panel-drag.js";
+import { age, clock, finishedAt, sectionOf, shortRepo } from "./pull-words.js";
+import { lastOpen, rememberOpen, rememberPath, reviewId, type OpenReview } from "./resume.js";
 import { revealReviewFile } from "./tree-nav.js";
+import ContextMenu, { type MenuItem } from "./components/ContextMenu.vue";
+import DiffPane from "./components/DiffPane.vue";
+import EmptyEditor from "./components/EmptyEditor.vue";
+import FinishBar from "./components/FinishBar.vue";
+import FullFilePane from "./components/FullFilePane.vue";
+import HoverName from "./components/HoverName.vue";
+import KeymapHelp from "./components/KeymapHelp.vue";
+import LocalView from "./components/LocalView.vue";
+import PanelRail from "./components/PanelRail.vue";
+import PullRequestPicker from "./components/PullRequestPicker.vue";
+import PullRequestsView from "./components/PullRequestsView.vue";
+import QuickFilePicker from "./components/QuickFilePicker.vue";
+import ReviewEditor from "./components/ReviewEditor.vue";
+import ReviewView from "./components/ReviewView.vue";
+import SettingsPane from "./components/SettingsPane.vue";
+import Splitter from "./components/Splitter.vue";
+import StatusBar from "./components/StatusBar.vue";
+import TopBar from "./components/TopBar.vue";
 
+// The review and the checkout beside it are two open things, so each has its own store:
+// looking something up in Explorer never closes the review.
 const store = createStore(api);
+const local = createStore({ ...api, listPrs: async () => [] });
 const editorSettings = createEditorSettingsStore(api, api.initialWindowState.colorTheme);
-const {
-  activeMode, surfaceMode, settingsCategory, unconfigured,
-  openSettings, closeSettings, onConnected,
-  chooseRepo, removeRepo, selectRepo, selectWorktree, selectMode, openPr,
-} = useWorkbench(store, api);
 const { level: zoomLevel, change: changeZoom } = useWindowZoom(api);
 const integratedTitleBar = api.initialWindowState.windowStyle === "integrated-titlebar";
+const treeTypography = computed(() => effectiveTreeTypography(editorSettings.settings));
+const iconTheme = computed(() => editorSettings.settings.workbench.iconTheme);
 
-const drafts = shallowReactive(new Map<string, NoteDraft>());
-const capturingDrafts = new Set<string>();
-const reviewKey = computed(() => {
-  if (!store.view?.reviewServerKey || !store.currentRepoId || store.currentRepoId !== store.targetRepoId) return null;
-  return JSON.stringify([store.view.reviewServerKey, store.currentRepoId, store.view.pr.number]);
-});
-const noteDraft = computed(() => reviewKey.value === null ? null : drafts.get(reviewKey.value) ?? null);
-const noteFocusRequest = shallowRef(0);
+// Refs to components inside a v-for arrive as arrays, so the list is held by hand.
+const pullsView = shallowRef<InstanceType<typeof PullRequestsView> | null>(null);
+const localViews: Record<"explorer" | "changes", InstanceType<typeof LocalView> | null> = { explorer: null, changes: null };
+function showLocal(view: "explorer" | "changes"): void {
+  settingsOpen.value = false;
+  show(view);
+  void nextTick(() => localViews[view]?.focus());
+}
+const editor = ref<InstanceType<typeof ReviewEditor> | null>(null);
+/** What the editor area holds. Changing the side bar never changes it; opening a file does. */
+const reading = shallowRef<"review" | "explorer" | "changes">("review");
+const settingsOpen = ref(false);
+const settingsCategory = shallowRef<SettingsCategory>("workbench");
 const drawerOpen = ref(false);
-const treeVisible = ref(true);
 const helpOpen = ref(false);
 const quickFileOpen = shallowRef(false);
-const repoPendingRemoval = ref<string | null>(null);
-const reviewSurface = ref<InstanceType<typeof ReviewSurface> | null>(null);
+const pickerOpen = shallowRef(false);
 
+// ---- The list ---------------------------------------------------------------------------
 const inbox = shallowRef<InboxSnapshot | null>(null);
-const scope = ref<string | null>(null);
-const expanded = ref(false);
-const projectPicker = ref<InstanceType<typeof TargetBar> | null>(null);
-const selectedInboxKey = computed<InboxKey | null>(() => store.inboxPreview?.key ?? (store.currentRepoId && store.view ? { repoId: store.currentRepoId, prNumber: store.view.pr.number } : null));
+const checking = ref(false);
+const checkedAt = ref<number | null>(null);
+const now = ref(Date.now());
+const checkedText = computed(() => {
+  if (checking.value) return "Checking…";
+  if (checkedAt.value === null) return "";
+  if (now.value - checkedAt.value < 20_000) return "Just now";
+  return new Date(checkedAt.value).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+});
+const rows = computed(() => inbox.value?.rows ?? []);
+const needsRows = computed(() => rows.value.filter(row => sectionOf(row) === "needs"));
+const viewer = computed(() => inbox.value?.viewer ?? null);
+const same = (a: InboxKey | null, b: InboxKey | null): boolean => !!a && !!b && a.repoId === b.repoId && a.prNumber === b.prNumber;
+const keyOf = (row: InboxKey): InboxKey => ({ repoId: row.repoId, prNumber: row.prNumber });
+const rowFor = (key: InboxKey | null): InboxRow | null => rows.value.find(row => same(row, key)) ?? null;
+
 function applyInbox(snapshot: InboxSnapshot): void {
   if (inbox.value && snapshot.sequence < inbox.value.sequence) return;
-  const previous = inbox.value?.rows.find(row => row.repoId === store.currentRepoId && row.prNumber === store.view?.pr.number);
-  const current = snapshot.rows.find(row => row.repoId === store.currentRepoId && row.prNumber === store.view?.pr.number);
   inbox.value = snapshot;
-  if (previous?.service.error && current?.service.observedAt && !current.service.error && store.view) {
-    void store.checkService();
-    void refreshReview();
-  }
+  void reopenLast();
 }
-async function refreshInbox(): Promise<void> {
-  try { applyInbox(await api.refreshInbox()); }
-  catch (error) { store.error = readable((error as Error).message); }
+async function readInbox(kind: "all" | "service" | "force"): Promise<void> {
+  try {
+    applyInbox(await api.refreshInbox(kind));
+    if (kind !== "service") checkedAt.value = now.value = Date.now();
+  } catch (error) { store.error = readable((error as Error).message); }
 }
-async function selectScope(repoId: string | null): Promise<void> {
-  scope.value = repoId;
-  if (!store.view) await store.openInbox(undefined, repoId ?? undefined);
+/** A person pressing refresh: it always reads again, and says so. */
+async function refreshAll(): Promise<void> {
+  if (checking.value) return;
+  checking.value = true;
+  await Promise.all([readInbox("force"), refreshReview(), new Promise(resolve => setTimeout(resolve, 450))]);
+  checking.value = false;
 }
-async function selectInbox(row: InboxRow): Promise<void> {
-  const key = { repoId: row.repoId, prNumber: row.prNumber };
-  expanded.value = false;
-  await store.openInbox(key, scope.value ?? undefined, undefined, row.pr);
+
+// ---- The review ------------------------------------------------------------------------
+const openKey = computed<InboxKey | null>(() => store.inboxPreview?.key ?? (store.currentRepoId && store.view ? { repoId: store.currentRepoId, prNumber: store.view.pr.number } : null));
+const openRow = computed(() => rowFor(openKey.value));
+const openPull = computed(() => store.inboxPreview?.pr ?? store.view?.pr ?? null);
+const reviewOpen = computed(() => openKey.value !== null);
+const nameOf = (key: InboxKey): string => `${shortRepo(key.repoId)} #${key.prNumber}`;
+
+/** The review that was open when the window closed. It opens again by itself, with the panels as they were. */
+const reopening = shallowRef<OpenReview | null>(lastOpen());
+async function reopenLast(): Promise<void> {
+  const row = reopening.value && rowFor(reopening.value.key);
+  if (!row) return;
+  reopening.value = null;
+  remember(keyOf(row));
+  await store.openInbox(keyOf(row), undefined, undefined, row.pr);
 }
-const selectedRow = computed(() => inbox.value?.rows.find(row => row.repoId === selectedInboxKey.value?.repoId && row.prNumber === selectedInboxKey.value.prNumber));
-const readyNext = computed(() => inbox.value?.rows.some(row => row.needsYou && (!scope.value || row.repoId === scope.value) && row !== selectedRow.value));
-const completed = ref<{ key: string; headSha: string; baseSha: string; handoffRevision: number } | null>(null);
-const finishedCurrent = computed(() => {
-  const view = store.view;
-  const marker = completed.value;
-  return !!view && !!marker && marker.key === reviewKey.value &&
-    marker.headSha === (view.reviewHeadSha ?? view.pr.headSha) && marker.baseSha === view.pr.baseSha &&
-    marker.handoffRevision === (selectedRow.value?.review?.handoffState.revision ?? 0) &&
-    view.files.every(file => file.checked) && !view.notes.some(note => note.state === "addressed");
-});
-watch([reviewKey, finishedCurrent], ([key, finished]) => {
-  if (!finished && key && completed.value?.key === key) completed.value = null;
-});
-type CompletionAction = "finish" | "next" | "notes" | "none";
-const completion = computed<{ label: string; detail: string; action: CompletionAction }>(() => {
-  const view = store.view;
-  const next = !!readyNext.value;
-  const label = view?.closedAs || finishedCurrent.value
-    ? finishedCurrent.value && !next ? "Review finished" : "Next review"
-    : next ? "Finish & next" : "Finish review";
-  const blocked = (detail: string) => ({ label, detail, action: "none" as const });
-  if (!view || !view.reviewSessionId || !selectedInboxKey.value) return blocked("");
-  if (store.openingPrNumber !== null) return blocked("Opening pull request…");
-  if (store.busy || store.writingReview) return blocked("Working…");
-  // A terminal review has no writable state. Advancing never requires its old draft or
-  // addressed notes to be resolved, and a completed review needs no second Finish.
-  if (view.closedAs || finishedCurrent.value) {
-    return next ? { label, detail: "", action: "next" } : blocked(finishedCurrent.value ? "Review finished" : "No reviews need you");
-  }
-  if (store.serviceStatus.state === "unreachable" || store.serviceStatus.state === "incompatible" ||
-      view.serviceStateFresh === false || view.diffOutdated || selectedRow.value?.github.error || selectedRow.value?.content.error) {
-    return blocked("Refresh the review");
-  }
-  if (noteDraft.value) return blocked("Save or dismiss the note first");
-  if (view.notes.some(note => note.state === "addressed")) return { label: "Confirm answered notes", detail: "", action: "notes" };
-  if (view.files.some(file => !file.checked)) return blocked("Review remaining files");
-  return { label, detail: "", action: "finish" };
-});
-async function finishReview(): Promise<void> {
-  const action = completion.value.action;
-  const key = selectedInboxKey.value;
-  if (action === "none" || !store.view || !key) return;
-  if (action === "notes") { drawerOpen.value = true; return; }
-  expanded.value = false;
-  const current = reviewKey.value;
-  if (action === "next") { await store.openInbox(undefined, scope.value ?? undefined, key); return; }
-  const view = store.view;
-  const version = selectedRow.value?.review?.reviewVersion ?? 0;
-  const request = { key, reviewSessionId: view.reviewSessionId!, headSha: view.reviewHeadSha ?? view.pr.headSha, baseSha: view.pr.baseSha,
-    reviewVersion: version, handoffRevision: selectedRow.value?.review?.handoffState.revision ?? 0, notes: JSON.parse(JSON.stringify(view.notes)), scope: scope.value ?? undefined, files: JSON.parse(JSON.stringify(view.files)) };
-  if (await store.finishInbox(request)) {
-    if (current) completed.value = { key: current, headSha: request.headSha, baseSha: request.baseSha, handoffRevision: request.handoffRevision };
-  } else if (reviewKey.value === current) {
-    await store.refresh();
-    void refreshInbox();
-  }
+/** It was merged or closed meanwhile, so the list is where to go on from. */
+function nothingToReopen(): void {
+  if (!reopening.value) return;
+  reopening.value = null;
+  rememberOpen(null);
+  hide("review");
+  showList();
 }
-let inboxPoll: ReturnType<typeof setInterval> | undefined;
-let listPoll: ReturnType<typeof setInterval> | undefined;
-let unsubscribeSource: (() => void) | undefined;
-let unsubscribeScope: (() => void) | undefined;
-let unsubscribeInbox: (() => void) | undefined;
-onMounted(() => {
-  unsubscribeInbox = api.onInboxChanged(applyInbox);
-  unsubscribeSource = api.onServersChanged(() => { inbox.value = null; void refreshInbox(); });
-  unsubscribeScope = api.onOpenTarget(target => { scope.value = target.repoId; });
-  void api.initialTarget().then(target => { if (target) scope.value = target.repoId; });
-  listPoll = setInterval(() => void refreshInbox(), 120_000);
-  inboxPoll = setInterval(() => void api.refreshInbox("service").then(applyInbox).catch(error => { store.error = readable((error as Error).message); }), 30_000);
-  window.addEventListener("focus", refreshInbox);
-  void api.inboxSnapshot().then(applyInbox).catch(error => { store.error = readable((error as Error).message); });
-  void refreshInbox();
-});
-onBeforeUnmount(() => { unsubscribeInbox?.(); unsubscribeSource?.(); unsubscribeScope?.(); clearInterval(inboxPoll); clearInterval(listPoll); window.removeEventListener("focus", refreshInbox); });
 
-const treeTypography = computed(() => effectiveTreeTypography(editorSettings.settings));
-const repoName = computed(() => store.currentRepoId === null ? "" : basename(store.currentRepoId));
-
-const treeJump = useReviewKeyboard({
-  store,
-  mode: () => activeMode.value,
-  treeVisible,
-  drawerOpen,
-  helpOpen,
-  diff: () => reviewSurface.value,
-  captureNote: () => openNote(),
-  openQuickFile,
-  toggleInbox: () => { if (activeMode.value === "pulls") expanded.value = !expanded.value; },
-  projectPicker: () => projectPicker.value?.toggle(),
-  finishReview,
-  dismissPanel: () => { if (drawerOpen.value) { drawerOpen.value = false; return true; } if (expanded.value) { expanded.value = false; return true; } return false; },
-  showInbox: () => { if (activeMode.value === "pulls") expanded.value = true; },
-});
-
-const refreshReview = useBackgroundRefresh(store, () => store.view !== null || store.localView !== null);
-
-onMounted(() => {
-  void editorSettings.load();
-  void store.loadGithubViewedSync();
-});
-
-// The notes belong to the pull request being reviewed, so leaving it puts them away.
-watch(() => store.serviceStatus, (status, previous) => {
-  if ((status.state === "connected" || status.state === "newer") && (previous.state === "unreachable" || previous.state === "incompatible")) void refreshInbox();
-});
-
-watch(activeMode, (mode) => {
-  if (mode === "pulls") return;
-  drawerOpen.value = false;
+async function openReview(row: InboxRow, via: "choice" | "history" = "choice"): Promise<void> {
+  const key = keyOf(row);
+  reopening.value = null;
+  settingsOpen.value = false;
+  reading.value = "review";
+  if (via === "choice") remember(key);
+  if (same(key, openKey.value)) { enterReview(); return; }
+  // A note that was being written comes back with its review; the drawer opens for it.
+  drawerOpen.value = noteDrafts.has(id(key));
+  const opening = store.openInbox(key, undefined, undefined, row.pr);
+  enterReview();
+  await opening;
+}
+/** The list steps aside and the files take the side bar, wherever each of them lives. */
+function enterReview(): void {
+  if (!panels.keep.pulls) hide("pulls");
+  show("review");
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+}
+function showList(filter = false): void {
+  settingsOpen.value = false;
+  show("pulls");
+  if (filter) pullsView.value?.focusFilter(); else void pullsView.value?.focus();
+}
+const listCoversReview = computed(() => isOnTop("pulls") && (panels.side.pulls === panels.side.review || !panels.keep.pulls));
+function leaveList(): boolean {
+  if (!reviewOpen.value) return false;
+  if (listCoversReview.value) enterReview();
+  else if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  return true;
+}
+function toggleList(): void {
+  const inList = !!document.activeElement?.closest(".pulls-view");
+  if (isOnTop("pulls") && reviewOpen.value && (inList || listCoversReview.value)) leaveList();
+  else showList();
+}
+watch(() => [openKey.value, store.selectedPath] as const, ([key, path]) => { if (key && path && store.view) rememberPath(reviewId(key), path); });
+watch(openKey, (key, before) => {
+  if (same(key, before ?? null)) return;
   quickFileOpen.value = false;
+  rememberOpen(key && openPull.value ? { key, title: openPull.value.title } : null);
 });
+watch([openKey, openPull], ([key, pull]) => { document.title = key && pull ? `${nameOf(key)} ${pull.title} - Gander` : "Gander"; }, { immediate: true });
 
-watch(reviewKey, async () => {
-  quickFileOpen.value = false;
-  await nextTick();
-  document.querySelector(".right-files .tnode.sel")?.scrollIntoView({ block: "nearest" });
-});
-watch([noteDraft, activeMode], ([draft, mode]) => {
-  if (draft && mode === "pulls") drawerOpen.value = true;
-});
+// ---- Back and forward between reviews ---------------------------------------------------
+const trail = ref<InboxKey[]>([]);
+const trailAt = ref(-1);
+function remember(key: InboxKey): void {
+  if (same(trail.value[trailAt.value] ?? null, key)) return;
+  trail.value = [...trail.value.slice(0, trailAt.value + 1), key].slice(-50);
+  trailAt.value = trail.value.length - 1;
+}
+/** With nothing open, Back returns to the last review rather than the one before it. */
+function neighbour(step: -1 | 1): number | null {
+  if (step === -1 && !reviewOpen.value) return trail.value[trailAt.value] && rowFor(trail.value[trailAt.value]!) ? trailAt.value : null;
+  for (let at = trailAt.value + step; at >= 0 && at < trail.value.length; at += step) if (rowFor(trail.value[at]!)) return at;
+  return null;
+}
+const backAt = computed(() => neighbour(-1));
+const forwardAt = computed(() => neighbour(1));
+const label = (at: number | null): string | null => at === null ? null : nameOf(trail.value[at]!);
+function go(at: number | null): void {
+  const row = at === null ? null : rowFor(trail.value[at]!);
+  if (!row || at === null) return;
+  trailAt.value = at;
+  void openReview(row, "history");
+}
 
+// ---- Finishing -------------------------------------------------------------------------
+const id = (key: InboxKey): string => reviewId(key);
+/** The order of what needs him as it stood while this review was in it. */
+let order: string[] = [];
+watch([needsRows, openKey], ([needs, key]) => {
+  const ids = needs.map(id);
+  if (!key || ids.includes(id(key))) order = ids;
+}, { immediate: true });
+/** The next one down the list, going round to the top after the last. */
+const nextRow = computed<InboxRow | null>(() => {
+  const key = openKey.value;
+  const waiting = needsRows.value.filter(row => !same(row, key));
+  if (!key || !waiting.length) return waiting[0] ?? null;
+  const from = order.indexOf(id(key));
+  const after = [...order.slice(from + 1), ...order.slice(0, Math.max(0, from))];
+  return after.map(name => waiting.find(row => id(row) === name)).find(row => row !== undefined) ?? waiting[0] ?? null;
+});
+const answersLeft = computed(() => store.view?.notes.filter(note => note.state === "addressed").length ?? 0);
+const complete = computed(() => !!store.view && store.view.files.every(file => file.checked) && answersLeft.value === 0);
+const handoffRevision = computed(() => openRow.value?.review?.handoffState.revision ?? 0);
+const headSha = computed(() => store.view?.reviewHeadSha ?? store.view?.pr.headSha ?? "");
+/** When this review was finished, as the review server has it; null until then, and again once reopened. */
+const doneAt = computed(() => complete.value && openRow.value?.review?.finish?.headSha === headSha.value ? finishedAt(openRow.value) : null);
+const finished = computed(() => doneAt.value === null ? null : { ago: age(doneAt.value, now.value), at: clock(doneAt.value) });
+const blocked = computed(() => {
+  if (finished.value) return "";
+  if (noteDraft.value) return "Save or discard your note first";
+  if (store.serviceStatus.state === "unreachable" || store.serviceStatus.state === "incompatible") return "The review server cannot be reached";
+  return "";
+});
+const working = computed(() => store.openingPrNumber !== null || store.busy || store.writingReview);
+const attention = ref(0);
+async function finish(then: "next" | "list"): Promise<void> {
+  const view = store.view, key = openKey.value;
+  if (!view || !key || reading.value !== "review") return;
+  if (!complete.value) { attention.value += 1; return; }
+  if (blocked.value || store.openingPrNumber !== null || store.writingReview) return;
+  const next = then === "next" ? nextRow.value : null;
+  if (!finished.value) {
+    const done = await store.finishInbox({
+      key, reviewSessionId: view.reviewSessionId!, headSha: headSha.value, baseSha: view.pr.baseSha, openNext: false,
+      reviewVersion: openRow.value?.review?.reviewVersion ?? 0, handoffRevision: handoffRevision.value,
+      notes: JSON.parse(JSON.stringify(view.notes)), files: JSON.parse(JSON.stringify(view.files)),
+    });
+    if (!done) { await store.refresh(); void readInbox("service"); return; }
+    void readInbox("service");
+  }
+  if (next) { await openReview(next); return; }
+  store.leaveReview();
+  hide("review");
+  showList();
+}
+
+// ---- Notes -----------------------------------------------------------------------------
+const noteDrafts = shallowReactive(new Map<string, NoteDraft>());
+const capturing = new Set<string>();
+const noteFocusRequest = shallowRef(0);
+const noteDraft = computed(() => openKey.value ? noteDrafts.get(id(openKey.value)) ?? null : null);
+watch(noteDraft, draft => { if (draft) drawerOpen.value = true; });
 /** Opens the note editor. Without a target, the note lands on wherever the reviewer is. */
 async function openNote(target?: NoteTarget): Promise<void> {
-  const key = reviewKey.value;
-  if (!key || !store.view || activeMode.value !== "pulls" || store.openingPrNumber !== null
-    || store.view.serviceStateFresh === false || store.view.diffOutdated) return;
+  const key = openKey.value && id(openKey.value);
+  if (!key || !store.view || reading.value !== "review" || store.openingPrNumber !== null || store.view.serviceStateFresh === false) return;
   drawerOpen.value = true;
   noteFocusRequest.value += 1;
-  if (noteDraft.value || capturingDrafts.has(key)) return;
+  if (noteDraft.value || capturing.has(key)) return;
   const anchor = target ?? { path: store.selectedPath, line: store.selectedPath === null ? null : currentLine.value };
-  capturingDrafts.add(key);
-  const id = await store.captureNoteDraft(anchor).finally(() => capturingDrafts.delete(key));
-  if (!id) return;
-
+  capturing.add(key);
+  const captured = await store.captureNoteDraft(anchor).finally(() => capturing.delete(key));
+  if (!captured) return;
   const draft = reactive<NoteDraft>({
-    reviewKey: key,
-    target: anchor,
-    text: "",
-    saving: false,
+    reviewKey: key, target: anchor, text: "", saving: false,
     async save() {
-      // Capture the store's live review before awaiting the write. A late save
-      // completion can only remove the draft that sent it.
       const text = draft.text.trim();
       if (!text || draft.saving || draft !== noteDraft.value) return;
       draft.saving = true;
-      try {
-        if (await store.saveNoteDraft(id, text) && drafts.get(key) === draft) drafts.delete(key);
-      } finally {
-        draft.saving = false;
-      }
+      try { if (await store.saveNoteDraft(captured, text) && noteDrafts.get(key) === draft) noteDrafts.delete(key); }
+      finally { draft.saving = false; }
     },
     discard() {
-      if (drafts.get(key) === draft) drafts.delete(key);
-      void api.discardNoteDraft(id);
+      if (noteDrafts.get(key) === draft) noteDrafts.delete(key);
+      void api.discardNoteDraft(captured);
     },
   });
-  drafts.set(key, draft);
+  noteDrafts.set(key, draft);
 }
-
-function openQuickFile(): void {
-  if (!store.view || activeMode.value !== "pulls") return;
-  helpOpen.value = false;
-  quickFileOpen.value = true;
+/** An answer is shown at its line. Only a note on the whole pull request needs the drawer. */
+function goToNote(note: Note): void {
+  if (note.path === null) { drawerOpen.value = true; return; }
+  reading.value = "review";
+  revealReviewFile(note.path);
+  store.select(note.path);
+  if (note.line !== null) revealLine(note.path, note.line);
 }
-
 function selectQuickFile(path: string): void {
+  quickFileOpen.value = false;
+  reading.value = "review";
   revealReviewFile(path);
   store.select(path);
-  quickFileOpen.value = false;
 }
 
-// A change reaches the review through serversChanged, which reopens it on the new server.
-async function changeServer(repoId: string): Promise<void> {
-  try { await api.changeRepoServer(repoId); }
-  catch (err) { store.error = readable((err as Error).message); }
+// ---- Checkouts on this machine ----------------------------------------------------------
+let localOpening: Promise<void> | null = null;
+async function openCheckout(repoId: string): Promise<void> {
+  await local.selectRepo(repoId);
+  if (local.targetWorktreePath) await local.openLocal(local.targetWorktreePath);
+}
+function ensureLocal(): void {
+  if (local.localView || localOpening) return;
+  localOpening = (async () => {
+    if (!local.repos.length) await local.loadRepos();
+    const wanted = local.repos.find(repo => repo.repoId === store.currentRepoId) ?? local.repos[0];
+    if (wanted) await openCheckout(wanted.repoId);
+  })().finally(() => { localOpening = null; });
+}
+function openProjects(at: { x: number; y: number }, keyboard: boolean): void {
+  const current = local.targetRepoId;
+  const items: MenuItem[] = local.repos.map(repo => ({ kind: "item", label: shortRepo(repo.repoId), checked: repo.repoId === current, run: () => { if (repo.repoId !== current) { reading.value = "review"; void openCheckout(repo.repoId); } } }));
+  if (local.worktrees.length > 1) items.push({ kind: "separator" }, ...local.worktrees.map(tree => ({ kind: "item" as const, label: tree.branch ?? tree.headSha.slice(0, 8), checked: tree.path === local.targetWorktreePath, run: () => { void local.openLocal(tree.path); } })));
+  menu.value = { items, at, keyboard, label: "Projects" };
 }
 
-async function confirmRemoveRepo(): Promise<void> {
-  const repoId = repoPendingRemoval.value;
-  repoPendingRemoval.value = null;
-  if (repoId !== null) await removeRepo(repoId);
+// ---- Panels ----------------------------------------------------------------------------
+const menu = shallowRef<{ items: MenuItem[]; at: { x: number; y: number }; keyboard: boolean; label: string } | null>(null);
+const left = computed(() => viewsOn("left"));
+const right = computed(() => viewsOn("right"));
+const railKeys: Partial<Record<ViewId, string>> = { pulls: "Q", explorer: "Ctrl+Shift+E", changes: "Ctrl+Shift+G" };
+const sideShown = (side: Side): boolean => panels.docked[side] !== null || panels.floating[side] !== null;
+watch(() => [isVisible("explorer"), isVisible("changes")], ([explorer, changes]) => { if (explorer || changes) ensureLocal(); }, { immediate: true });
+function chooseView(view: ViewId): void {
+  if (settingsOpen.value) { settingsOpen.value = false; if (isOnTop(view)) return; }
+  if (isOnTop(view)) hide(view);
+  else if (view === "pulls") showList();
+  else show(view);
 }
+function fallback(side: Side): ViewId | null {
+  if (reviewOpen.value && panels.side.review === side) return "review";
+  if (panels.side.pulls === side) return "pulls";
+  return viewsOn(side)[0] ?? null;
+}
+function toggle(side: Side): void { toggleSide(side, fallback(side)); }
+function move(view: ViewId, to: Side, index: number | null): void {
+  moveView(view, to, index, side => {
+    if (reviewOpen.value) return view !== "review" && panels.side.review === side ? "review" : null;
+    return panels.side.pulls === side ? "pulls" : null;
+  });
+}
+function reset(): void { resetPanels(reviewOpen.value ? "review" : "pulls"); }
+function openMenu(view: ViewId, at: { x: number; y: number }, keyboard: boolean): void {
+  const to = other(panels.side[view]);
+  menu.value = { at, keyboard, label: VIEW_LABEL[view], items: [
+    { kind: "item", label: to === "right" ? "Move to Right Side" : "Move to Left Side", run: () => move(view, to, null) },
+    { kind: "separator" },
+    { kind: "item", label: "Keep Open", checked: panels.keep[view], run: () => setKeep(view, true) },
+    { kind: "item", label: "Show Only While in Use", checked: !panels.keep[view], run: () => setKeep(view, false) },
+    { kind: "separator" },
+    { kind: "item", label: "Reset Panel Layout", run: reset },
+  ] };
+}
+/** A docked view sits in the row; one shown only while in use lies over the code. */
+function hostStyle(view: ViewId): Record<string, string> {
+  const side = panels.side[view];
+  const width = `${Math.min(panels.width[side] ?? defaultWidth(), maxWidth())}px`;
+  return isFloating(view) ? { width, [side]: `${RAIL_WIDTH}px` } : { width, order: side === "left" ? "1" : "3" };
+}
+const shown = (view: ViewId): boolean => isFloating(view) || isDocked(view);
+function onPointerDown(event: PointerEvent): void {
+  const target = event.target as HTMLElement;
+  if (target.closest(".view-host.floating, .rail, .context-menu, dialog, .top-bar .layout")) return;
+  dismissFloating();
+}
+
+// ---- Settings --------------------------------------------------------------------------
+function openSettings(category: SettingsCategory = "workbench"): void { settingsCategory.value = category; settingsOpen.value = true; }
+async function onConnected(): Promise<void> { await store.checkService(); await local.loadRepos(); void readInbox("force"); }
+
+// ---- Keys and commands -----------------------------------------------------------------
+function backToReview(): boolean {
+  if (reading.value === "review") return false;
+  reading.value = "review";
+  return true;
+}
+function dismiss(): boolean {
+  if (settingsOpen.value) { settingsOpen.value = false; return true; }
+  if (dismissFloating()) return true;
+  if (backToReview()) return true;
+  if (drawerOpen.value) { drawerOpen.value = false; return true; }
+  return listCoversReview.value && leaveList();
+}
+function run(command: Command): boolean {
+  switch (command) {
+    case "toggle-inbox": toggleList(); return true;
+    case "filter-inbox": showList(true); return true;
+    case "switch-review": pickerOpen.value = true; return true;
+    case "go-back": go(backAt.value); return true;
+    case "go-forward": go(forwardAt.value); return true;
+    case "toggle-tree": toggle("left"); return true;
+    case "toggle-right": toggle("right"); return true;
+    case "show-explorer": showLocal("explorer"); return true;
+    case "show-changes": showLocal("changes"); return true;
+    case "finish-review": void finish(nextRow.value ? "next" : "list"); return true;
+    case "finish-to-list": void finish("list"); return true;
+    default: return false;
+  }
+}
+function onMenuCommand(command: string): void {
+  if (command === "list") showList();
+  else if (command === "review" || command === "explorer" || command === "changes") { settingsOpen.value = false; show(command); }
+  else if (command === "switch") pickerOpen.value = true;
+  else if (command === "left" || command === "right") toggle(command);
+  else if (command === "reset") reset();
+}
+const reviewShown = computed({ get: () => isOnTop("review"), set: () => { /* The rail decides. */ } });
+const treeJump = useReviewKeyboard({
+  store,
+  mode: () => settingsOpen.value ? "settings" : reading.value === "review" ? "pulls" : reading.value,
+  treeVisible: reviewShown,
+  drawerOpen, helpOpen,
+  diff: () => editor.value,
+  captureNote: () => { void openNote(); },
+  openQuickFile: () => { if (store.view) quickFileOpen.value = true; },
+  run,
+  dismissPanel: dismiss,
+});
+
+const refreshReview = useBackgroundRefresh(store, () => store.view !== null);
+const stops: (() => void)[] = [];
+onMounted(() => {
+  // What was open opens again, as it does in VS Code and JetBrains. With nothing open, the list does.
+  if (!reopening.value) {
+    if (isDocked("review")) hide("review");
+    showList();
+  }
+  void editorSettings.load();
+  void store.checkService();
+  void store.loadGithubViewedSync();
+  void local.loadRepos();
+  stops.push(api.onInboxChanged(applyInbox), api.onOpenSettings(() => openSettings()), api.onCommand(onMenuCommand), api.onServersChanged(() => { void store.reloadReviewServer(); void readInbox("force"); }));
+  const list = setInterval(() => void readInbox("all"), 120_000);
+  const service = setInterval(() => void readInbox("service"), 30_000);
+  const clock = setInterval(() => { now.value = Date.now(); }, 5_000);
+  const onFocus = (): void => { void readInbox("all"); };
+  window.addEventListener("focus", onFocus);
+  window.addEventListener("pointerdown", onPointerDown, true);
+  stops.push(() => { clearInterval(list); clearInterval(service); clearInterval(clock); window.removeEventListener("focus", onFocus); window.removeEventListener("pointerdown", onPointerDown, true); });
+  void api.inboxSnapshot().then(applyInbox).catch(() => { /* The read below reports it. */ });
+  void readInbox("all").then(nothingToReopen).then(() => nextTick()).then(() => { if (isOnTop("pulls") && document.activeElement === document.body) void pullsView.value?.focus(); });
+});
+onBeforeUnmount(() => stops.forEach(stop => stop()));
 </script>
 
 <template>
   <div class="app">
-    <div class="top-stack">
-      <TargetBar
-        ref="projectPicker"
-        :inbox-mode="surfaceMode === 'pulls'"
-        :expanded="expanded"
-        :scope="scope"
-        @select-scope="selectScope"
-        @toggle-inbox="expanded = !expanded"
-        @select-mode="selectMode"
-        @leave-review="store.leaveReview(); expanded = true"
-        :store="store"
-        :integrated-title-bar="integratedTitleBar"
-        @select-repo="selectRepo($event)"
-        @select-worktree="selectWorktree"
-        @select-pr="openPr"
-        @open-folder="chooseRepo()"
-        @locate-repo="chooseRepo($event)"
-        @remove-repo="repoPendingRemoval = $event"
-      />
-    </div>
+    <TopBar
+      :project="openKey ? nameOf(openKey) : reopening ? nameOf(reopening.key) : null" :title="openPull?.title ?? reopening?.title ?? null" :needs="inbox ? needsRows.length : null" :open="inbox ? rows.length : null"
+      :back="label(backAt)" :forward="label(forwardAt)" :left-open="sideShown('left')" :right-open="sideShown('right')" :has-left="left.length > 0" :has-right="right.length > 0"
+      :picker-open="pickerOpen" :integrated-title-bar="integratedTitleBar"
+      @pick="pickerOpen = true" @back="go(backAt)" @forward="go(forwardAt)" @toggle-left="toggle('left')" @toggle-right="toggle('right')"
+    />
 
     <main class="body">
-      <ActivityRail
-        v-if="surfaceMode !== 'pulls'"
-        :active="activeMode"
-        :has-target="store.targetWorktreePath !== null"
-        @select="selectMode"
+      <PanelRail
+        side="left" :style="{ order: 0 }" :badge="needsRows.length || null" :settings-open="settingsOpen" :keys="railKeys"
+        @choose="chooseView" @menu="openMenu" @move="move" @settings="settingsOpen ? (settingsOpen = false) : openSettings()"
       />
 
-      <ReviewInbox v-if="surfaceMode === 'pulls'" :snapshot="inbox" :selected="selectedInboxKey" :closed-as="store.view?.closedAs" :service-unavailable="store.serviceStatus.state === 'unreachable' || store.serviceStatus.state === 'incompatible'" :scope="scope" :expanded="expanded" @select="selectInbox" @refresh="refreshInbox(); store.checkService(); refreshReview()" @toggle="expanded = !expanded" />
-      <WorkbenchSidebar
-        v-if="treeVisible && activeMode !== 'settings' && surfaceMode !== 'pulls'"
-        :store="store"
-        :mode="surfaceMode"
-        :icon-theme="editorSettings.settings.workbench.iconTheme"
-        :typography="treeTypography"
-        :jump-targets="treeJump.targetsByPath.value"
-        @select-pr="openPr"
-      />
-
-      <div class="content">
-        <SettingsPane
-          v-if="activeMode === 'settings'"
-          :store="editorSettings"
-          :initial-category="settingsCategory"
-          @connected="onConnected"
-          @close="closeSettings"
-        />
-
-        <LocalSurface
-          v-if="surfaceMode !== 'pulls'"
-          :store="store"
-          :editor-settings="editorSettings.settings.editor"
-          :mode="surfaceMode"
-          :repo-name="repoName"
-          :unconfigured="unconfigured"
-          @choose-repo="chooseRepo($event)"
-          @connect-service="openSettings('connection')"
-        />
-        <ReviewSurface
-          v-else
-          ref="reviewSurface"
-          v-model:drawer-open="drawerOpen"
-          :store="store"
-          :editor-settings="editorSettings.settings.editor"
-          :repo-name="repoName"
-          :inbox-empty="inbox !== null && !store.view"
-          :note-draft="noteDraft"
-          :note-focus-request="noteFocusRequest"
-          :inbox-row="selectedRow"
-          @choose-repo="chooseRepo()"
-          @add-note="openNote"
-        >
-          <template #files>
-            <WorkbenchSidebar
-              v-if="treeVisible && store.view"
-              :store="store" mode="pulls" files-only
-              :icon-theme="editorSettings.settings.workbench.iconTheme"
-              :typography="treeTypography" :jump-targets="treeJump.targetsByPath.value"
-              @select-pr="openPr"
-            />
-          </template>
-        </ReviewSurface>
-        <ReviewFooter v-if="surfaceMode === 'pulls' && store.view" :done="store.progress().done" :total="store.progress().total" :disabled="completion.action === 'none'" :detail="completion.detail" :label="completion.label" @finish="finishReview" />
-        <div v-if="store.error" class="error-banner" role="alert">
-          <span>{{ store.error }}</span>
-          <button aria-label="Dismiss" title="Dismiss" @click="store.dismissError()"><X :size="14" /></button>
-        </div>
+      <div v-for="view in VIEW_IDS" v-show="shown(view)" :key="view" class="view-host" :class="[panels.side[view], { floating: isFloating(view) }]" :style="hostStyle(view)" :data-host="view">
+        <PullRequestsView v-if="view === 'pulls'" :ref="(el) => { pullsView = el as InstanceType<typeof PullRequestsView> | null; }" :snapshot="inbox" :selected="openKey" :checking="checking" :checked-text="checkedText" @open="openReview($event)" @refresh="refreshAll" @leave="leaveList() || dismissFloating()" @menu="openMenu" @move="move" />
+        <ReviewView v-else-if="view === 'review'" :store="store" :opening="reopening !== null" :row="openRow" :viewer="viewer" :icon-theme="iconTheme" :typography="treeTypography" :jump-targets="treeJump.targetsByPath.value" @list="showList()" @read="reading = 'review'" @open-note="goToNote" @menu="openMenu" @move="move" />
+        <LocalView v-else :ref="(el) => { localViews[view as 'explorer' | 'changes'] = el as InstanceType<typeof LocalView> | null; }" :store="local" :mode="view" :icon-theme="iconTheme" :typography="treeTypography" @read="reading = view as 'explorer' | 'changes'" @project="openProjects" @menu="openMenu" @move="move" />
+        <Splitter class="edge" orientation="vertical" :model-value="panels.width[panels.side[view]] ?? defaultWidth()" :min="MIN_WIDTH" :max="maxWidth()" :inverted="panels.side[view] === 'right'" title="Drag to resize, double-click to reset" @update:model-value="setWidth(panels.side[view], $event)" @dblclick="setWidth(panels.side[view], null)" />
       </div>
+
+      <section class="editor-area" aria-label="Editor">
+        <SettingsPane v-if="settingsOpen" :store="editorSettings" :initial-category="settingsCategory" @connected="onConnected" @close="settingsOpen = false" />
+        <template v-if="reading === 'review'">
+          <ReviewEditor v-if="store.view" ref="editor" v-model:drawer-open="drawerOpen" :store="store" :editor-settings="editorSettings.settings.editor" :note-draft="noteDraft" :note-focus-request="noteFocusRequest" @add-note="openNote" />
+          <EmptyEditor v-else :opening="reviewOpen || reopening !== null" />
+          <FinishBar v-if="store.view" :done="store.progress().done" :total="store.progress().total" :notes-left="answersLeft" :finished="finished" :blocked="blocked" :working="working" :attention="attention" :next="nextRow && { title: nextRow.pr.title, where: nameOf(nextRow) }" @next="finish('next')" @list="finish('list')" @reopen="store.reopenReview()" />
+        </template>
+        <template v-else>
+          <div class="local-strip">
+            <span>Your copy of <strong>{{ shortRepo(local.targetRepoId ?? "") }}</strong>{{ local.localView?.worktree.branch ? `, ${local.localView.worktree.branch}` : "" }}</span>
+            <button type="button" @click="backToReview()"><ArrowLeft :size="14" />{{ openKey ? `Back to ${nameOf(openKey)}` : "Close" }}<kbd>Esc</kbd></button>
+          </div>
+          <FullFilePane v-if="reading === 'explorer'" class="local-file" :file="local.localFile" :editor-settings="editorSettings.settings.editor" />
+          <DiffPane v-else class="local-file" :store="local" :editor-settings="editorSettings.settings.editor" />
+        </template>
+        <div v-if="store.error || local.error" class="error-banner" role="alert">
+          <span>{{ store.error || local.error }}</span>
+          <button aria-label="Dismiss" title="Dismiss" @click="store.dismissError(); local.dismissError()"><X :size="14" /></button>
+        </div>
+      </section>
+
+      <PanelRail v-if="right.length" side="right" :style="{ order: 4 }" :badge="needsRows.length || null" :keys="railKeys" @choose="chooseView" @menu="openMenu" @move="move" />
+
+      <template v-if="drag.id">
+        <div v-if="drag.side && drag.index === null" class="drop" :style="{ [drag.side]: drag.side === 'right' && !right.length ? '0' : `${RAIL_WIDTH}px`, width: `${panels.width[drag.side] ?? defaultWidth()}px` }" aria-hidden="true" />
+        <div class="ghost" :style="{ left: `${drag.x + 12}px`, top: `${drag.y + 10}px` }" aria-hidden="true">{{ VIEW_LABEL[drag.id] }}</div>
+      </template>
     </main>
 
-    <StatusBar
-      :store="store"
-      :tree-visible="treeVisible"
-      :is-development="api.initialWindowState.isDevelopment"
-      :worktree-label="api.initialWindowState.worktreeLabel"
-      :zoom-level="zoomLevel"
-      @toggle-tree="treeVisible = !treeVisible"
-      @change-zoom="changeZoom"
-      @open-zoom-settings="openSettings('workbench')"
-      @change-server="changeServer"
-    />
-    <ServerChoiceDialog />
+    <StatusBar :store="store" :zoom-level="zoomLevel" @change-zoom="changeZoom" @open-zoom-settings="openSettings('workbench')" />
+    <ContextMenu v-if="menu" :key="`${menu.label}${menu.at.x}${menu.at.y}`" v-bind="menu" @close="menu = null" />
     <KeymapHelp v-if="helpOpen" @close="helpOpen = false" />
-    <QuickFilePicker
-      v-if="quickFileOpen && store.view"
-      :files="store.view.files"
-      :selected-path="store.selectedPath"
-      :icon-theme="editorSettings.settings.workbench.iconTheme"
-      @select="selectQuickFile"
-      @close="quickFileOpen = false"
-    />
-    <ConfirmDialog
-      :open="repoPendingRemoval !== null"
-      title="Remove repository?"
-      detail="This removes the repository from Gander. It does not delete any checkout or worktree from disk."
-      confirm-label="Remove repository"
-      @confirm="confirmRemoveRepo"
-      @cancel="repoPendingRemoval = null"
-    />
+    <PullRequestPicker v-if="pickerOpen" :rows="rows" :current="openKey" :next="nextRow" :viewer="viewer" @choose="pickerOpen = false; openReview($event)" @close="pickerOpen = false" />
+    <QuickFilePicker v-if="quickFileOpen && store.view" :files="store.view.files" :selected-path="store.selectedPath" :icon-theme="iconTheme" @select="selectQuickFile" @close="quickFileOpen = false" />
+    <HoverName />
   </div>
 </template>
 
 <style scoped>
-.app { display: grid; grid-template-rows: auto 1fr auto; height: 100%; }
-.top-stack { min-width: 0; }
-.error-banner { position: absolute; z-index: 6; inset: auto 12px 12px auto; box-sizing: border-box; max-width: calc(100% - 24px); display: flex; align-items: start; gap: 10px; background: var(--panel-background); color: var(--danger); padding: 8px 14px; font-size: 12px; border: 1px solid var(--danger); border-radius: var(--radius-md); }
+.app { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 100%; }
+.body { position: relative; display: flex; min-width: 0; min-height: 0; overflow: hidden; }
+.view-host { position: relative; box-sizing: border-box; flex: none; min-width: 0; height: 100%; background: var(--panel-background); }
+.view-host.left { border-right: 1px solid var(--workbench-border); }
+.view-host.right { border-left: 1px solid var(--workbench-border); }
+.view-host.floating { position: absolute; z-index: 20; top: 0; bottom: 0; box-shadow: 0 0 14px var(--workbench-shadow); }
+.edge { position: absolute; top: 0; bottom: 0; }
+.left > .edge { right: -3px; margin: 0; }
+.right > .edge { left: -3px; margin: 0; }
+.editor-area { order: 2; position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--workbench-background); }
+.editor-area > .settings-pane { position: absolute; inset: 0; z-index: 15; background: var(--workbench-background); }
+.local-file { flex: 1; min-height: 0; }
+.local-strip { height: 32px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 10px 0 14px; border-bottom: 1px solid var(--workbench-border); background: var(--secondary-panel-background); color: var(--muted-foreground); font-size: 12px; }
+.local-strip strong { color: var(--workbench-foreground); font-weight: 600; }
+.local-strip button { height: 24px; display: flex; align-items: center; gap: 6px; padding: 0 8px; border: 0; border-radius: 3px; background: none; color: var(--accent); font: inherit; cursor: pointer; }
+.local-strip button:hover { background: var(--hover-background); }
+.local-strip kbd { padding: 0 4px; border: 1px solid var(--workbench-border); border-radius: 3px; color: var(--faint-foreground); font: 10px/15px system-ui, sans-serif; }
+.error-banner { position: absolute; z-index: 16; inset: auto 12px 50px auto; box-sizing: border-box; max-width: calc(100% - 24px); display: flex; align-items: start; gap: 10px; background: var(--panel-background); color: var(--danger); padding: 8px 14px; font-size: 12px; border: 1px solid var(--danger); border-radius: var(--radius-md); }
 .error-banner span { max-height: 25vh; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 .error-banner button { flex: none; display: flex; border: 0; background: none; color: inherit; cursor: pointer; }
-.body { display: flex; min-height: 0; }
-.content { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.content > .settings-pane { position: absolute; inset: 0; z-index: 5; background: var(--workbench-background); }
+.drop { position: absolute; z-index: 30; top: 0; bottom: 0; background: color-mix(in srgb, var(--accent) 16%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); pointer-events: none; }
+.ghost { position: fixed; z-index: 70; padding: 3px 9px; border-radius: 10px; background: var(--accent); color: var(--accent-foreground); font-size: 12px; pointer-events: none; white-space: nowrap; }
+</style>
+<style>
+.dragging-view, .dragging-view * { cursor: grabbing !important; user-select: none !important; }
 </style>

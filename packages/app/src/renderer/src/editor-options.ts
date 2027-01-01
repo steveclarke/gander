@@ -17,6 +17,10 @@ export function diffEditorOptions(settings: EditorSettings): editor.IStandaloneD
     lineDecorationsWidth: 6,
     renderOverviewRuler: false,
     scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10 },
+    // A short file is not a scrolling one.
+    scrollBeyondLastLine: false,
+    overviewRulerBorder: false,
+    hideCursorInOverviewRuler: true,
     automaticLayout: true,
     hideUnchangedRegions: { enabled: true },
     ...editorFontOptions(settings),
@@ -27,6 +31,8 @@ export function codeEditorOptions(settings: EditorSettings): editor.IStandaloneE
   return {
     readOnly: true,
     glyphMargin: true,
+    scrollBeyondLastLine: false,
+    minimap: { enabled: false },
     automaticLayout: true,
     ...editorFontOptions(settings),
   };

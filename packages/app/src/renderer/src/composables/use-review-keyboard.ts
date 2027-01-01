@@ -1,7 +1,7 @@
 import { nextTick, onBeforeUnmount, watch, type Ref } from "vue";
 import type { PrFile } from "@gander/shared";
 import { bindingFor, isPrefix, type Command, type Prefix } from "../keymap.js";
-import { collapsedDirs, cursor, edge, filesAt, nextUnmarked, parentOf, rowAt, step } from "../tree-nav.js";
+import { collapsedDirs, cursor, edge, filesAt, nextUnmarked, parentOf, rowAt, step, unfoldTo } from "../tree-nav.js";
 import { useTreeJump, type TreeJump } from "../tree-jump.js";
 import type { Store } from "../store.js";
 import type { WorkbenchMode } from "./use-workbench.js";
@@ -16,18 +16,16 @@ export interface KeyboardSurface {
   store: Store;
   /** Which surface is on screen. A half-typed jump does not survive leaving it. */
   mode: () => WorkbenchMode;
-  treeVisible: Ref<boolean>;
+  treeVisible: Readonly<Ref<boolean>>;
   drawerOpen: Ref<boolean>;
   helpOpen: Ref<boolean>;
   /** Null until the review surface has mounted its diff. */
   diff: () => DiffCommands | null;
   captureNote: () => void;
   openQuickFile: () => void;
-  toggleInbox: () => void;
-  showInbox: () => void;
   dismissPanel: () => boolean;
-  projectPicker: () => void;
-  finishReview: () => void;
+  /** Commands that belong to the window rather than to the tree or the diff. */
+  run: (command: Command) => boolean;
 }
 
 /**
@@ -130,8 +128,9 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
         // Read before marking: once this row is marked it is no longer a candidate, and the
         // search would step over where the reviewer actually is.
         const next = nextUnmarked(files, at, command === "mark-and-advance" ? 1 : -1);
-        mark(at, true);
-        if (next !== null && next !== at) moveTo(next);
+        // Only the file on screen is marked. From a folder this goes into it and marks nothing.
+        if (at !== null && at === store.selectedPath) mark(at, true);
+        if (next !== null && next !== at) { unfoldTo(next); moveTo(next); }
         return true;
       }
       case "next-change":
@@ -149,16 +148,11 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
       case "toggle-notes":
         surface.drawerOpen.value = !surface.drawerOpen.value;
         return true;
-      case "toggle-tree":
-        surface.treeVisible.value = !surface.treeVisible.value;
-        return true;
-      case "toggle-inbox": surface.toggleInbox(); return true;
-      case "show-inbox": surface.showInbox(); return true;
-      case "project-picker": surface.projectPicker(); return true;
-      case "finish-review": surface.finishReview(); return true;
       case "help":
         surface.helpOpen.value = !surface.helpOpen.value;
         return true;
+      default:
+        return surface.run(command);
     }
   }
 
@@ -188,7 +182,7 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
   // cannot see what they are on. Follow it; a mouse click is already in view.
   watch(cursor, async () => {
     await nextTick();
-    document.querySelector(".view-sidebar .tnode.cur")?.scrollIntoView({ block: "nearest" });
+    document.querySelector(".review-view .tnode.cur")?.scrollIntoView({ block: "nearest" });
   });
 
   // A file opened by any other route — a click, a note, opening the pull request — becomes
@@ -203,7 +197,12 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
 
   function onKey(event: KeyboardEvent): void {
     pointerSelect = null;
-    if (event.isComposing || isTyping(event.target as HTMLElement | null)) return;
+    if (event.isComposing) return;
+    if (isTyping(event.target as HTMLElement | null)) {
+      // Keys held with Control still move between views from a search box.
+      const held = event.ctrlKey || event.metaKey ? bindingFor(event) : null;
+      if (held?.group !== "Panels" || (event.target as HTMLElement).closest("[data-app-typing='true']")) return;
+    }
     const control = controlAt(event.target);
     if (control && (event.key === " " || event.key === "Enter")) {
       pending = null;
@@ -215,11 +214,12 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
       }
       return;
     }
-    if ((event.target as HTMLElement | null)?.closest(".review-inbox")) {
-      // Native button activation opens the focused inbox row. File review commands
-      // belong to the tree or diff, never to the queue that changes the review.
-      if ([" ", "Enter", "j", "k", "ArrowDown", "ArrowUp"].includes(event.key)) return;
-      if (["m", "c", "J", "K", "f"].includes(event.key)) { event.preventDefault(); event.stopPropagation(); return; }
+    const target = event.target as HTMLElement | null;
+    if (target?.closest("[data-own-keys]") && !event.ctrlKey && !event.metaKey) {
+      // The list, the icons and the menus move their own focus. From inside the list, keys
+      // that act on the open review stay quiet: the reviewer is not looking at it.
+      if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "ContextMenu", "F10", "j", "k"].includes(event.key)) return;
+      if (target.closest(".pulls-view") && (event.key === "Escape" || bindingFor(event)?.group !== "Panels")) return;
     }
     if (event.repeat && event.key === "f") return;
     if (treeJump.active.value && treeJump.handleKey(event)) {
@@ -240,7 +240,7 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
     // Everything but the panel toggles is about a pull request under review; in the local
     // viewer there is no checkoff, no note, and no delta to reach.
     const reviewing = store.view !== null && surface.mode() === "pulls";
-    if (!reviewing && binding.group !== "Panels") return;
+    if (!reviewing && binding.group !== "Panels" && binding.command !== "dismiss") return;
     if (!runCommand(binding.command)) return;
     event.preventDefault();
     event.stopPropagation();

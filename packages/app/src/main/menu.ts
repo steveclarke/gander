@@ -6,6 +6,7 @@ interface MenuActions {
   setZoom(level: number): void;
   currentZoom(): number;
   checkForUpdates?: () => void;
+  command(id: string): void;
 }
 
 export function buildMenuTemplate(
@@ -59,6 +60,18 @@ export function buildMenuTemplate(
     {
       label: "View",
       submenu: [
+        // The keys are handled in the window; here they only say what they are.
+        { label: "Pull Requests", accelerator: "Q", registerAccelerator: false, click: () => actions.command("list") },
+        { label: "Review Files", click: () => actions.command("review") },
+        { label: "Explorer", accelerator: "CommandOrControl+Shift+E", registerAccelerator: false, click: () => actions.command("explorer") },
+        { label: "Current Diff", accelerator: "CommandOrControl+Shift+G", registerAccelerator: false, click: () => actions.command("changes") },
+        { type: "separator" },
+        { label: "Switch Pull Request…", accelerator: "CommandOrControl+E", registerAccelerator: false, click: () => actions.command("switch") },
+        { type: "separator" },
+        { label: "Show or Hide Left Side Bar", accelerator: "CommandOrControl+B", registerAccelerator: false, click: () => actions.command("left") },
+        { label: "Show or Hide Right Side Bar", accelerator: "CommandOrControl+Alt+B", registerAccelerator: false, click: () => actions.command("right") },
+        { label: "Reset Panel Layout", click: () => actions.command("reset") },
+        { type: "separator" },
         { label: "Zoom In", accelerator: "CommandOrControl+Plus", click: () => actions.setZoom(actions.currentZoom() + ZOOM_LEVEL_STEP) },
         // Chromium delivers Cmd+= for an unshifted Cmd+ on most layouts; both are bound
         // so the key next to Backspace works without reaching for Shift.

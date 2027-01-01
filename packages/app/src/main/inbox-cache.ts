@@ -262,7 +262,7 @@ export function createInboxCache(deps: InboxDeps) {
     let nextViewer = viewer;
     let listed = false;
     const current = () => tick === sequence && fingerprint === configIdentity(token, deps.repos());
-    if (!lastList || now() - lastList >= (kind === "all" ? 30_000 : 120_000)) {
+    if (!lastList || kind === "force" || now() - lastList >= (kind === "all" ? 30_000 : 120_000)) {
       listed = true;
       const listing = await listInboxPrs(repos.map(repo => repo.repoId), token);
       nextViewer = listing.viewer ?? viewer;
@@ -450,6 +450,7 @@ export function createInboxCache(deps: InboxDeps) {
   }
 
   function refresh(kind: InboxRefresh = "all"): Promise<InboxSnapshot> {
+    if (pending && kind === "force") return pending.catch(() => null).then(() => refresh("force"));
     if (pending) return pending;
     refreshing = true;
     const task = run(kind, ++sequence).finally(() => { if (pending === task) { pending = null; refreshing = false; publish(); } }).then(() => snapshot());

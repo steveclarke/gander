@@ -28,9 +28,15 @@ export type Command =
   | "toggle-notes"
   | "toggle-tree"
   | "help"
-  | "show-inbox"
   | "toggle-inbox"
-  | "project-picker"
+  | "filter-inbox"
+  | "switch-review"
+  | "go-back"
+  | "go-forward"
+  | "show-explorer"
+  | "show-changes"
+  | "toggle-right"
+  | "finish-to-list"
   | "finish-review";
 
 export interface Binding {
@@ -43,6 +49,7 @@ export interface Binding {
   group: "Move" | "Review" | "Read" | "Panels";
   /** Held with Command on macOS, Control elsewhere. */
   meta?: true;
+  alt?: true;
   /** Reached by pressing this key first, vim's two-key form. */
   prefix?: Prefix;
 }
@@ -58,8 +65,8 @@ export const BINDINGS: Binding[] = [
   { command: "dismiss", keys: ["Escape"], label: "Esc", description: "Close what is open on top", group: "Move" },
 
   { command: "toggle-checked", keys: ["m", "c", " "], label: "m / c / Space", description: "Mark or unmark this file, or the whole directory", group: "Review" },
-  { command: "mark-and-advance", keys: ["J"], label: "⇧J", description: "Mark it and go to the next unmarked row", group: "Review" },
-  { command: "mark-and-retreat", keys: ["K"], label: "⇧K", description: "Mark it and go to the previous unmarked row", group: "Review" },
+  { command: "mark-and-advance", keys: ["J"], label: "⇧J", description: "Mark it and go to the next unmarked file", group: "Review" },
+  { command: "mark-and-retreat", keys: ["K"], label: "⇧K", description: "Mark it and go to the previous unmarked file", group: "Review" },
   { command: "capture-note", keys: ["n"], label: "n", description: "Capture a note", group: "Review" },
   { command: "toggle-notes", keys: ["N"], label: "⇧N", description: "Show or hide the notes", group: "Review" },
 
@@ -67,11 +74,17 @@ export const BINDINGS: Binding[] = [
   { command: "previous-change", keys: ["["], label: "[", description: "Previous change in this file", group: "Read" },
   { command: "delta-view", keys: ["d"], label: "d", description: "Changes since your review", group: "Read" },
 
-  { command: "toggle-tree", keys: ["b"], label: "⌘B", description: "Show or hide the file tree", group: "Panels", meta: true },
-  { command: "finish-review", keys: ["f"], label: "f", description: "Finish & next", group: "Review" },
-  { command: "toggle-inbox", keys: ["q", "Q"], label: "q / Q", description: "Show all pull requests", group: "Panels" },
-  { command: "show-inbox", keys: ["k"], meta: true, label: "⌘K", description: "Show all pull requests", group: "Panels" },
-  { command: "project-picker", keys: ["p", "P"], label: "p / P", description: "Choose project", group: "Panels" },
+  { command: "finish-review", keys: ["f"], label: "f", description: "Finish, and open the next one", group: "Review" },
+  { command: "finish-to-list", keys: ["l"], label: "l", description: "Finish, and go back to the list", group: "Review" },
+  { command: "toggle-inbox", keys: ["q", "Q"], label: "q", description: "Go to the pull request list, and back", group: "Panels" },
+  { command: "filter-inbox", keys: ["/"], label: "/", description: "Filter the pull request list", group: "Panels" },
+  { command: "switch-review", keys: ["e"], meta: true, label: "⌘E", description: "Switch pull request", group: "Panels" },
+  { command: "go-back", keys: ["ArrowLeft"], alt: true, label: "⌥←", description: "Back to the pull request you were in", group: "Panels" },
+  { command: "go-forward", keys: ["ArrowRight"], alt: true, label: "⌥→", description: "Forward again", group: "Panels" },
+  { command: "toggle-tree", keys: ["b"], meta: true, label: "⌘B", description: "Show or hide the left side bar", group: "Panels" },
+  { command: "toggle-right", keys: ["b"], meta: true, alt: true, label: "⌘⌥B", description: "Show or hide the right side bar", group: "Panels" },
+  { command: "show-explorer", keys: ["E"], meta: true, label: "⌘⇧E", description: "Explorer", group: "Panels" },
+  { command: "show-changes", keys: ["G"], meta: true, label: "⌘⇧G", description: "Current Diff", group: "Panels" },
   { command: "help", keys: ["?"], label: "?", description: "This list", group: "Panels" },
 ];
 
@@ -80,7 +93,7 @@ export const GROUPS: Binding["group"][] = ["Move", "Review", "Read", "Panels"];
 export function bindingLabel(command: Command, isMac = /Mac/.test(globalThis.navigator?.platform ?? "")): string {
   const binding = BINDINGS.find((candidate) => candidate.command === command);
   if (!binding) return "";
-  return binding.meta === true && !isMac ? binding.label.replace("⌘", "Ctrl+") : binding.label;
+  return isMac ? binding.label : binding.label.replace("⌘", "Ctrl+").replace("⌥", "Alt+").replace("⇧", "Shift+");
 }
 
 /**
@@ -92,7 +105,7 @@ export function bindingFor(event: KeyboardEvent, pending: Prefix | null = null):
   const held = event.metaKey || event.ctrlKey;
   return BINDINGS.find((binding) => {
     if ((binding.meta === true) !== held) return false;
-    if (event.altKey) return false;
+    if ((binding.alt === true) !== event.altKey) return false;
     if ((binding.prefix ?? null) !== pending) return false;
     return binding.keys.includes(event.key);
   }) ?? null;

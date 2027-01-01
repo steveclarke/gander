@@ -32,7 +32,8 @@ export interface InboxSnapshot {
 
 export interface InboxPreview { key: InboxKey; view: PrView; }
 
-export type InboxRefresh = "all" | "service";
+/** "force" is a person pressing refresh: it reads GitHub again however recent the last read was. */
+export type InboxRefresh = "all" | "service" | "force";
 
 export interface FinishInboxRequest {
   key: InboxKey;
@@ -43,6 +44,8 @@ export interface FinishInboxRequest {
   handoffRevision: number;
   notes: Note[];
   scope?: string;
+  /** False when the renderer opens the review the person was offered by name. */
+  openNext?: boolean;
   files: PrFile[];
 }
 

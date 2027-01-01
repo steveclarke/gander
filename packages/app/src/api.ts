@@ -43,6 +43,8 @@ export interface GanderApi {
   openInboxCandidate(scope?: string, after?: InboxKey, previewId?: number): Promise<{ key: InboxKey; view: PrView } | null>;
   openInboxPr(key: InboxKey, scope?: string, previewId?: number): Promise<PrView>;
   finishInbox(request: FinishInboxRequest, previewId?: number): Promise<FinishInboxResult>;
+  /** Takes back the reviewer's own finish on this pull request. */
+  reopenInbox(key: InboxKey, reviewSessionId: string): Promise<void>;
   onInboxPreview(listener: (id: number, preview: InboxPreview) => void): () => void;
   onInboxChanged(listener: (snapshot: InboxSnapshot) => void): () => void;
   lastReview(): Promise<{ repoId: string; prNumber: number } | null>;
@@ -93,6 +95,8 @@ export interface GanderApi {
   getSettings(): Promise<AppSettings>;
   updateSettings(settings: AppSettings): Promise<AppSettings>;
   onOpenSettings(listener: () => void): () => void;
+  /** A command chosen from the native View menu. */
+  onCommand(listener: (id: string) => void): () => void;
   getZoomLevel(): Promise<number>;
   setZoomLevel(level: number): Promise<number>;
   onZoomChanged(listener: (level: number) => void): () => void;

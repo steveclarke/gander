@@ -3,10 +3,12 @@ import type { NoteTarget } from "./selection.js";
 import { reactive, ref } from "vue";
 import { isUnreachableReason } from "@gander/shared";
 import { isReviewConnectionError, OUTDATED_TERMINAL_DIFF, STALE_SERVICE_DATA_WRITE_ERROR, UNSAVED_CHANGE } from "../../service-errors.js";
-import type { ChangedFile, LocalFile, LocalFileEntry, LocalView, LocalWorktree, NoteState, OpenTarget, PrListItem, PrSummary, PrView, RepoEntry } from "@gander/shared";
+import type { ChangedFile, LocalFile, LocalFileEntry, LocalView, LocalWorktree, NoteState, OpenTarget, PrFile, PrListItem, PrSummary, PrView, RepoEntry } from "@gander/shared";
 import type { GanderApi } from "./api.js";
 import type { GithubViewedSyncStatus, ImagePreview, ServiceStatus } from "../../api.js";
 import { parentDirectory } from "./paths.js";
+import { lastPath } from "./resume.js";
+import { buildTree, type TreeNode } from "./tree.js";
 
 export interface Store {
   repos: RepoEntry[];
@@ -51,6 +53,8 @@ export interface Store {
   busy: boolean;
   writingReview: boolean;
   finishInbox(request: FinishInboxRequest): Promise<boolean>;
+  /** Takes back the finish on the open review. Its ticks and notes stay as they are. */
+  reopenReview(): Promise<void>;
   loadRepos(): Promise<void>;
   loadGithubViewedSync(): Promise<void>;
   /** Send the failed GitHub Viewed marks again. */
@@ -110,6 +114,15 @@ export function readable(message: string): string {
   return message
     .replace(/^Error invoking remote method '[^']*':\s*/, "")
     .replace(/^(?:Error|TypeError):\s*/, "");
+}
+
+/** The file to land on: the one asked for, else the first unread one as the tree draws them. */
+function landOn(files: PrFile[], wanted: string | null | undefined): string | null {
+  if (wanted && files.some(file => file.path === wanted)) return wanted;
+  const walk = (nodes: TreeNode[]): string[] => nodes.flatMap(node => node.type === "file" ? [node.file.path] : walk(node.children));
+  const drawn = walk(buildTree(files));
+  const unread = new Set(files.filter(file => !file.checked).map(file => file.path));
+  return drawn.find(path => unread.has(path)) ?? drawn[0] ?? null;
 }
 
 export function createStore(api: GanderApi): Store {
@@ -289,7 +302,7 @@ export function createStore(api: GanderApi): Store {
         await userAction(() => guard(async () => {
           const generation = ++localContextGeneration;
           const sameReview = store.currentRepoId === key.repoId && store.view?.pr.number === key.prNumber;
-          const previousPath = sameReview ? store.selectedPath : null;
+          const previousPath = sameReview ? store.selectedPath : lastPath(key);
           if (store.targetRepoId !== key.repoId) {
             clearPrSource(true);
             store.worktrees = [];
@@ -310,7 +323,7 @@ export function createStore(api: GanderApi): Store {
           void api.cachedPr(key.repoId, key.prNumber).then(cached => {
             if (!cached || preparedArrived || generation !== localContextGeneration || store.openingPrNumber === null) return;
             store.view = { ...cached, serviceStateFresh: false };
-            store.selectedPath = cached.files.find(file => file.path === previousPath)?.path ?? cached.files.find(file => !file.checked)?.path ?? cached.files[0]?.path ?? null;
+            store.selectedPath = landOn(cached.files, previousPath);
           }, () => { /* The verified read reports failures. */ });
           try {
             const unsubscribe = watchInboxPreview(generation, () => { preparedArrived = true; });
@@ -318,7 +331,7 @@ export function createStore(api: GanderApi): Store {
             try { view = await api.openInboxPr(key, scope, generation); }
             finally { unsubscribe(); }
             if (generation !== localContextGeneration) return;
-            const selected = store.selectedPath;
+            const selected = store.selectedPath ?? previousPath;
             announceCheckedView(key, view);
             applyInboxView(key, view, selected);
           } catch (error) {
@@ -394,6 +407,9 @@ export function createStore(api: GanderApi): Store {
         }
       }));
       return finished;
+    },
+    async reopenReview() {
+      await guard(async () => { await writeReview((context) => api.reopenInbox({ repoId: context.repoId, prNumber: context.prNumber }, context.reviewSessionId!)); });
     },
     async openPr(prNumber: number) {
       await guard(async () => {
@@ -775,7 +791,7 @@ export function createStore(api: GanderApi): Store {
       received?.();
       const { key, view } = preview;
       const same = store.currentRepoId === key.repoId && store.view?.pr.number === key.prNumber;
-      const path = same ? store.selectedPath : null;
+      const path = (same ? store.selectedPath : null) ?? lastPath(key);
       if (store.targetRepoId !== key.repoId) {
         clearPrSource(true);
         store.worktrees = [];
@@ -788,7 +804,7 @@ export function createStore(api: GanderApi): Store {
       store.selectedPrNumber = store.openingPrNumber = key.prNumber;
       store.localView = null;
       store.view = { ...view, serviceStateFresh: false };
-      store.selectedPath = view.files.find(file => file.path === path)?.path ?? view.files.find(file => !file.checked)?.path ?? view.files[0]?.path ?? null;
+      store.selectedPath = landOn(view.files, path);
       void guard(() => store.checkService());
     });
   }
@@ -816,7 +832,7 @@ export function createStore(api: GanderApi): Store {
     store.selectedPrNumber = selected.prNumber;
     store.view = view;
     store.localView = null;
-    store.selectedPath = view.files.find(file => file.path === previousPath)?.path ?? view.files.find(file => !file.checked)?.path ?? view.files[0]?.path ?? null;
+    store.selectedPath = landOn(view.files, previousPath);
     store.lastFetchAt = new Date().toISOString();
     if (changedProject) {
       clearPrSource(true);
