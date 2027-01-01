@@ -6,6 +6,51 @@ import { ReviewDriver } from "./drivers/review.js";
 import { test, expect } from "./fixtures/test.js";
 
 const controls = ["Finish", "Notes", "Inbox Q", "Project picker", "Mark reviewed"] as const;
+
+test("a computed diff is uncovered in the same turn as its changed lines", async ({ world }) => {
+  const first = await world.addRepository({ repoId: "example/first", title: "First review" });
+  const second = await world.addRepository({ repoId: "example/second", title: "Second review", baseFiles: { "0-first.ts": "const value = 1;\n" }, featureFiles: { "0-first.ts": "const uniqueChangedValue = 2;\n" } });
+  const { page } = await world.launch();
+  const review = new ReviewDriver(page);
+  await review.open(first.title);
+  await review.workbench.openPullRequests();
+  await page.evaluate(() => {
+    const result = new Promise<string>(resolve => {
+      const observer = new MutationObserver(() => {
+        const editor = document.querySelector<HTMLElement>(".editor:has(.monaco-diff-editor)");
+        if (!editor?.querySelector(".modified-in-monaco-diff-editor .line-insert") || !editor.textContent?.includes("uniqueChangedValue")) return;
+        observer.disconnect();
+        queueMicrotask(() => resolve(editor.style.opacity));
+      });
+      observer.observe(document, { childList: true, subtree: true, attributes: true, characterData: true });
+    });
+    (window as unknown as { diffPaint: Promise<string> }).diffPaint = result;
+  });
+  await review.pullRequest(second.title).click();
+  expect(await page.evaluate(() => (window as unknown as { diffPaint: Promise<string> }).diffPaint)).not.toBe("0");
+});
+
+test("the file remains readable if the diff worker never answers", async ({ world }) => {
+  const repo = await world.addRepository({ repoId: "example/held-diff", baseFiles: { "0-first.ts": "const value = 1;\n" }, featureFiles: { "0-first.ts": "const readableValue = 2;\n" } });
+  const { page } = await world.launch();
+  await page.evaluate(() => {
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message: unknown, ...args: unknown[]) {
+      if ((message as { method?: string } | null)?.method === "$computeDiff") {
+        document.documentElement.dataset.diffHeld = "true";
+        return;
+      }
+      Reflect.apply(post, this, [message, ...args]);
+    };
+  });
+  await new ReviewDriver(page).open(repo.title);
+  await expect(page.locator("html")).toHaveAttribute("data-diff-held", "true");
+  const editor = page.locator(".editor:has(.monaco-diff-editor)");
+  await expect(editor.locator(".modified-in-monaco-diff-editor .view-line").filter({ hasText: "readableValue" })).toBeVisible();
+  await expect.poll(() => editor.evaluate(element => getComputedStyle(element).opacity)).toBe("1");
+  await expect(editor.locator(".modified-in-monaco-diff-editor .line-insert")).toHaveCount(0);
+});
+
 for (const control of controls) for (const activation of ["Space", "Enter", "mouse"] as const) {
   test(`${control} respects ${activation} activation and review checkoffs`, async ({ world }) => {
     await world.addRepository({ repoId: "acme/control-focus", title: "Control focus review" });

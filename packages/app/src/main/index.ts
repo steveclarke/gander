@@ -46,7 +46,7 @@ let zoomController: ZoomController;
 const pendingFinishes = new Map<number, Promise<unknown>>();
 const localWatchers = new Map<number, LocalViewWatcher>();
 const localViews = new Map<number, LocalView>();
-const localOpenGenerations = new Map<number, number>();
+const reviewOpenGenerations = new Map<number, number>();
 const worktreeOpenGenerations = new Map<number, number>();
 
 function closeLocalView(senderId: number): void {
@@ -56,7 +56,7 @@ function closeLocalView(senderId: number): void {
 }
 
 /** Invalidates any open still in flight for this window, so a superseded one discards its result. */
-function nextLocalOpenGeneration(senderId: number, generations = localOpenGenerations): number {
+function nextOpenGeneration(senderId: number, generations = reviewOpenGenerations): number {
   const generation = (generations.get(senderId) ?? 0) + 1;
   generations.set(senderId, generation);
   return generation;
@@ -284,7 +284,7 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
   });
   ipcMain.handle("gander:openLocal", async (event, repoId: string, path: string) => {
     const senderId = event.sender.id;
-    const generation = nextLocalOpenGeneration(senderId, worktreeOpenGenerations);
+    const generation = nextOpenGeneration(senderId, worktreeOpenGenerations);
     const worktrees = await git.listWorktrees(requireRepo(repoId).localPath);
     const selected = worktrees.find((worktree) => worktree.path === path);
     if (!selected) throw new Error(`${path} is not a worktree of ${repoId}`);
@@ -329,7 +329,7 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     return git.localImage(view.worktree.path, view.mergeBaseSha, path, file.basePath);
   });
   ipcMain.handle("gander:closeLocal", async (event) => {
-    nextLocalOpenGeneration(event.sender.id, worktreeOpenGenerations);
+    nextOpenGeneration(event.sender.id, worktreeOpenGenerations);
     closeLocalView(event.sender.id);
   });
   ipcMain.handle("gander:listPrs", async (_e, repoId: string) => (await withReviewSession(routing, repoId, (reviewer) => reviewer.listPrsWithProgress(repoId))).result);
@@ -351,32 +351,17 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     const view = reviewer.cachedPr(repoId, n);
     return view && { ...view, reviewSessionId: sessionId, reviewServerKey: serverKey };
   });
-  async function openReview(senderId: number, repoId: string, n: number): Promise<PrView> {
-    const generation = nextLocalOpenGeneration(senderId);
-    const view = await viewOnServer(repoId, (reviewer) => reviewer.openPr(repoId, n));
-    if (localOpenGenerations.get(senderId) !== generation) return view;
-    // Preserve the live local view when opening the PR fails. The renderer keeps showing
-    // that context, so its watcher and validated file-reading state must remain usable too.
-    closeLocalView(senderId);
-    // Recorded only once the open succeeded, so a pull request that fails to open
-    // is not the one the app tries again on every launch.
-    cfg.lastReview = { repoId, prNumber: n };
-    saveConfig(cfg);
-    if (inboxActive) inbox.prepareAfter(repoId, cfg.lastReview);
-    return view;
-  }
-  ipcMain.handle("gander:openPr", (event, repoId: string, n: number) => openReview(event.sender.id, repoId, n));
   ipcMain.handle("gander:inboxSnapshot", () => { inboxActive = true; return inbox.hydrate().catch(() => inbox.snapshot()); });
   ipcMain.handle("gander:refreshInbox", (_event, kind?: InboxRefresh) => { inboxActive = true; return inbox.refresh(kind); });
   function recordInboxOpen(senderId: number, generation: number, key: InboxKey, scope?: string) {
-    if (localOpenGenerations.get(senderId) !== generation) return;
+    if (reviewOpenGenerations.get(senderId) !== generation) return;
     cfg.lastReview = key;
     saveConfig(cfg);
     inbox.prepareAfter(scope, key);
   }
   function sendInboxPreview(sender: WebContents, generation: number, previewId?: number, publishList = false) {
     return ({ key, view }: InboxPreview) => {
-      if (previewId === undefined || sender.isDestroyed() || localOpenGenerations.get(sender.id) !== generation) return;
+      if (previewId === undefined || sender.isDestroyed() || reviewOpenGenerations.get(sender.id) !== generation) return;
       const { reviewer, sessionId, serverKey } = routing(key.repoId);
       const cached = reviewer.cachedPr(key.repoId, key.prNumber);
       const saved = cached && !cached.closedAs && (cached.reviewHeadSha ?? cached.pr.headSha) === view.pr.headSha && cached.pr.baseSha === view.pr.baseSha ? cached : view;
@@ -388,7 +373,7 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
   }
   ipcMain.handle("gander:openInboxPr", async (event, key: InboxKey, scope?: string, previewId?: number) => {
     inboxActive = true;
-    const generation = nextLocalOpenGeneration(event.sender.id);
+    const generation = nextOpenGeneration(event.sender.id);
     const view = await inbox.openPr(key, sendInboxPreview(event.sender, generation, previewId));
     recordInboxOpen(event.sender.id, generation, key, scope);
     return view;
@@ -398,7 +383,7 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     const { key, scope } = request;
     const traceKey = `${key.repoId}#${key.prNumber}`;
     finishTrace("ipc.start", traceKey);
-    const generation = nextLocalOpenGeneration(event.sender.id);
+    const generation = nextOpenGeneration(event.sender.id);
     const senderId = event.sender.id;
     if (pendingFinishes.has(senderId)) throw new Error("A review is already being finished.");
     const write = withReviewSession(routing, key.repoId,
@@ -407,7 +392,7 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     // Start the next live check and preview while the current review is being saved.
     // The next view remains read only until both operations have succeeded.
     const approved = write.then(() => {
-      if (localOpenGenerations.get(senderId) !== generation) throw new Error("Next review superseded.");
+      if (reviewOpenGenerations.get(senderId) !== generation) throw new Error("Next review superseded.");
     });
     // The candidate search can take longer than the write. Attach a rejection handler
     // immediately; opening still awaits its actual result.
@@ -425,7 +410,7 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     if (finished) inbox.applyEntry(finished);
     else if (request.files.length === 0) inbox.applyLegacyFinish(key, request.headSha, request.baseSha);
     void inbox.refresh("service").catch(error => console.warn("Inbox refresh failed", String(error)));
-    if (localOpenGenerations.get(senderId) !== generation) return { finished, next: null };
+    if (reviewOpenGenerations.get(senderId) !== generation) return { finished, next: null };
     const result = await nextRead;
     if (result.next) recordInboxOpen(senderId, generation, result.next.key, scope);
     finishTrace("ipc.send", traceKey);

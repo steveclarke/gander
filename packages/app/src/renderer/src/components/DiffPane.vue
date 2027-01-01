@@ -254,10 +254,18 @@ function render(): void {
     diff.setModel({ original, modified });
     editor = diff;
     // The bare file would flash up for a moment before its changes are worked out and folded.
-    const surface = host.value, uncover = (): void => { if (editor === diff) surface.style.opacity = ""; };
+    const surface = host.value;
     surface.style.opacity = "0";
-    setTimeout(uncover, 400);
-    const ready = diff.onDidUpdateDiff(() => { ready.dispose(); requestAnimationFrame(() => requestAnimationFrame(uncover)); });
+    const uncover = (): void => {
+      clearTimeout(fallback);
+      if (editor !== diff) return;
+      diff.getOriginalEditor().render();
+      diff.getModifiedEditor().render();
+      surface.style.opacity = "";
+    };
+    // If the worker never answers, the reader can still see the file.
+    const fallback = setTimeout(uncover, 400);
+    diff.onDidDispose(() => clearTimeout(fallback));
     // Monaco computes line changes asynchronously. The first-change reveal is a default
     // for an untouched new editor. An explicit target or movement retires that default
     // even if the target has already been consumed when Monaco publishes its changes.
@@ -306,6 +314,13 @@ function render(): void {
       if ((window as unknown as { ganderTraceFinish?: boolean }).ganderTraceFinish) console.log("FINISH_TRACE", JSON.stringify({ at: Date.now(), stage: "renderer.first-change", key: `${props.store.currentRepoId}#${props.store.view?.pr.number}`, line }));
       diff.getModifiedEditor().revealLineInCenter(line);
       diff.getModifiedEditor().setPosition({ lineNumber: line, column: 1 });
+    });
+    const ready = diff.onDidUpdateDiff(() => {
+      if (!diff.getLineChanges()) return;
+      ready.dispose();
+      // Monaco's diff listeners finish folding and positioning in this turn. Draw
+      // both sides immediately, including when a background window has no frames.
+      queueMicrotask(uncover);
     });
   }
   const head = headEditor();

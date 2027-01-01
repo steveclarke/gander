@@ -12,6 +12,7 @@ const p95 = (samples: number[]) => [...samples].sort((a, b) => a - b)[Math.ceil(
 async function firstChange(page: Page, index: number) {
   await expect.poll(() => page.evaluate(index => [...document.querySelectorAll(".view-line")].some(element => {
     if (!new RegExp(`firstChangedLine${index}\\b`).test(element.textContent ?? "")) return false;
+    if (element.closest<HTMLElement>(".editor")?.style.opacity === "0") return false;
     const viewport = element.closest(".monaco-editor")?.getBoundingClientRect();
     const line = element.getBoundingClientRect();
     return !!viewport && line.top >= viewport.top && line.bottom <= viewport.bottom && line.height > 0;
@@ -31,6 +32,7 @@ async function launchMilestones(page: Page, started: number) {
       if (list === undefined && document.querySelectorAll(".pull-row").length === 40) list = now - started;
       if (firstChange === undefined && [...document.querySelectorAll(".view-line")].some(element => {
         if (!element.textContent?.includes("firstChangedLine0")) return false;
+        if (element.closest<HTMLElement>(".editor")?.style.opacity === "0") return false;
         const viewport = element.closest(".monaco-editor")?.getBoundingClientRect();
         const line = element.getBoundingClientRect();
         return !!viewport && line.top >= viewport.top && line.bottom <= viewport.bottom && line.height > 0;

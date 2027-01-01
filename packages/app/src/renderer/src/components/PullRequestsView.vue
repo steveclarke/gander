@@ -9,7 +9,7 @@ import PanelHead from "./PanelHead.vue";
 import PullRequestAvatar from "./PullRequestAvatar.vue";
 
 /** Every open pull request, in sections, at the full height of the side bar. */
-const props = defineProps<{ snapshot: InboxSnapshot | null; selected: InboxKey | null; checking: boolean; checkedText: string }>();
+const props = defineProps<{ snapshot: InboxSnapshot | null; selected: InboxKey | null; checking: boolean; checkedText: string; repoIds?: readonly string[] }>();
 const emit = defineEmits<{
   open: [row: InboxRow];
   refresh: [];
@@ -40,9 +40,13 @@ function release(): void {
   if (!pointerInside.value && !list.value?.closest(".pulls-view")?.contains(document.activeElement)) held.value = null;
 }
 
+const repositoryQuery = computed(() => {
+  const name = query.value.trim().toLowerCase();
+  return (props.repoIds ?? Object.keys(props.snapshot?.repositories ?? {})).some(repoId => repoId.toLowerCase() === name) ? name : null;
+});
 const sections = computed(() => SECTIONS.map(section => {
   const all = rows.value.filter(row => sectionOf(row) === section.id);
-  const shown = query.value ? all.filter(row => matchesWords(row, viewer.value, query.value)) : all;
+  const shown = query.value ? all.filter(row => repositoryQuery.value ? row.repoId.toLowerCase() === repositoryQuery.value : matchesWords(row, viewer.value, query.value)) : all;
   return { ...section, total: all.length, rows: shown, open: query.value !== "" || !collapsed.value.has(section.id) };
 }));
 const found = computed(() => sections.value.reduce((sum, section) => sum + section.rows.length, 0));
@@ -121,19 +125,24 @@ function onFilterKey(event: KeyboardEvent): void {
 }
 
 let kept = 0;
+let parked: number | null = null;
 /** The review that was open when the list was last on screen. */
 let seenWith: string | null = null;
 function choose(row: InboxRow): void {
   seenWith = keyOf(row);
-  if (list.value) kept = list.value.scrollTop;
+  if (list.value) kept = parked = list.value.scrollTop;
   emit("open", row);
+  void nextTick(() => { if (list.value?.offsetParent) parked = null; });
 }
 watch(selectedKey, key => { if (list.value?.offsetParent) seenWith = key; });
 defineExpose({
   /** Puts the keyboard on the review that is open, or on the first row. */
   async focus(): Promise<void> {
     await nextTick();
-    if (list.value && list.value.scrollTop !== kept) list.value.scrollTop = kept;
+    const place = parked ?? kept;
+    if (list.value && list.value.scrollTop !== place) list.value.scrollTop = place;
+    kept = place;
+    parked = null;
     const row = list.value?.querySelector<HTMLElement>(".pull-row.selected") ?? list.value?.querySelector<HTMLElement>(".pull-row");
     row?.focus({ preventScroll: true });
     // The list opens as it was left. Only a review opened some other way is brought into view.
@@ -145,6 +154,7 @@ defineExpose({
     }
   },
   focusFilter(): void { void nextTick(() => { filter.value?.focus(); filter.value?.select(); }); },
+  filterRepository(repoId: string): void { query.value = repoId; },
   clearHeld(): void { held.value = null; },
 });
 </script>
@@ -165,7 +175,7 @@ defineExpose({
       <p v-if="rows.length">Showing what was last known.</p>
     </div>
     <div class="scroll-host">
-    <div ref="list" class="list" data-own-keys role="group" aria-label="Open pull requests" @keydown="onListKey" @scroll.passive="kept = list?.offsetParent ? list.scrollTop : kept">
+    <div ref="list" class="list" data-own-keys role="group" aria-label="Open pull requests" @keydown="onListKey" @scroll.passive="kept = parked === null && list?.offsetParent ? list.scrollTop : kept">
       <template v-for="(section, index) in sections" :key="section.id">
         <button type="button" class="section-head" :data-section="section.id" :aria-expanded="section.open" :style="{ top: `${index * HEAD}px`, bottom: `${(sections.length - 1 - index) * HEAD}px` }" @click="toggle(section.id, $event)">
           <span class="fold" :title="`Show or hide ${section.title}`"><component :is="section.open ? ChevronDown : ChevronRight" :size="14" aria-hidden="true" /></span>

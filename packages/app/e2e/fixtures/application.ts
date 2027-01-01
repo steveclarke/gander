@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { _electron as electron, type ElectronApplication, type Page, type TestInfo } from "@playwright/test";
+import type { OpenTarget } from "@gander/shared";
 
 const require = createRequire(import.meta.url);
 const electronExecutable = require("electron") as string;
@@ -15,6 +16,7 @@ export class GanderApplication {
     private readonly environment: Record<string, string>,
     private readonly userDataPath: string,
     private readonly testInfo: TestInfo,
+    private readonly target?: OpenTarget,
   ) {}
 
   get page(): Page {
@@ -25,7 +27,7 @@ export class GanderApplication {
   async launch(): Promise<this> {
     this.electronApp = await electron.launch({
       executablePath: electronExecutable,
-      args: [appRoot, `--user-data-dir=${this.userDataPath}`],
+      args: [appRoot, `--user-data-dir=${this.userDataPath}`, ...(this.target ? ["--repo", this.target.repoId, ...(this.target.prNumber === null ? [] : ["--pr", String(this.target.prNumber)])] : [])],
       cwd: appRoot,
       env: this.environment,
       timeout: 30_000,

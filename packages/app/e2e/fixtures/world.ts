@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import type { TestInfo } from "@playwright/test";
-import { SERVICE_VERSION, type ClaimScope } from "@gander/shared";
+import { SERVICE_VERSION, type ClaimScope, type OpenTarget } from "@gander/shared";
 import type { AppSettings } from "../../src/settings.js";
 import { DEFAULT_APP_SETTINGS } from "../../src/settings.js";
 import { openEndpoint } from "../../src/main/open-endpoint.mjs";
@@ -200,7 +200,7 @@ export class GanderWorld {
     this.storage.putFileState(repository.repoId, repository.number, { path, checked: false });
   }
 
-  async launch(options: { connectionFromEnvironment?: boolean; repositoryCredentials?: Record<string, string> } = {}): Promise<GanderApplication> {
+  async launch(options: { connectionFromEnvironment?: boolean; repositoryCredentials?: Record<string, string>; target?: OpenTarget } = {}): Promise<GanderApplication> {
     const env = this.childEnvironment(options.connectionFromEnvironment ?? true);
     if (options.repositoryCredentials) {
       delete env.GANDER_GITHUB_TOKEN;
@@ -223,6 +223,7 @@ export class GanderWorld {
       env,
       this.userDataPath,
       this.testInfo,
+      options.target,
     );
     this.applications.push(application);
     return application.launch();
@@ -232,8 +233,8 @@ export class GanderWorld {
    * Runs the real `bin/gander`. By default from a folder outside any repository; pass the
    * repository's own checkout to have the app register it from there, as an agent's would.
    */
-  async runCli(repository: RepositoryFixture, checkout = join(this.root, "cli-checkout")): Promise<string> {
-    const args = ["--repo", repository.repoId, "--pr", String(repository.number)];
+  async runCli(repository: RepositoryFixture, checkout = join(this.root, "cli-checkout"), prNumber: number | null = repository.number): Promise<string> {
+    const args = ["--repo", repository.repoId, ...(prNumber === null ? [] : ["--pr", String(prNumber)])];
     const realCli = resolve(import.meta.dirname, "../../../../bin/gander");
     if (process.platform === "win32") {
       await mkdir(checkout, { recursive: true });

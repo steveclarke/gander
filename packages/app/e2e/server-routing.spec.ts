@@ -63,7 +63,7 @@ test("two repositories keep separate servers through reviews, settings and resta
     await review.open(team.title); await review.expectProgress(1, 2);
     await expect(review.file("b.rb").getByRole("checkbox")).toHaveAttribute("aria-checked", "true");
     await review.openNotes(); await expect(app.page.locator(".note-item")).toContainText("QA example");
-    const oldView = await app.page.evaluate(async (repoId) => (window as unknown as { gander: GanderApi }).gander.openPr(repoId, 1), team.repoId);
+    const oldView = await app.page.evaluate(async (repoId) => (window as unknown as { gander: GanderApi }).gander.openInboxPr({ repoId, prNumber: 1 }), team.repoId);
     const originalNote = storage.listNotes(team.repoId, 1)[0]!;
     const created = await fetch(`${world.serviceUrl}/api/reviews/${encodeURIComponent(team.repoId)}/1/notes`, {
       method: "POST", headers: { Authorization: `Bearer ${world.serviceToken}`, "Content-Type": "application/json" },
@@ -120,7 +120,7 @@ for (const openReview of [false, true]) {
         // Seed the original server through the real IPC without opening a renderer review.
         await page.evaluate(async ({ repoId, number }) => {
           const api = (window as unknown as { gander: GanderApi }).gander;
-          const view = await api.openPr(repoId, number);
+          const view = await api.openInboxPr({ repoId, prNumber: number });
           await api.setChecked(repoId, number, "a.rb", true, view.reviewSessionId);
         }, { repoId: repo.repoId, number: repo.number });
         await refresh.click();
@@ -171,6 +171,50 @@ test("adds a tested server while existing repositories keep their migrated serve
   await restarted.open(); await restarted.openConnectionCategory();
   await expect(app.page.locator(".server-row")).toHaveCount(2);
   await expect(restarted.repository(repo.repoId)).toContainText("Notes save to Review server");
+});
+
+test("keeps a local checkout readable through review server changes and Finish and Next", async ({ world }) => {
+  const repo = await world.addLocalRepository({ repoId: "example/checkout-review", title: "Review beside the checkout" });
+  const next = await world.addRepository({ repoId: "example/next-review", title: "Read the next review" });
+  world.github.updatePullRequest(next.repoId, { ...next, requestedReviewers: ["e2e-reviewer"] });
+  const storage = openStorage(join(world.root, "checkout-origin.db"));
+  const service = buildServer({ storage, token: "origin-token", version: SERVICE_VERSION });
+  const originUrl = await service.listen({ host: "127.0.0.1", port: 0 });
+  try {
+    const config = JSON.parse(await readFile(world.configPath, "utf8"));
+    delete config.serviceUrl; delete config.serviceToken;
+    config.servers = [
+      { id: "origin", name: "Original", url: originUrl, token: "origin-token" },
+      { id: "destination", name: "Replacement", url: world.serviceUrl, token: world.serviceToken },
+    ];
+    for (const entry of config.repos) entry.serverId = "origin";
+    await writeFile(world.configPath, JSON.stringify(config), { mode: 0o600 });
+    const { page } = await world.launch({ connectionFromEnvironment: false });
+    const review = new ReviewDriver(page);
+    await review.workbench.selectRepository(repo.repoId);
+    await review.workbench.selectWorktree("feature");
+    const explorer = page.locator('.local-view[aria-label="Explorer"]');
+    await explorer.locator(".tnode").filter({ hasText: "a.rb" }).click();
+    await expect(page.locator(".editor-area .view-lines")).toContainText("changed_locally");
+    await review.open(repo.title);
+    await page.evaluate(async repoId => (window as unknown as { gander: GanderApi }).gander.setRepoServer(repoId, "destination"), repo.repoId);
+    await expect(page.locator("footer")).toContainText("Notes save to Replacement");
+    await expect(page.getByRole("button", { name: "Add note (N)" })).toBeEnabled();
+    await review.checkFile("a.rb");
+    await review.checkFile("b.rb");
+    await page.getByRole("button", { name: "Finish and Open Next" }).click();
+    await expect(page.locator(".top-bar .command")).toContainText(next.title);
+    await expect(page.getByRole("button", { name: "Add note (N)" })).toBeEnabled();
+    await page.locator('.rail-action[data-view="explorer"]').click();
+    await expect(explorer.locator(".project strong")).toHaveText("checkout-review");
+    await expect(explorer.locator(".project")).toContainText("feature");
+    await explorer.locator(".tnode").filter({ hasText: "untracked.txt" }).click();
+    await expect(page.locator(".editor-area .view-lines")).toContainText("new");
+    await expect(page.locator(".error-banner")).toHaveCount(0);
+  } finally {
+    await service.close();
+    storage.close();
+  }
 });
 
 for (const inFlight of [false, true]) {

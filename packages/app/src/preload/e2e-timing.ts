@@ -2,7 +2,6 @@
 export function createE2eTiming(processStartedAt: number, measureLaunch: boolean) {
   const launch = { firstChange: null as number | null, list: null as number | null };
   let action: { kind: "click" | "finish"; key: string; start: number; firstChange: number | null; unlock: number | null } | null = null;
-  let timer: ReturnType<typeof setTimeout> | null = null;
   const selectedKey = () => document.querySelector<HTMLElement>(".top-bar .command")?.dataset.inboxKey ?? null;
 
   function firstChangeVisible(key: string): boolean {
@@ -12,6 +11,7 @@ export function createE2eTiming(processStartedAt: number, measureLaunch: boolean
     const marker = new RegExp(`firstChangedLine${index}\\b`);
     return [...document.querySelectorAll(".view-line")].some(element => {
       if (!marker.test(element.textContent ?? "")) return false;
+      if (element.closest<HTMLElement>(".editor")?.style.opacity === "0") return false;
       const viewport = element.closest(".monaco-editor")?.getBoundingClientRect();
       const line = element.getBoundingClientRect();
       return !!viewport && line.top >= viewport.top && line.bottom <= viewport.bottom && line.height > 0;
@@ -19,7 +19,6 @@ export function createE2eTiming(processStartedAt: number, measureLaunch: boolean
   }
 
   function observe() {
-    timer = null;
     const now = Date.now();
     if (measureLaunch && now - processStartedAt < 30_000) {
       if (launch.list === null && document.querySelectorAll(".pull-row").length === 40) launch.list = now - processStartedAt;
@@ -37,12 +36,20 @@ export function createE2eTiming(processStartedAt: number, measureLaunch: boolean
     }
     const launching = measureLaunch && now - processStartedAt < 30_000 && (launch.firstChange === null || launch.list === null);
     const measuring = action && now - action.start < 30_000 && (action.unlock === null || (measureLaunch && action.firstChange === null));
-    if (launching || measuring) timer = setTimeout(observe, 10);
+    if (!launching && !measuring) observer.disconnect();
+  }
+
+  // Hidden Chromium windows throttle timers. The real DOM changes are the
+  // measurement events, including when a computed diff is uncovered.
+  const observer = new MutationObserver(observe);
+  function watchChanges() {
+    observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+    observe();
   }
 
   function start(kind: "click" | "finish", key: string) {
     action = { kind, key, start: Date.now(), firstChange: null, unlock: null };
-    if (timer === null) timer = setTimeout(observe, 0);
+    watchChanges();
   }
 
   document.addEventListener("click", event => {
@@ -53,6 +60,6 @@ export function createE2eTiming(processStartedAt: number, measureLaunch: boolean
     const key = selectedKey();
     if (event.key === "f" && key) start("finish", key);
   }, true);
-  if (measureLaunch) timer = setTimeout(observe, 0);
+  if (measureLaunch) watchChanges();
   return () => ({ launch: { ...launch }, action: action && { ...action } });
 }

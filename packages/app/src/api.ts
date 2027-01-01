@@ -73,7 +73,6 @@ export interface GanderApi {
   /** Checks first, and saves only a connection that answered. */
   serviceStatus(repoId?: string): Promise<ServiceStatus>;
   cachedPr(repoId: string, prNumber: number): Promise<PrView | null>;
-  openPr(repoId: string, prNumber: number): Promise<PrView>;
   setChecked(repoId: string, prNumber: number, path: string, checked: boolean, reviewSessionId?: string, displayed?: PrFile[]): Promise<CheckoffResult>;
   setCheckedMany(repoId: string, prNumber: number, paths: string[], checked: boolean, reviewSessionId?: string, displayed?: PrFile[]): Promise<CheckoffResult>;
   refreshPr(repoId: string, prNumber: number, reviewSessionId?: string): Promise<PrView>;

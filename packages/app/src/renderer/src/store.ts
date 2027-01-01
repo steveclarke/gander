@@ -873,7 +873,7 @@ export function createStore(api: GanderApi): Store {
     }, () => { /* The authoritative open reports errors. */ });
 
     try {
-      const view = await api.openPr(repoId, prNumber);
+      const view = await api.openInboxPr({ repoId, prNumber });
       if (generation !== localContextGeneration) return;
       freshArrived = true;
       show(view);
@@ -906,7 +906,7 @@ export function createStore(api: GanderApi): Store {
     store.inboxPreview = null;
     store.openingPrNumber = null;
     localFileRequest++;
-    await api.closeLocal();
+    if (store.localView) await api.closeLocal();
     store.currentRepoId = null;
     store.view = null;
     store.localView = null;

@@ -46,7 +46,6 @@ function fakeApi(overrides: Partial<GanderApi> = {}): GanderApi {
     onInboxPreview: () => () => {},
     onInboxChanged: () => () => {},
     cachedPr: async () => null,
-    openPr: async () => prView(),
     setChecked: async (_r, _n, path, checked) => ({ view: prView(checked ? [path] : []), githubError: null }),
     setCheckedMany: async (_r, _n, paths) => ({ view: prView(paths), githubError: null }),
     refreshPr: async () => prView(),
@@ -624,7 +623,7 @@ describe("store", () => {
   it("busy is true only while a long-running action is in flight, and clears even on failure", async () => {
     let resolveOpen!: () => void;
     const store = createStore(fakeApi({
-      openPr: () => new Promise((resolve) => { resolveOpen = () => resolve(prView()); }),
+      openInboxPr: () => new Promise((resolve) => { resolveOpen = () => resolve(prView()); }),
     }));
     await store.loadRepos();
     await store.selectRepo("acme/atlas");
@@ -671,7 +670,7 @@ describe("store", () => {
       // greeting the reader with a red banner about it would be noise.
       const store = createStore(fakeApi({
         lastReview: async () => ({ repoId: "acme/atlas", prNumber: 1 }),
-        openPr: async () => { throw new Error("git rev-parse refs/gander/pr/1 failed"); },
+        openInboxPr: async () => { throw new Error("git rev-parse refs/gander/pr/1 failed"); },
       }));
       await store.loadRepos();
       await store.restoreLastReview();
@@ -844,7 +843,7 @@ it("discards an old server's delayed refresh after the server changes", async ()
   const delayed = new Promise<PrView>((resolve) => { release = resolve; });
   let newServer = false;
   const store = createStore(fakeApi({
-    openPr: async () => ({ ...prView(), reviewSessionId: newServer ? "B" : "A", notes: [] }),
+    openInboxPr: async () => ({ ...prView(), reviewSessionId: newServer ? "B" : "A", notes: [] }),
     refreshPr: async () => delayed,
   }));
   await store.loadRepos(); await store.selectRepo("acme/atlas"); await store.openPr(1);
@@ -870,7 +869,7 @@ it("replaces the list source on a server change even when reopening the review f
       if (offline) throw new Error("Destination offline");
       return [replacement];
     },
-    openPr: async () => {
+    openInboxPr: async () => {
       if (newServer) throw new Error("Cannot reopen review");
       return prView(["a.rb"]);
     },

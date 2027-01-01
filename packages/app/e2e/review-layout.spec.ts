@@ -40,9 +40,10 @@ test("reviews forty pull requests across twelve repositories in the workbench", 
   await expect(top(page)).toContainText("40 open");
   await expect(files(page)).toBeHidden();
   const scroller = page.locator(".pulls-view .list");
-  await scroller.evaluate(element => { element.scrollTop = 80; });
+  await scroller.evaluate(element => { element.scrollTop = 60; });
   const savedScroll = await scroller.evaluate(element => element.scrollTop);
-  await row(page, repositories[2]!.repoId).click();
+  const clicked = (await row(page, second.repoId).boundingBox())!;
+  await page.mouse.click(clicked.x + clicked.width / 2, clicked.y + clicked.height / 2);
   await expect(files(page)).toBeVisible();
   await page.keyboard.press("q");
   await expect(list(page)).toBeVisible();

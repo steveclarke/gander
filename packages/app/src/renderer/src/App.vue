@@ -82,6 +82,7 @@ const checkedText = computed(() => {
   return new Date(checkedAt.value).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 });
 const rows = computed(() => inbox.value?.rows ?? []);
+const registeredRepoIds = computed(() => local.repos.map(repo => repo.repoId));
 const inboxCountsKnown = computed(() => rows.value.length > 0 || Object.values(inbox.value?.repositories ?? {}).some(source => source.observedAt !== null));
 const openCount = computed(() => rows.value.filter(row => row.reason !== "Merged" && row.reason !== "Closed").length);
 const needsRows = computed(() => rows.value.filter(row => sectionOf(row) === "needs"));
@@ -164,6 +165,21 @@ async function openReview(row: InboxRow, via: "choice" | "history" = "choice"): 
 async function openExternalTarget(target: OpenTarget): Promise<void> {
   reopening.value = null;
   if (target.prNumber === null) {
+    if (localOpening) await localOpening;
+    if (!local.repos.some(repo => repo.repoId === target.repoId)) await local.loadRepos();
+    const worktrees = await api.listWorktrees(target.repoId).catch(() => []);
+    if (worktrees.length) {
+      await openCheckout(target.repoId);
+      if (local.currentRepoId === target.repoId && local.targetWorktreePath && local.localView?.worktree.path === local.targetWorktreePath) {
+        reading.value = "explorer";
+        showLocal("explorer");
+        return;
+      }
+    }
+    reading.value = "review";
+    await api.inboxSnapshot().then(applyInbox).catch(() => { /* The force read below reports failures. */ });
+    pullsView.value?.clearHeld();
+    pullsView.value?.filterRepository(target.repoId);
     showList();
     await readInbox("force");
     return;
@@ -624,7 +640,7 @@ onBeforeUnmount(() => stops.forEach(stop => stop()));
       />
 
       <div v-for="view in VIEW_IDS" v-show="shown(view)" :key="view" class="view-host" :class="[panels.side[view], { floating: isFloating(view) }]" :style="hostStyle(view)" :data-host="view">
-        <PullRequestsView v-if="view === 'pulls'" :ref="(el) => { pullsView = el as InstanceType<typeof PullRequestsView> | null; }" :snapshot="inbox" :selected="openKey" :checking="checking" :checked-text="checkedText" @open="openReview($event)" @refresh="refreshAll" @leave="leaveList() || dismissFloating()" @menu="openMenu" @move="move" />
+        <PullRequestsView v-if="view === 'pulls'" :ref="(el) => { pullsView = el as InstanceType<typeof PullRequestsView> | null; }" :snapshot="inbox" :selected="openKey" :checking="checking" :checked-text="checkedText" :repo-ids="registeredRepoIds" @open="openReview($event)" @refresh="refreshAll" @leave="leaveList() || dismissFloating()" @menu="openMenu" @move="move" />
         <ReviewView v-else-if="view === 'review'" :store="store" :opening="reopening !== null" :checking="checking" :row="displayedReviewRow" :viewer="viewer" :icon-theme="iconTheme" :typography="treeTypography" :jump-targets="treeJump.targetsByPath.value" @list="showList()" @refresh="refreshAll" @read="reading = 'review'" @open-note="goToNote" @menu="openMenu" @move="move" />
         <LocalView v-else :ref="(el) => { localViews[view as 'explorer' | 'changes'] = el as InstanceType<typeof LocalView> | null; }" :store="local" :mode="view" :icon-theme="iconTheme" :typography="treeTypography" @read="reading = view as 'explorer' | 'changes'" @project="openProjects" @menu="openMenu" @move="move" />
         <Splitter class="edge" orientation="vertical" :model-value="panels.width[panels.side[view]] ?? defaultWidth()" :min="MIN_WIDTH" :max="maxWidth()" :inverted="panels.side[view] === 'right'" title="Drag to resize, double-click to reset" @update:model-value="setWidth(panels.side[view], $event)" @dblclick="setWidth(panels.side[view], null)" />
