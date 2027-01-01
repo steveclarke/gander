@@ -91,7 +91,7 @@ test("two claims ask once in the window, remember the answer, and Change asks ag
   // Remembered: opening it again does not ask.
   await expect(world.runCli(repository)).resolves.toBe(`Opened ${repository.repoId}#${repository.number}`);
   await expect(dialog).toHaveCount(0);
-  await expect(app.page.locator(".context-toolbar")).toContainText(repository.title);
+  await expect(app.page.locator(".top-bar .command")).toContainText(repository.title);
   await expect(app.page.locator(".status")).toContainText("fetched just now");
 
   const settings = new SettingsDriver(app.page);

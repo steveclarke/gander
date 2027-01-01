@@ -19,7 +19,8 @@ test("shares one valid clone when the same pull request is opened twice", async 
     element.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     element.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   });
-  await expect(app.page.locator(".context-toolbar").filter({ hasText: repository.title }).getByRole("button", { name: "Add note (N)" })).toBeEnabled();
+  await expect(app.page.locator(".top-bar .command")).toContainText(repository.title);
+  await expect(app.page.getByRole("button", { name: "Add note (N)" })).toBeEnabled();
   expect(world.github.detailRequestsFor(repository.repoId, repository.number)).toBe(1);
   expect(await readdir(world.clonesPath)).toEqual(["acme__concurrent-open.git"]);
   await repository.checkout.git(["-C", world.clonesPath + "/acme__concurrent-open.git", "fsck", "--no-progress"]);

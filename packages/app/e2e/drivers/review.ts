@@ -32,13 +32,15 @@ export class ReviewDriver {
   }
 
   async checkFile(path: string): Promise<void> {
+    if (!await this.page.locator(".review-view").isVisible()) await this.page.locator('.rail-action[data-view="review"]').click();
     const checkbox = this.file(path).getByRole("checkbox");
     await checkbox.click();
     await expect(checkbox).toHaveAttribute("aria-checked", "true");
   }
 
   async fetchOrigin(): Promise<void> {
-    await this.page.getByRole("button", { name: "Fetch origin" }).click();
+    if (await this.page.locator(".pulls-view").isVisible()) await this.page.getByRole("button", { name: "Check for changes now" }).click();
+    else await this.page.getByRole("button", { name: "Fetch origin" }).click();
   }
 
   async addNote(text: string): Promise<void> {

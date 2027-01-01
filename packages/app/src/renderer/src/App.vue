@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, shallowRef, watch } from "vue";
 import { ArrowLeft, X } from "@lucide/vue";
-import type { Note, OpenTarget } from "@gander/shared";
+import type { Note, OpenTarget, PrView } from "@gander/shared";
 import type { InboxKey, InboxRow, InboxSnapshot } from "../../inbox.js";
 import { effectiveTreeTypography } from "../../settings.js";
 import { api } from "./api.js";
@@ -20,7 +20,7 @@ import {
 import { drag } from "./panel-drag.js";
 import { age, clock, finishedAt, sectionOf, shortRepo } from "./pull-words.js";
 import { lastOpen, rememberOpen, rememberPath, reviewId, type OpenReview } from "./resume.js";
-import { revealReviewFile } from "./tree-nav.js";
+import { remainingOnly, revealReviewFile } from "./tree-nav.js";
 import ContextMenu, { type MenuItem } from "./components/ContextMenu.vue";
 import ConfirmDialog from "./components/ConfirmDialog.vue";
 import DiffPane from "./components/DiffPane.vue";
@@ -100,6 +100,12 @@ async function readInbox(kind: "all" | "service" | "force"): Promise<void> {
     if (kind !== "service") checkedAt.value = now.value = Date.now();
   } catch (error) { store.error = readable((error as Error).message); }
 }
+watch(() => store.serviceStatus, (status, previous) => {
+  if (status.state !== "connected" && status.state !== "newer") return;
+  if (previous.state === "unreachable" || previous.state === "incompatible" || previous.recoveryGeneration !== status.recoveryGeneration) {
+    void readInbox("all");
+  }
+});
 /** A person pressing refresh: it always reads again, and says so. */
 async function refreshAll(): Promise<void> {
   if (checking.value) return;
@@ -276,7 +282,10 @@ async function finish(then: "next" | "list"): Promise<void> {
     if (!done) { await store.refresh(); void readInbox("service"); return; }
     void readInbox("service");
     if (next) {
-      if (same(openKey.value, keyOf(next))) { remember(keyOf(next)); enterReview(); }
+      if (same(openKey.value, keyOf(next))) {
+        remember(keyOf(next));
+        if (!isOnTop("pulls")) enterReview();
+      }
       return;
     }
     if (!same(openKey.value, key)) return;
@@ -514,8 +523,16 @@ const treeJump = useReviewKeyboard({
 // focused the tree. Defer its visual replacement until those surfaces are idle.
 let reviewPointer = false;
 const inReviewSurface = (element: Element | null): boolean => !!element?.closest(".review-view, .review-editor");
-const idleReview = (): boolean => !reviewPointer && !inReviewSurface(document.activeElement);
-const refreshReview = useBackgroundRefresh(store, () => store.view !== null, idleReview);
+function canRefreshReview(view: PrView): boolean {
+  if (!reviewPointer && !inReviewSurface(document.activeElement)) return true;
+  const current = store.view;
+  if (!current || current.closedAs !== view.closedAs || current.files.length !== view.files.length || JSON.stringify(current.notes) !== JSON.stringify(view.notes)) return false;
+  return current.files.every((file, index) => {
+    const next = view.files[index];
+    return next && file.path === next.path && file.baseHash === next.baseHash && file.headHash === next.headHash && (!remainingOnly.value || file.checked === next.checked);
+  });
+}
+const refreshReview = useBackgroundRefresh(store, () => store.view !== null, canRefreshReview);
 const stops: (() => void)[] = [];
 onMounted(() => {
   // What was open opens again, as it does in VS Code and JetBrains. With nothing open, the list does.

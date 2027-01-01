@@ -130,7 +130,7 @@ for (const openReview of [false, true]) {
       await world.stopService();
       await page.evaluate((repoId) =>
         (window as unknown as { gander: GanderApi }).gander.setRepoServer(repoId, "destination"), repo.repoId);
-      await expect(page.locator(".review-inbox button.failed")).toBeVisible();
+      await expect.poll(() => page.evaluate(async () => (await (window as unknown as { gander: GanderApi }).gander.inboxSnapshot()).rows.some(row => !!row.service.error))).toBe(true);
       await expect.poll(async () => page.evaluate(async repoId => (await (window as unknown as { gander: GanderApi }).gander.inboxSnapshot()).rows.find(row => row.repoId === repoId)?.review?.files.filter(file => file.checked).length ?? 0, repo.repoId)).toBe(0);
       await expect(page.getByText("Loading pull requests…")).toHaveCount(0);
       await expect(page.locator(".target-status")).toHaveCount(0);
@@ -141,7 +141,7 @@ for (const openReview of [false, true]) {
       await review.workbench.openPullRequests();
       await expect(row).toBeVisible();
       await expect.poll(async () => page.evaluate(async repoId => (await (window as unknown as { gander: GanderApi }).gander.inboxSnapshot()).rows.find(row => row.repoId === repoId)?.review?.files.length, repo.repoId)).toBe(0);
-      await expect(page.locator(".review-inbox button.failed")).toHaveCount(0);
+      await expect.poll(() => page.evaluate(async () => (await (window as unknown as { gander: GanderApi }).gander.inboxSnapshot()).rows.some(row => !!row.service.error))).toBe(false);
     } finally {
       await origin.close();
       storage.close();

@@ -76,7 +76,7 @@ export interface Store {
   openLocal(path: string): Promise<void>;
   loadLocalDirectory(directory: string): Promise<void>;
   showLocalSurface(surface: "explorer" | "changes"): void;
-  refresh(canApply?: () => boolean): Promise<void>;
+  refresh(canApply?: (view: PrView) => boolean): Promise<void>;
   reloadReviewServer(): Promise<void>;
   /** The reviewer pressing Fetch origin: same work as refresh, but it clears a stale error. */
   fetchNow(): Promise<void>;
@@ -486,7 +486,7 @@ export function createStore(api: GanderApi): Store {
         if (errors.length) throw new Error(errors.join("\n"));
       }));
     },
-    async refresh(canApply = () => true) {
+    async refresh(canApply: (view: PrView) => boolean = () => true) {
       await withBusy(() => guard(async () => {
         if (store.openingPrNumber !== null) return;
         if (store.localView) {
@@ -510,7 +510,8 @@ export function createStore(api: GanderApi): Store {
           const previousError = store.error;
           const generation = checkoffGeneration;
           const view = await currentReview((context) => api.refreshPr(context.repoId, context.prNumber, context.reviewSessionId));
-          if (!view || generation !== checkoffGeneration || !canApply()) return;
+          if (!view || generation !== checkoffGeneration) return;
+          if (!canApply(view)) { await store.checkService(); return; }
           store.view = view;
           if (view.serviceStateFresh !== false) store.inboxPreview = null;
           syncCurrentProgress();

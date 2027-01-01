@@ -1,4 +1,5 @@
 import { onBeforeUnmount, watch } from "vue";
+import type { PrView } from "@gander/shared";
 import type { Store } from "../store.js";
 
 const POLL_MS = 30_000;
@@ -9,7 +10,7 @@ const HEALTH_MS = 15_000;
  * on a slow poll, the service is pinged on a faster one, and coming back to the window
  * refreshes everything at once.
  */
-export function useBackgroundRefresh(store: Store, hasLoadedView: () => boolean, canApply: () => boolean = () => true): () => Promise<void> {
+export function useBackgroundRefresh(store: Store, hasLoadedView: () => boolean, canApply: (view: PrView) => boolean = () => true): () => Promise<void> {
   // One refresh at a time. The poll and the focus handler both fire on a window the
   // reviewer just came back to, and the second one would read a half-written view.
   let refreshing = false;

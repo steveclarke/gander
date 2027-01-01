@@ -31,7 +31,7 @@ test("keeps the code and target visible while composing a note", async ({ world 
   await expect(input).toHaveValue("Preserve this unfinished thought");
 
   await review.workbench.selectRepository(otherRepository.repoId);
-  await expect(app.page.locator(".context-title strong")).toHaveText("other-review");
+  await expect(app.page.locator('.local-view[aria-label="Explorer"] .project strong')).toHaveText("other-review");
   await review.open(otherRepository.title);
   await expect(composer).toHaveCount(0);
 });
@@ -213,7 +213,7 @@ test("a draft keeps its captured line and source after the head advances", async
     await review.selectFile("a.rb");
     const headLines = page.locator(".modified-in-monaco-diff-editor .view-line");
     await headLines.filter({ hasText: "def go" }).click();
-    const addNote = page.locator(".context-toolbar").getByRole("button", { name: "Add note (N)" });
+    const addNote = page.locator(".review-editor").getByRole("button", { name: "Add note (N)" });
     await addNote.click();
     const composer = page.getByRole("form", { name: "New note" });
     const text = "Why does this class need this change?";

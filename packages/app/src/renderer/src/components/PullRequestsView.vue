@@ -46,7 +46,12 @@ const sections = computed(() => SECTIONS.map(section => {
   return { ...section, total: all.length, rows: shown, open: query.value !== "" || !collapsed.value.has(section.id) };
 }));
 const found = computed(() => sections.value.reduce((sum, section) => sum + section.rows.length, 0));
-const problems = computed(() => Object.entries((held.value ?? props.snapshot)?.repositories ?? {}).filter(([, source]) => source.error).map(([repoId]) => shortRepo(repoId)));
+const problems = computed(() => {
+  const current = held.value ?? props.snapshot;
+  const repos = Object.entries(current?.repositories ?? {}).filter(([, source]) => source.error).map(([repoId]) => repoId);
+  for (const row of current?.rows ?? []) if (row.service.error) repos.push(row.repoId);
+  return [...new Set(repos)].map(shortRepo);
+});
 
 function meta(row: InboxRow): string {
   const parts = [`${shortRepo(row.repoId)} #${row.prNumber}`, ownerName(row, viewer.value)];

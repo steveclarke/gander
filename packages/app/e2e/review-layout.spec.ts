@@ -19,8 +19,9 @@ test("reviews forty pull requests across twelve repositories in the workbench", 
   const repositories = [];
   for (let i = 0; i < 12; i++) {
     const path = "0-first.ts";
+    const nested = i === 1 ? Object.fromEntries(Array.from({ length: 27 }, (_, n) => [`src/folder-${n % 6}/components/feature-${n}.ts`, "export const value = 1;\n"])) : {};
     const repository = await world.addRepository({ repoId: `example/project-${i}`, title: `Review preference changes in project ${i}`,
-      baseFiles: { [path]: source }, featureFiles: { [path]: source.replace("// unchanged context 23", `const changedPreference${i} = true;`) } });
+      baseFiles: { [path]: source, ...nested }, featureFiles: { [path]: source.replace("// unchanged context 23", `const changedPreference${i} = true;`), ...Object.fromEntries(Object.keys(nested).map(path => [path, "export const value = 2;\n"])) } });
     repositories.push(repository);
     const pr = { number: 1, title: repository.title, headSha: repository.headSha, baseSha: repository.baseSha,
       requestedReviewers: i < 4 ? ["e2e-reviewer"] : [], checks: i === 1 ? "FAILURE" : "SUCCESS", updatedAt: `2026-01-${String(i + 1).padStart(2, "0")}T00:00:00Z` };
@@ -61,6 +62,9 @@ test("reviews forty pull requests across twelve repositories in the workbench", 
   await picker.fill(second.title);
   await picker.press("Enter");
   await expect(top(page)).toContainText(second.title);
+  await expect(page.getByRole("button", { name: "Add note (N)" })).toBeEnabled();
+  await expect(files(page).locator(".facts")).toContainText("Checks failed");
+  await expect(page.locator(".finish-bar .count")).toContainText("0 of 30 files reviewed");
   await page.getByRole("button", { name: /Back to project-0/ }).click();
   await expect(top(page)).toContainText(first.title);
   await expect(selectedFile).toHaveClass(/sel/);
@@ -167,4 +171,24 @@ test("accepts answers explicitly and reopens the exact completed review", async 
     await expect(review.file("a.rb").getByRole("checkbox")).toHaveAttribute("aria-checked", "true");
     expect((await agent.notes(first.repoId, "feature")).noteCounts.resolved).toBe(1);
   } finally { await agent.close(); }
+});
+
+test("zero-file Finish against an older service lasts only for the running session", async ({ world }) => {
+  const repository = await world.addRepository({ repoId: "example/zero-file", title: "No changed files" });
+  await repository.checkout.git(["update-ref", "refs/pull/1/head", repository.baseSha]);
+  world.github.updatePullRequest(repository.repoId, { number: 1, title: repository.title, headSha: repository.baseSha, baseSha: repository.baseSha, requestedReviewers: ["e2e-reviewer"] });
+  await world.restartService({ version: "0.11.2" });
+  const app = await world.launch();
+  let page = app.page;
+  await row(page, repository.repoId).click();
+  await expect(top(page)).toContainText(repository.title);
+  await expect(page.getByRole("button", { name: "Finish, Back to List" })).toBeEnabled();
+  await page.getByRole("button", { name: "Finish, Back to List" }).click();
+  await expect(list(page)).toBeVisible();
+  await expect.poll(async () => (await snapshot(page)).rows[0]?.needsYou).toBe(false);
+  expect(await page.getByRole("button", { name: "Reopen", exact: true }).count()).toBe(0);
+  await app.restart();
+  page = app.page;
+  await expect(list(page)).toBeVisible();
+  await expect.poll(async () => (await snapshot(page)).rows[0]?.needsYou).toBe(true);
 });

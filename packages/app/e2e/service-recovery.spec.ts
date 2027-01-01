@@ -24,35 +24,36 @@ async function pollServiceHealth(page: Page): Promise<void> {
   await page.evaluate(() => window.dispatchEvent(new Event("test:service-health")));
 }
 
+async function expectListError(page: Page, expected: boolean): Promise<void> {
+  await expect.poll(() => page.evaluate(async () => (await (window as unknown as { gander: GanderApi }).gander.inboxSnapshot()).rows.some(row => !!row.service.error))).toBe(expected);
+}
+
 test("keeps sidebar rows stationary through an outage and recovery", async ({ world }, testInfo) => {
   const repository = await world.addRepository({ repoId: "acme/layout-recovery" });
   const app = await world.launch();
   await controlRecoveryPolls(app.page);
   const review = new ReviewDriver(app.page);
-  const row = review.pullRequest(repository.title);
   const checkbox = review.file("b.rb").getByRole("checkbox");
-  const listError = app.page.locator(".review-inbox button.failed");
   await review.open(repository.title);
-  const before = { row: await row.boundingBox(), checkbox: await checkbox.boundingBox() };
-  expect(before.row).not.toBeNull();
+  const before = { checkbox: await checkbox.boundingBox() };
   expect(before.checkbox).not.toBeNull();
 
   await world.stopService();
-  await app.page.getByRole("button", { name: "Refresh pull requests" }).click();
-  await expect(listError).toBeVisible();
-  const offline = { row: await row.boundingBox({ timeout: 1000 }).catch(() => null), checkbox: await checkbox.boundingBox() };
+  await review.fetchOrigin();
+  await expectListError(app.page, true);
+  const offline = { checkbox: await checkbox.boundingBox() };
   console.log("Sidebar positions before/offline:", JSON.stringify({ before, offline }));
   expect(offline).toEqual(before);
-  await app.page.locator(".pull-sidebar").screenshot({ path: testInfo.outputPath("sidebar-offline.png") });
+  await app.page.locator(".review-view").screenshot({ path: testInfo.outputPath("sidebar-offline.png") });
 
   await checkbox.hover();
   await world.startService();
   await pollServiceHealth(app.page);
-  await expect(listError).toHaveCount(0);
-  const recovered = { row: await row.boundingBox(), checkbox: await checkbox.boundingBox() };
+  await expectListError(app.page, false);
+  const recovered = { checkbox: await checkbox.boundingBox() };
   console.log("Sidebar positions recovered:", JSON.stringify(recovered));
   expect(recovered).toEqual(before);
-  await app.page.locator(".pull-sidebar").screenshot({ path: testInfo.outputPath("sidebar-recovered.png") });
+  await app.page.locator(".review-view").screenshot({ path: testInfo.outputPath("sidebar-recovered.png") });
 });
 
 test("keeps the files stationary when recovery adds a pull request", async ({ world }) => {
@@ -61,16 +62,12 @@ test("keeps the files stationary when recovery adds a pull request", async ({ wo
   const { page } = await world.launch();
   await controlRecoveryPolls(page);
   const review = new ReviewDriver(page);
-  const refresh = page.getByRole("button", { name: "Refresh pull requests" });
-  const listError = page.locator(".review-inbox button.failed");
   await review.open(repository.title);
   const checkbox = review.file("b.rb").getByRole("checkbox");
-  const row = review.pullRequest(repository.title);
   const before = await checkbox.boundingBox();
-  const rowBefore = await row.boundingBox();
   await world.stopService();
-  await refresh.click();
-  await expect(listError).toBeVisible();
+  await review.fetchOrigin();
+  await expectListError(page, true);
   await checkbox.hover();
 
   world.github.addPullRequest(repository.repoId, {
@@ -78,22 +75,21 @@ test("keeps the files stationary when recovery adds a pull request", async ({ wo
   });
   await world.startService();
   await pollServiceHealth(page);
-  await expect(listError).toHaveCount(0);
+  await expectListError(page, false);
   await expect.poll(async () => (await page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.refreshInbox())).rows.length, { timeout: 40_000, intervals: [1000] }).toBe(2);
   expect(await checkbox.boundingBox()).toEqual(before);
-  await expect(review.pullRequest("New review")).toHaveCount(0);
+  await expect(review.pullRequest("New review")).toBeHidden();
   await expect(page.getByRole("button", { name: "Add note (N)" })).toBeEnabled();
   await review.checkFile("b.rb");
   await review.expectProgress(1, 2);
-  expect(await row.boundingBox()).toEqual(rowBefore);
   expect(await checkbox.boundingBox()).toEqual(before);
 
-  await refresh.click();
+  await review.fetchOrigin();
   await review.workbench.openPullRequests();
   await expect(review.pullRequest("New review")).toBeVisible();
 });
 
-test("does not carry the previous repository's pull requests into a failed first load", async ({ world }) => {
+test("keeps both repositories in the global inbox when a checkout changes during an outage", async ({ world }) => {
   const first = await world.addRepository({ repoId: "acme/first", title: "First review" });
   const second = await world.addRepository({ repoId: "acme/second", title: "Second review" });
   const { page } = await world.launch();
@@ -101,13 +97,13 @@ test("does not carry the previous repository's pull requests into a failed first
   const review = new ReviewDriver(page);
   await review.open(first.title);
   await world.stopService();
-  await page.getByRole("button", { name: "Refresh pull requests" }).click();
-  await expect(page.locator(".review-inbox button.failed")).toBeVisible();
+  await review.fetchOrigin();
+  await expectListError(page, true);
   await review.workbench.selectRepository(second.repoId);
   await expect(page.getByRole("button", { name: "Refresh local changes" })).toBeEnabled();
   await review.workbench.openPullRequests();
-  await expect(page.locator(".review-inbox button.failed")).toBeVisible();
-  await expect(review.pullRequest(first.title)).toHaveCount(0);
+  await expectListError(page, true);
+  await expect(review.pullRequest(first.title)).toBeVisible();
   await world.startService();
   await pollServiceHealth(page);
   await expect(review.pullRequest(second.title)).toBeVisible();
@@ -126,7 +122,7 @@ test("keeps cached reads, rejects offline writes, and refreshes authoritatively 
   await world.stopService();
   world.uncheckFileInService(repository, "a.rb");
 
-  await app.page.getByRole("button", { name: "Refresh pull requests" }).click();
+  await review.fetchOrigin();
   await expect(status).toContainText("Service unreachable · showing cached review");
   await expect(review.file("a.rb").getByRole("checkbox")).toHaveAttribute("aria-checked", "true");
 
@@ -150,20 +146,18 @@ test("refreshes pull requests after an outage when a checked file has changed", 
   const app = await world.launch();
   await controlRecoveryPolls(app.page);
   const review = new ReviewDriver(app.page);
-  const refreshList = app.page.getByRole("button", { name: "Refresh pull requests" });
-  const listError = app.page.locator(".review-inbox button.failed");
 
   await review.open(repository.title);
   await review.checkFile("a.rb");
   await world.stopService();
-  await refreshList.click();
-  await expect(listError).toBeVisible();
+  await review.fetchOrigin();
+  await expectListError(app.page, true);
 
   await world.rewritePullRequest(repository, { "a.rb": "class A\n  def changed; end\nend\n" });
   await world.startService();
-  await refreshList.click();
-  await expect(review.pullRequest(repository.title)).toBeVisible();
-  await expect(listError).toHaveCount(0);
+  await review.fetchOrigin();
+  await expect(review.pullRequest(repository.title)).toHaveCount(1);
+  await expectListError(app.page, false);
 
   await review.fetchOrigin();
   await expect(review.file("a.rb").getByRole("checkbox")).toHaveAttribute("aria-checked", "false");
@@ -176,15 +170,14 @@ test("reconnects the open review and pull request list on the health poll", asyn
   await controlRecoveryPolls(app.page);
   const review = new ReviewDriver(app.page);
   const status = app.page.locator("footer").getByRole("status");
-  const listError = app.page.locator(".review-inbox button.failed");
   const error = app.page.locator(".error-banner");
   const check = review.file("b.rb").getByRole("checkbox");
 
   await review.open(repository.title);
   await review.checkFile("a.rb");
   await world.stopService();
-  await app.page.getByRole("button", { name: "Refresh pull requests" }).click();
-  await expect(listError).toBeVisible();
+  await review.fetchOrigin();
+  await expectListError(app.page, true);
   await expect(status).toContainText("Service unreachable · showing cached review");
   world.uncheckFileInService(repository, "a.rb");
 
@@ -194,10 +187,10 @@ test("reconnects the open review and pull request list on the health poll", asyn
   await expect(error).toContainText("showing cached service data");
   await world.startService();
   await pollServiceHealth(app.page);
-  await expect(review.pullRequest(repository.title)).toBeVisible();
+  await expect(review.pullRequest(repository.title)).toHaveCount(1);
   await expect(review.file("a.rb").getByRole("checkbox")).toHaveAttribute("aria-checked", "false");
   await expect(status).toContainText("Service connected");
-  await expect(listError).toHaveCount(0);
+  await expectListError(app.page, false);
   await expect(error).toHaveCount(0);
   await expect(check).toHaveAttribute("aria-checked", "false");
   await review.checkFile("b.rb");

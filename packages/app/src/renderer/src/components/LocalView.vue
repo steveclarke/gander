@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { ChevronDown, FolderGit2 } from "@lucide/vue";
+import { ChevronDown, FolderGit2, RefreshCw } from "@lucide/vue";
 import type { FileIconThemeId } from "../../../file-icon-themes.js";
 import type { EffectiveTreeTypography } from "../../../settings.js";
 import type { Store } from "../store.js";
@@ -51,8 +51,10 @@ function openProjects(event: MouseEvent): void {
 </script>
 
 <template>
-  <section class="local-view" :aria-label="mode === 'explorer' ? 'Explorer' : 'Current Diff'">
-    <PanelHead :id="mode" :detail="mode === 'changes' && store.localView ? `${changed} changed` : undefined" @menu="(...a) => emit('menu', ...a)" @move="(...a) => emit('move', ...a)" />
+  <section class="local-view" role="complementary" :aria-label="mode === 'explorer' ? 'Explorer' : 'Current Diff'">
+    <PanelHead :id="mode" :detail="mode === 'changes' && store.localView ? `${changed} changed` : undefined" @menu="(...a) => emit('menu', ...a)" @move="(...a) => emit('move', ...a)">
+      <button type="button" class="head-action" aria-label="Refresh local changes" title="Refresh local changes" :disabled="!store.localView || store.busy" @click="store.fetchNow()"><RefreshCw :size="15" /></button>
+    </PanelHead>
     <button type="button" class="project" aria-haspopup="menu" title="Show another project" @click="openProjects"><FolderGit2 :size="14" /><strong>{{ store.targetRepoId ? shortRepo(store.targetRepoId) : 'Open Repository…' }}</strong><span>{{ branch }}</span><ChevronDown :size="13" /></button>
     <div ref="root" class="files" data-own-keys @keydown="onArrows" @click.capture="onUse" @keydown.capture="onUse">
       <template v-if="mode === 'explorer'"><LocalFileTree :store="store" :entries="store.localFiles" :icon-theme="iconTheme" :typography="typography" /><OverlayScroll /></template>
