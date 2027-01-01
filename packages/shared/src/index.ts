@@ -13,7 +13,7 @@ import { z } from "zod";
  *
  * Not the app's release version: releases happen far more often than the contract moves.
  */
-export const SERVICE_VERSION = "0.11.3";
+export const SERVICE_VERSION = "0.11.4";
 
 export const FileStatusSchema = z.enum(["A", "M", "D", "R"]);
 export type FileStatus = z.infer<typeof FileStatusSchema>;
@@ -56,6 +56,7 @@ export const PutFinishSchema = z.strictObject({
   paths: z.array(FileCheckoffSchema.shape.path).max(10000),
 }).refine(({ paths }) => new Set(paths).size === paths.length, "Duplicate Finish paths");
 export type PutFinish = z.infer<typeof PutFinishSchema>;
+export const ReopenFinishSchema = z.strictObject({ expectedReviewVersion: RevisionSchema });
 export const InboxRequestSchema = z.strictObject({ repositories: z.array(z.strictObject({
   repoId: RepoIdSchema, prNumbers: z.array(PrNumberSchema).min(1).max(500),
 })).min(1).max(50) }).refine(({ repositories }) =>

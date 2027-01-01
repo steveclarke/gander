@@ -112,8 +112,7 @@ the token was rejected.
   or deleted file).
 - `machine` names the computer the checkoff came from; the server records it with
   the time.
-- Checking a file resolves that file's **addressed** notes: the reviewer looking
-  again is the reviewer accepting the work. Open and in-progress notes stay.
+- Checking a file preserves all note states. Addressed notes await explicit reviewer acceptance.
 - Un-checking keeps the stored hashes and snapshot.
 
 `files/bulk` applies up to 500 entries atomically. The server validates the whole
@@ -208,7 +207,7 @@ A stored `Note` adds `id`, `number`, `state`, `inProgressNote`, `commitRef`,
 | `open` | Reviewer, on capture | Needs work |
 | `in_progress` | Agent | Work has started, or is waiting on the reviewer (`inProgressNote` says why) |
 | `addressed` | Agent | Work is done; `summary` and optionally `commitRef` record the outcome |
-| `resolved` | Reviewer | Accepted. Re-checking the file does this for addressed notes |
+| `resolved` | Reviewer | Accepted by explicit reviewer action |
 
 An agent can go straight from `open` to `addressed`. An agent can claim a note
 (`in_progress`) only from `open` or `in_progress`, so claiming an addressed or
@@ -287,7 +286,16 @@ is null. Finish leaves notes and checkoffs intact. An active handoff is consumed
 only by a Finish with matching revision. On timeout, re-read and display current
 state without repeating the write or claiming confirmed completion.
 
-Clients use these routes only on 0.11.3 or newer patches of 0.11. Older clients
+`DELETE /api/reviews/:repoId/:prNumber/finish?expectedReviewVersion=N`
+reopens the review and returns the updated `InboxEntry`. It restores the one
+previous Finish, if present, consuming that saved record; otherwise it clears
+the Finish. Notes, checkoffs and handoff state remain intact. The review version
+increments once. A stale version or absent Finish returns `409 {error, current: InboxEntry}`
+without mutation, so the caller can distinguish a successful reopen from a
+request with no Finish to undo. A timeout requires reading back the entry.
+
+Reopen requires 0.11.4 or newer patches of 0.11. Clients use the other inbox
+routes on 0.11.3 or newer patches of 0.11. Older clients
 continue to use the existing review and note shapes. Older services have no
 durable handoff or Finish support.
 
