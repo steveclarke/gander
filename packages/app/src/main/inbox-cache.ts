@@ -171,7 +171,7 @@ export function createInboxCache(deps: InboxDeps) {
     return mark && mark.headSha === fact.pr.headRefOid && mark.credentialHash === fact.credentialHash && mark.viewer === fact.viewer ? mark : undefined;
   }
   function setMark(key: string, fact: GithubFacts, checks: string | null, tick: number) {
-    if ((markFor(key, fact)?.listingSequence ?? -1) > tick) return;
+    if ((checkMarks.get(key)?.listingSequence ?? -1) > tick) return;
     checkMarks.set(key, { headSha: fact.pr.headRefOid, credentialHash: fact.credentialHash, viewer: fact.viewer, checks, listingSequence: tick });
   }
   function rowWithCheck(row: InboxRow, facts: Map<string, GithubFacts>): InboxRow {

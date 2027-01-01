@@ -620,7 +620,7 @@ export async function enrichInboxChecks(repoId: string, prs: GithubInboxPr[], to
       });
     } catch { return undefined; }
   }
-  async function readHead(pr: GithubInboxPr): Promise<string | null> {
+  async function readHead(pr: GithubInboxPr): Promise<string | null | undefined> {
     const oid = pr.headRefOid;
     const commit = pr.commits.nodes.find(node => node.commit.oid === oid)?.commit;
     const sha = encodeURIComponent(oid);
@@ -641,16 +641,18 @@ export async function enrichInboxChecks(repoId: string, prs: GithubInboxPr[], to
     }
     states.push(...[...latest.values()].map(run => run.status === "completed" ? (run.conclusion ?? "unknown").toUpperCase() : "PENDING"));
     const result = combinedChecks(states);
-    // A temporary failure of either source cannot establish a settled green result.
-    return result === "SUCCESS" && (!actionsComplete || status === undefined && !permissions.statusesDenied) ? null : result;
+    // An incomplete read establishes neither green nor the absence of checks.
+    if (result === "FAILURE" || result === "PENDING" || actionsComplete && (status !== undefined || permissions.statusesDenied)) return result;
+    return undefined;
   }
   async function enrich(pr: GithubInboxPr) {
-    return { prNumber: pr.number, headSha: pr.headRefOid, checks: await readHead(pr) };
+    const checks = await readHead(pr);
+    return checks === undefined ? undefined : { prNumber: pr.number, headSha: pr.headRefOid, checks };
   }
   // Probe each permission before queueing the remaining heads, so a refusal is
   // only asked once. All repositories share the four-request concurrency limit.
   const first = prs[0] ? [await enrich(prs[0])] : [];
-  return first.concat(await Promise.all(prs.slice(1).map(enrich)));
+  return first.concat(await Promise.all(prs.slice(1).map(enrich))).filter(mark => mark !== undefined);
 }
 
 export async function listInboxPrs(repoIds: readonly string[], token: string, fetchImpl: typeof fetch = fetch): Promise<GithubInboxListing> {
