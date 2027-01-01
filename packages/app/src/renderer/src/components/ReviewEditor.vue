@@ -26,10 +26,14 @@ defineExpose({
 
 <template>
   <div class="review-editor" :class="notesDock">
-    <DiffPane ref="diffPane" :store="store" :editor-settings="editorSettings" class="diff" @add-note="emit('addNote', $event)">
+    <div v-if="store.view && !store.view.files.length" class="empty">
+      <p v-if="store.view.closedAs">{{ store.view.closedAs === "merged" ? "Merged pull request" : "Closed pull request" }}<span>No saved diff is available in this session.</span></p>
+      <p v-else>No changed files</p>
+    </div>
+    <DiffPane v-else ref="diffPane" :store="store" :editor-settings="editorSettings" class="diff" @add-note="emit('addNote', $event)">
       <template #actions>
         <span class="notes">
-          <button type="button" aria-label="Add note (N)" title="Add a note (N)" :disabled="store.openingPrNumber !== null || store.view?.serviceStateFresh === false || store.writingReview" @click="emit('addNote')"><Plus :size="14" />Note</button>
+          <button type="button" aria-label="Add note (N)" title="Add a note (N)" :disabled="store.openingPrNumber !== null || store.view?.serviceStateFresh === false || store.view?.diffOutdated || store.writingReview" @click="emit('addNote')"><Plus :size="14" />Note</button>
           <button type="button" :aria-pressed="drawerOpen" aria-label="Notes" title="Show or hide the notes (Shift+N)" @click="emit('update:drawerOpen', !drawerOpen)"><MessageSquare :size="14" />{{ count }}</button>
         </span>
       </template>
@@ -49,6 +53,8 @@ defineExpose({
 .review-editor { flex: 1; min-width: 0; min-height: 0; display: flex; }
 .review-editor.bottom { flex-direction: column; }
 .diff { flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.empty { flex: 1; display: grid; place-items: center; color: var(--muted-foreground); text-align: center; }
+.empty span { display: block; margin-top: 8px; color: var(--faint-foreground); }
 .drawer { flex: none; }
 .bottom .drawer { border-left: 0; border-top: 1px solid var(--workbench-border); }
 .notes { display: flex; gap: 2px; flex: none; }

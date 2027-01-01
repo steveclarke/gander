@@ -72,7 +72,8 @@ test("real network inbox launch, prepared clicks, revisits and Finish", async ({
     const title = `Review project ${index}`;
     titles.push(title);
     const extra = index === 1 ? Object.fromEntries(Array.from({ length: 29 }, (_, i) => [`nested/folder-${i}/file.ts`, "const value = 1;\n"])) : {};
-    const repository = await world.addRepository({ repoId: `example/speed-${index}`, title, baseFiles: { "0-first.ts": source, ...extra }, featureFiles: { "0-first.ts": changed(index), ...Object.fromEntries(Object.keys(extra).map(path => [path, "const value = 2;\n"])) } });
+    const firstPath = index === 1 ? "0-first/0-first.ts" : "0-first.ts";
+    const repository = await world.addRepository({ repoId: `example/speed-${index}`, title, baseFiles: { [firstPath]: source, ...extra }, featureFiles: { [firstPath]: changed(index), ...Object.fromEntries(Object.keys(extra).map(path => [path, "const value = 2;\n"])) } });
     world.github.updatePullRequest(repository.repoId, { number: 1, title, headSha: repository.headSha, baseSha: repository.baseSha, requestedReviewers: ["e2e-reviewer"], updatedAt: `2026-01-${String(index + 1).padStart(2, "0")}T00:00:00Z` });
     for (let number = 2; number <= (index < 4 ? 4 : 3); number++) {
       await repository.checkout.git(["update-ref", `refs/pull/${number}/head`, repository.headSha]);

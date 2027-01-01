@@ -16,7 +16,7 @@ import OverlayScroll from "./OverlayScroll.vue";
 import PanelHead from "./PanelHead.vue";
 
 /** The files of the pull request under review, at the full height of the side bar. */
-const props = defineProps<{ store: Store; opening: boolean; row: InboxRow | null; viewer: string | null; iconTheme: FileIconThemeId; typography: EffectiveTreeTypography; jumpTargets: ReadonlyMap<string, JumpTarget> }>();
+const props = defineProps<{ store: Store; opening: boolean; checking: boolean; row: InboxRow | null; viewer: string | null; iconTheme: FileIconThemeId; typography: EffectiveTreeTypography; jumpTargets: ReadonlyMap<string, JumpTarget> }>();
 const emit = defineEmits<{
   list: [];
   refresh: [];
@@ -41,7 +41,7 @@ const accept = (note: Note): void => { void props.store.updateNote(note.id, { st
   <section class="review-view" aria-label="Review Files">
     <PanelHead id="review" @menu="(...a) => emit('menu', ...a)" @move="(...a) => emit('move', ...a)">
       <template v-if="store.view">
-        <button type="button" class="head-action" aria-label="Fetch origin" title="Fetch origin (F5)" :disabled="store.busy || store.openingPrNumber !== null" @click="emit('refresh')"><RefreshCw :size="15" /></button>
+        <button type="button" class="head-action" aria-label="Fetch origin" title="Fetch origin (F5)" :disabled="checking || store.busy || store.openingPrNumber !== null" @click="emit('refresh')"><RefreshCw :size="15" :class="{ spin: checking }" /></button>
         <button type="button" class="head-action" :aria-pressed="remainingOnly" :aria-label="remainingOnly ? 'Show reviewed files' : 'Hide reviewed files'" :title="remainingOnly ? 'Show reviewed files' : 'Hide reviewed files'" @click="remainingOnly = !remainingOnly"><ListFilter :size="16" /></button>
         <button type="button" class="head-action" :disabled="!hasFullyReviewedDirectories(files)" aria-label="Fold finished folders" title="Fold finished folders" @click="collapseFullyReviewedDirectories(files)"><FolderCheck :size="16" /></button>
         <button type="button" class="head-action" :disabled="!hasFolders" :aria-label="folded ? 'Unfold all folders' : 'Fold all folders'" :title="folded ? 'Unfold all folders' : 'Fold all folders'" @click="toggleAllDirectories(files)"><component :is="folded ? ListChevronsUpDown : ListChevronsDownUp" :size="16" /></button>
@@ -53,7 +53,7 @@ const accept = (note: Note): void => { void props.store.updateNote(note.id, { st
         <p v-if="handoff?.message" class="message">{{ handoff.message }}</p>
         <p class="facts">
           <span>By {{ ownerName(row, viewer).replace("You", "you") }}</span>
-          <span v-if="store.view?.closedAs">{{ store.view.closedAs === "merged" ? "Merged" : "Closed" }}</span>
+          <span v-if="store.view?.closedAs">{{ store.view.closedAs === "merged" ? "Merged" : "Closed" }} <a v-if="store.currentRepoId" :href="`https://github.com/${store.currentRepoId}/pull/${store.view.pr.number}`" target="_blank" rel="noopener">GitHub</a></span>
           <span v-else-if="store.view?.pr.draft">Draft</span>
           <span v-if="row.checks === 'SUCCESS'"><Check :size="13" class="ok" />Checks passed</span>
           <span v-else-if="row.checks === 'PENDING'"><Clock :size="13" />Checks running</span>
@@ -88,6 +88,7 @@ const accept = (note: Note): void => { void props.store.updateNote(note.id, { st
 .message { color: var(--workbench-foreground); }
 .facts { display: flex; flex-wrap: wrap; gap: 0 12px; color: var(--muted-foreground); }
 .facts span { display: inline-flex; align-items: center; gap: 4px; }
+.facts a { color: var(--accent); }
 .ok { color: var(--success); } .bad { color: var(--danger); }
 .answers { flex: none; padding: 6px 0; border-bottom: 1px solid var(--workbench-border); }
 .answer { display: flex; align-items: flex-start; gap: 8px; padding: 3px 14px 3px 24px; }

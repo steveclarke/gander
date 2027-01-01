@@ -102,7 +102,7 @@ test("warm scratch launch verifies and prepares a candidate while the global lis
     const started = performance.now();
     await app.launch();
     const saved = await app.page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.inboxSnapshot());
-    expect(saved.rows.length).toBe(12);
+    expect(saved.rows.length).toBe(40);
     expect(saved.refreshing).toBe(true);
     const view = await app.page.evaluate(key => (window as unknown as { gander: GanderApi }).gander.openInboxPr(key), { repoId: repository.repoId, prNumber: repository.number });
     const elapsed = performance.now() - started;

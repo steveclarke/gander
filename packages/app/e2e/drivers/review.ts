@@ -14,7 +14,7 @@ export class ReviewDriver {
 
   file(path: string): Locator {
     const name = path.split("/").at(-1) ?? path;
-    return this.page.locator(".tnode").filter({
+    return this.page.locator(".review-view .tnode").filter({
       has: this.page.locator(`.fname:text-is("${name.replaceAll('"', '\\"')}")`),
     });
   }
@@ -44,7 +44,7 @@ export class ReviewDriver {
   }
 
   async addNote(text: string): Promise<void> {
-    await this.page.getByRole("button", { name: "Add note (N)" }).click();
+    await this.page.locator(".filehead").getByRole("button", { name: "Add note (N)" }).click();
     await expect(this.page.getByRole("complementary", { name: "Notes" })).toBeVisible();
     const input = this.page.getByPlaceholder("What needs answering or changing here?");
     await input.fill(text);

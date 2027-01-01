@@ -13,20 +13,24 @@ const HEALTH_MS = 15_000;
 export function useBackgroundRefresh(store: Store, hasLoadedView: () => boolean, canApply: (view: PrView) => boolean = () => true): () => Promise<void> {
   // One refresh at a time. The poll and the focus handler both fire on a window the
   // reviewer just came back to, and the second one would read a half-written view.
-  let refreshing = false;
+  let refreshing: Promise<void> | null = null;
   let reconnectPending = false;
 
   async function refreshOnce(reconnected = false, requested = false): Promise<void> {
     if (!hasLoadedView()) return;
     if (refreshing) {
+      if (requested) {
+        await refreshing;
+        return refreshOnce(reconnected, true);
+      }
       reconnectPending ||= reconnected;
       return;
     }
-    refreshing = true;
+    refreshing = store.refresh(requested ? undefined : canApply);
     try {
-      await store.refresh(requested ? undefined : canApply);
+      await refreshing;
     } finally {
-      refreshing = false;
+      refreshing = null;
       if (reconnectPending) {
         reconnectPending = false;
         void refreshOnce();

@@ -148,7 +148,7 @@ async function openReview(row: InboxRow, via: "choice" | "history" = "choice"): 
   settingsOpen.value = false;
   reading.value = "review";
   if (via === "choice") remember(key);
-  if (same(key, openKey.value)) { enterReview(); return; }
+  if (same(key, openKey.value) && via === "history") { enterReview(); return; }
   // A note that was being written comes back with its review; the drawer opens for it.
   drawerOpen.value = noteDrafts.has(id(key));
   const opening = store.openInbox(key, row.pr);
@@ -529,8 +529,16 @@ const treeJump = useReviewKeyboard({
 // focused the tree. Defer its visual replacement until those surfaces are idle.
 let reviewPointer = false;
 const inReviewSurface = (element: Element | null): boolean => !!element?.closest(".review-view, .review-editor");
+const displayedReviewRow = shallowRef<InboxRow | null>(null);
+const reviewIdle = (): boolean => !reviewPointer && !inReviewSurface(document.activeElement);
+function releaseReviewRow(): void {
+  if (reviewIdle()) displayedReviewRow.value = openRow.value;
+}
+watch(openRow, row => {
+  if (!row || !displayedReviewRow.value || !same(row, displayedReviewRow.value) || reviewIdle()) displayedReviewRow.value = row;
+});
 function canRefreshReview(view: PrView): boolean {
-  if (!reviewPointer && !inReviewSurface(document.activeElement)) return true;
+  if (reviewIdle()) return true;
   const current = store.view;
   if (!current || current.closedAs !== view.closedAs || current.files.length !== view.files.length || JSON.stringify(current.notes) !== JSON.stringify(view.notes)) return false;
   return current.files.every((file, index) => {
@@ -555,13 +563,15 @@ onMounted(() => {
   const service = setInterval(() => void readInbox("service"), 30_000);
   const clock = setInterval(() => { now.value = Date.now(); }, 5_000);
   const onFocus = (): void => { void readInbox("all"); };
-  const pointer = (event: PointerEvent): void => { reviewPointer = inReviewSurface(event.target as Element); };
-  const pointerOut = (event: PointerEvent): void => { if (!event.relatedTarget) reviewPointer = false; };
+  const pointer = (event: PointerEvent): void => { reviewPointer = inReviewSurface(event.target as Element); releaseReviewRow(); };
+  const pointerOut = (event: PointerEvent): void => { if (!event.relatedTarget) { reviewPointer = false; releaseReviewRow(); } };
+  const focusOut = (): void => { void nextTick(releaseReviewRow); };
   window.addEventListener("focus", onFocus);
   window.addEventListener("pointerdown", onPointerDown, true);
   window.addEventListener("pointerover", pointer);
   window.addEventListener("pointerout", pointerOut);
-  stops.push(() => { clearInterval(list); clearInterval(service); clearInterval(clock); window.removeEventListener("focus", onFocus); window.removeEventListener("pointerdown", onPointerDown, true); window.removeEventListener("pointerover", pointer); window.removeEventListener("pointerout", pointerOut); });
+  window.addEventListener("focusout", focusOut);
+  stops.push(() => { clearInterval(list); clearInterval(service); clearInterval(clock); window.removeEventListener("focus", onFocus); window.removeEventListener("pointerdown", onPointerDown, true); window.removeEventListener("pointerover", pointer); window.removeEventListener("pointerout", pointerOut); window.removeEventListener("focusout", focusOut); });
   void api.initialTarget().then(async target => {
     if (target) await openExternalTarget(target);
     else await api.inboxSnapshot().then(applyInbox).catch(() => { /* The read below reports it. */ });
@@ -591,7 +601,7 @@ onBeforeUnmount(() => stops.forEach(stop => stop()));
 
       <div v-for="view in VIEW_IDS" v-show="shown(view)" :key="view" class="view-host" :class="[panels.side[view], { floating: isFloating(view) }]" :style="hostStyle(view)" :data-host="view">
         <PullRequestsView v-if="view === 'pulls'" :ref="(el) => { pullsView = el as InstanceType<typeof PullRequestsView> | null; }" :snapshot="inbox" :selected="openKey" :checking="checking" :checked-text="checkedText" @open="openReview($event)" @refresh="refreshAll" @leave="leaveList() || dismissFloating()" @menu="openMenu" @move="move" />
-        <ReviewView v-else-if="view === 'review'" :store="store" :opening="reopening !== null" :row="openRow" :viewer="viewer" :icon-theme="iconTheme" :typography="treeTypography" :jump-targets="treeJump.targetsByPath.value" @list="showList()" @refresh="refreshAll" @read="reading = 'review'" @open-note="goToNote" @menu="openMenu" @move="move" />
+        <ReviewView v-else-if="view === 'review'" :store="store" :opening="reopening !== null" :checking="checking" :row="displayedReviewRow" :viewer="viewer" :icon-theme="iconTheme" :typography="treeTypography" :jump-targets="treeJump.targetsByPath.value" @list="showList()" @refresh="refreshAll" @read="reading = 'review'" @open-note="goToNote" @menu="openMenu" @move="move" />
         <LocalView v-else :ref="(el) => { localViews[view as 'explorer' | 'changes'] = el as InstanceType<typeof LocalView> | null; }" :store="local" :mode="view" :icon-theme="iconTheme" :typography="treeTypography" @read="reading = view as 'explorer' | 'changes'" @project="openProjects" @menu="openMenu" @move="move" />
         <Splitter class="edge" orientation="vertical" :model-value="panels.width[panels.side[view]] ?? defaultWidth()" :min="MIN_WIDTH" :max="maxWidth()" :inverted="panels.side[view] === 'right'" title="Drag to resize, double-click to reset" @update:model-value="setWidth(panels.side[view], $event)" @dblclick="setWidth(panels.side[view], null)" />
       </div>

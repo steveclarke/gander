@@ -29,8 +29,8 @@ const count = computed(() => complete.value ? (props.finished ? `You finished th
       <span v-if="next" class="next"><span class="label">Next:</span> <strong :title="next.title">{{ next.title }}</strong> <span class="where">{{ next.where }}</span></span>
       <span v-else class="next"><span class="label">Nothing else needs you.</span></span>
       <span v-if="blocked" class="hint">{{ blocked }}</span>
-      <button v-if="next" type="button" class="primary" :disabled="!!blocked || working" @click="$emit('next')">{{ finished ? "Open Next" : "Finish and Open Next" }}<kbd>F</kbd></button>
-      <button type="button" :class="{ primary: !next }" :disabled="!!blocked || working" @click="$emit('list')">{{ finished ? "Back to List" : "Finish, Back to List" }}<kbd>{{ next ? "L" : "F" }}</kbd></button>
+      <button v-if="next" type="button" class="primary" aria-keyshortcuts="F" :disabled="!!blocked || working" @click="$emit('next')">{{ finished ? "Open Next" : "Finish and Open Next" }}<kbd aria-hidden="true">F</kbd></button>
+      <button type="button" :class="{ primary: !next }" :aria-keyshortcuts="next ? 'L' : 'F'" :disabled="!!blocked || working" @click="$emit('list')">{{ finished ? "Back to List" : "Finish, Back to List" }}<kbd aria-hidden="true">{{ next ? "L" : "F" }}</kbd></button>
     </template>
   </div>
 </template>

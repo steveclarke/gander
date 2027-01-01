@@ -82,7 +82,7 @@ const serviceTitle = computed(() => {
     </span>
     <button v-if="!store.localView && repoId !== null && store.serviceStatus.serverName" type="button" class="change-server" :aria-label="`Change where ${repoId} saves notes`" @click="$emit('changeServer', repoId)">Change</button>
     <span v-if="store.openingPrNumber !== null" class="fetch" role="status">Checking for newer commits…</span>
-    <span v-else-if="store.view?.diffOutdated" class="diff-status" role="status" :title="OUTDATED_TERMINAL_DIFF">{{ OUTDATED_TERMINAL_DIFF }}</span>
+    <span v-if="store.view?.diffOutdated" class="diff-status" role="status" :title="OUTDATED_TERMINAL_DIFF">{{ OUTDATED_TERMINAL_DIFF }}</span>
     <span v-else-if="savedDiffLabel" class="diff-status" :title="savedDiffLabel">{{ savedDiffLabel }}</span>
     <template v-if="store.githubViewedSync.failed > 0">
       <button

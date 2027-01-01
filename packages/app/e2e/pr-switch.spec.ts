@@ -229,7 +229,7 @@ test("keeps separate drafts across cached failures, modes, and command-line targ
   const otherRepo = await world.addRepository({ repoId: "acme/other-draft", title: "Other repository review" });
   const { page } = await world.launch();
   const review = new ReviewDriver(page);
-  const addNote = page.locator(".review-editor").getByRole("button", { name: "Add note (N)" });
+  const addNote = page.locator(".filehead").getByRole("button", { name: "Add note (N)" });
   await review.open(second.title);
   await expect(addNote).toBeEnabled();
   await review.open(first.title);
@@ -362,6 +362,8 @@ for (const closedAs of ["merged", "closed"] as const) {
     world.github.updatePullRequest(pr.repoId, {
       number: pr.number, title: pr.title, baseSha: await pr.checkout.git(["rev-parse", "main"]), headSha: pr.headSha, closedAs,
     });
+    await page.locator(".top-bar").hover();
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     for (let poll = 1; poll <= 2; poll++) {
       await page.evaluate(() => window.dispatchEvent(new Event("test:review-poll")));
       await expect.poll(() => world.github.detailRequestsFor(pr.repoId, pr.number)).toBe(count + poll);
@@ -416,7 +418,7 @@ test("opens terminal pull requests read only, including those without a saved di
   world.github.updatePullRequest(first.repoId, { ...first, closedAs: "merged" });
   world.github.updatePullRequest(first.repoId, { ...second, closedAs: "closed" });
   await review.open(first.title);
-  await expect(page.locator(".review-meta")).toContainText("Merged");
+  await expect(page.locator(".review-view .facts")).toContainText("Merged");
   await expect(page.locator("footer")).toContainText("Merged. Showing the saved diff, read only.");
   await expect(review.file("a.rb")).toBeVisible();
   await expect(page.getByRole("button", { name: "Add note (N)" })).toBeDisabled();
@@ -455,7 +457,7 @@ test("Since uses the saved content of the current PR even when the file path is 
   await checkout.git(["checkout", "main"]);
   world.github.updatePullRequest(first.repoId, second);
   await review.fetchOrigin();
-  const since = page.getByRole("tab", { name: "Changes since your review" });
+  const since = page.getByRole("tab", { name: "Only what changed since you reviewed it (D)" });
   await expect(since).toBeVisible();
   await review.open(first.title);
   await review.selectFile("a.rb");
@@ -486,7 +488,7 @@ test("selecting a merged PR after another commit shows its saved diff with the l
     baseSha: await first.checkout.git(["rev-parse", "main"]), closedAs: "merged" });
   await review.workbench.openPullRequests();
   await review.pullRequest(first.title).click();
-  await expect(page.locator(".review-meta")).toContainText("Merged");
+  await expect(page.locator(".review-view .facts")).toContainText("Merged");
   await expect(page.locator("footer")).toContainText("The final head or base branch differs from the displayed diff.");
   await expect(page.locator(".top-bar .command")).toContainText(liveTitle);
   await review.selectFile("a.rb");
@@ -513,7 +515,7 @@ test("a selected closed PR retains its verified merge base and refreshes to the 
   const baseSha = await first.checkout.git(["rev-parse", "main"]);
   world.github.updatePullRequest(first.repoId, { ...first, baseSha, closedAs: "closed" });
   await review.open(first.title);
-  await expect(page.locator(".review-meta")).toContainText("Closed");
+  await expect(page.locator(".review-view .facts")).toContainText("Closed");
   await expect(page.locator("footer")).toContainText("Closed. Showing the saved diff, read only.");
   await expect(page.locator("footer")).not.toContainText("The final head or base branch differs from the displayed diff.");
   await expect(page.getByRole("button", { name: "Add note (N)" })).toBeDisabled();
@@ -522,7 +524,7 @@ test("a selected closed PR retains its verified merge base and refreshes to the 
   world.github.updatePullRequest(first.repoId, { ...first, baseSha, title: "Reopened live review" });
   await review.fetchOrigin();
   await expect(page.locator(".top-bar .command")).toContainText("Reopened live review");
-  await expect(page.locator(".review-meta")).not.toContainText("Closed");
+  await expect(page.locator(".review-view .facts")).not.toContainText("Closed");
   await expect(page.locator("footer")).not.toContainText("The final head or base branch differs from the displayed diff.");
   await expect(page.getByRole("button", { name: "Add note (N)" })).toBeEnabled();
   await review.selectFile("a.rb");

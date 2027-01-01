@@ -213,7 +213,7 @@ test("a draft keeps its captured line and source after the head advances", async
     await review.selectFile("a.rb");
     const headLines = page.locator(".modified-in-monaco-diff-editor .view-line");
     await headLines.filter({ hasText: "def go" }).click();
-    const addNote = page.locator(".review-editor").getByRole("button", { name: "Add note (N)" });
+    const addNote = page.locator(".filehead").getByRole("button", { name: "Add note (N)" });
     await addNote.click();
     const composer = page.getByRole("form", { name: "New note" });
     const text = "Why does this class need this change?";

@@ -18,6 +18,6 @@ test("keeps identical files reviewed and unchecks content changed by a force-pus
 
   await expect(review.file("a.rb").getByRole("checkbox")).toHaveAttribute("aria-checked", "false");
   await expect(review.file("b.rb").getByRole("checkbox")).toHaveAttribute("aria-checked", "true");
-  await expect(app.page.getByText("Changed since your review — un-checked automatically.", { exact: false })).toBeVisible();
-  await expect(app.page.getByRole("tab", { name: "Changes since your review" })).toBeVisible();
+  await expect(app.page.getByText("Changed since you reviewed it, so its tick was taken off.")).toBeVisible();
+  await expect(app.page.getByRole("tab", { name: "Only what changed since you reviewed it (D)" })).toBeVisible();
 });
