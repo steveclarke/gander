@@ -160,7 +160,7 @@ defineExpose({
       <button v-for="row in shown" :key="keyOf(row)" type="button" class="pull-row" :class="{ selected: keyOf(row) === selectedKey }" :data-inbox-key="keyOf(row)" :aria-current="keyOf(row) === selectedKey ? 'true' : undefined" @click="choose(row)">
         <PullRequestAvatar :owner="row.pr.owner" />
         <span class="title">{{ row.pr.title }}</span>
-        <span class="meta"><span class="identity">{{ shortRepo(row.repoId) }} #{{ row.prNumber }} · <span class="pr-owner-name" :title="row.pr.owner?.login">{{ ownerName(row) }}</span></span><span v-if="row.label" class="row-label">{{ row.label }}</span></span>
+        <span class="meta"><span class="identity">{{ shortRepo(row.repoId) }} #{{ row.prNumber }} · <span class="pr-owner-name" :title="row.pr.owner?.login">{{ ownerName(row) }}</span></span><span v-if="row.label" class="row-label" :class="{ consumed: row.label === 'Ready for review' && row.progress.finished }">{{ row.label }}</span></span>
         <PullRowStatus :row="row" />
       </button>
       <p v-if="initialReading" class="note" role="status">Loading pull requests…</p>
@@ -198,6 +198,8 @@ defineExpose({
 .row-label { position: relative; flex: none; white-space: nowrap; }
 /* The separator occupies the gap on a shared line and is clipped when the label wraps. */
 .row-label::before { content: "·"; position: absolute; left: -8px; }
+/* A finished handoff loses its label without changing the held row height. */
+.row-label.consumed { visibility: hidden; }
 .pull-row :deep(.row-status) { grid-column: 3; grid-row: 1; justify-self: end; }
 .meta { color: var(--faint-foreground); }
 .problem { margin: 0 12px 8px; color: var(--danger); font-size: 12px; max-height: 25%; overflow: auto; overflow-wrap: anywhere; }

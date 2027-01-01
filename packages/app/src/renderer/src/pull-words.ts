@@ -20,7 +20,8 @@ export function age(at: string, now = Date.now()): string {
 }
 
 export function matchesWords(row: InboxRow, query: string): boolean {
-  const text = `${row.pr.title} ${row.repoId} #${row.prNumber} ${ownerName(row)} ${row.pr.owner?.login ?? ""} ${row.label ?? ""}`.toLowerCase();
+  const label = row.progress.finished && row.label === "Ready for review" ? "" : row.label ?? "";
+  const text = `${row.pr.title} ${row.repoId} #${row.prNumber} ${ownerName(row)} ${row.pr.owner?.login ?? ""} ${label}`.toLowerCase();
   return query.toLowerCase().split(/\s+/).filter(Boolean).every(word => text.includes(word));
 }
 

@@ -239,6 +239,37 @@ test("accepts answers explicitly and reopens the exact completed review", async 
   } finally { await agent.close(); }
 });
 
+test("a new handoff on a finished review restores Finish without discarding ticks", async ({ world }) => {
+  const repo = await world.addRepository({ repoId: "example/new-handoff", title: "Review another handoff" });
+  const app = await world.launch();
+  const page = app.page;
+  const review = new ReviewDriver(page);
+  await review.open(repo.title);
+  await review.checkFile("a.rb");
+  await review.checkFile("b.rb");
+  const finish = () => page.getByRole("button", { name: "Finish", exact: true });
+  await finish().click();
+  await expect(top(page)).toContainText("No pull request open");
+  await expect(row(page, repo.repoId).getByRole("img", { name: "Review finished" })).toBeVisible();
+  const response = await fetch(`${world.serviceUrl}/api/reviews/${encodeURIComponent(repo.repoId)}/1/handoff`, { method: "PUT", headers: { Authorization: `Bearer ${world.serviceToken}`, "Content-Type": "application/json" }, body: JSON.stringify({ expectedRevision: 0, headSha: repo.headSha, by: "fixture-agent", message: null }) });
+  expect(response.ok).toBe(true);
+  await page.locator(".top-bar .command").focus();
+  await page.mouse.move(1000, 100);
+  await refresh(page);
+  await expect(row(page, repo.repoId).locator(".row-label")).toHaveText("Ready for review");
+  await expect(row(page, repo.repoId).locator(".progress")).toHaveText("2/2");
+  await expect(row(page, repo.repoId).getByRole("img", { name: "Review finished" })).toHaveCount(0);
+  await review.open(repo.title);
+  await expect(finish()).toBeEnabled();
+  await finish().click();
+  await expect(top(page)).toContainText("No pull request open");
+  await expect(row(page, repo.repoId).getByRole("img", { name: "Review finished" })).toBeVisible();
+  await expect(row(page, repo.repoId).locator(".row-label")).toBeHidden();
+  await page.locator(".top-bar .command").focus();
+  await page.mouse.move(1000, 100);
+  await expect(row(page, repo.repoId).locator(".row-label")).toHaveCount(0);
+});
+
 test("zero-file Finish against an older service lasts only for the running session", async ({ world }) => {
   const repository = await world.addRepository({ repoId: "example/zero-file", title: "No changed files" });
   await repository.checkout.git(["update-ref", "refs/pull/1/head", repository.baseSha]);

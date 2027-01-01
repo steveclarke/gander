@@ -65,8 +65,8 @@ export const BINDINGS: Binding[] = [
   { command: "dismiss", keys: ["Escape"], label: "Esc", description: "Close what is open on top", group: "Move" },
 
   { command: "toggle-checked", keys: ["m", "c", " "], label: "m / c / Space", description: "Mark or unmark this file, or the whole directory", group: "Review" },
-  { command: "mark-and-advance", keys: ["J"], label: "⇧J", description: "Mark and Go to Next File", group: "Review" },
-  { command: "mark-and-retreat", keys: ["K"], label: "⇧K", description: "Mark and Go to Previous File", group: "Review" },
+  { command: "mark-and-advance", keys: ["J"], label: "⇧J", description: "Mark and Go to Next Unreviewed File", group: "Review" },
+  { command: "mark-and-retreat", keys: ["K"], label: "⇧K", description: "Mark and Go to Previous Unreviewed File", group: "Review" },
   { command: "capture-note", keys: ["n"], label: "n", description: "Capture a note", group: "Review" },
   { command: "toggle-notes", keys: ["N"], label: "⇧N", description: "Show or hide the notes", group: "Review" },
 

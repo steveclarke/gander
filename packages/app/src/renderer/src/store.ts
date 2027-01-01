@@ -315,7 +315,7 @@ export function createStore(api: GanderApi): Store {
             localContextGeneration++;
             applyInboxView(request.key, previous, path);
             store.openingPrNumber = null;
-            throw error;
+            throw new Error(`Could not finish ${request.key.repoId}#${request.key.prNumber}: ${readable((error as Error).message)}`);
           }
           store.error = `Could not finish ${request.key.repoId}#${request.key.prNumber}: ${readable((error as Error).message)}`;
         } finally {

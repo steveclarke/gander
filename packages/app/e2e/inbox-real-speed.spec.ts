@@ -253,7 +253,7 @@ function gate() {
   return { release, arrived, hold: () => { entered(); return wait; } };
 }
 
-for (const action of ["switch", "refuse", "refuse after switch", "quit"] as const) {
+for (const action of ["switch", "move focus", "refuse", "refuse after explorer", "refuse after filter", "refuse after switch", "quit"] as const) {
   test(`an optimistic Finish survives ${action} while its write is held`, async ({ world }) => {
     const repositories = [];
     for (let index = 0; index < 3; index++) {
@@ -283,6 +283,10 @@ for (const action of ["switch", "refuse", "refuse after switch", "quit"] as cons
       await expect(review.pullRequest(second.title)).toBeFocused();
       expect((await entry()).finish).toBeNull();
       if (action === "switch") await review.open(third.title);
+      if (action === "move focus") {
+        await page.keyboard.press("ArrowDown");
+        await expect(review.pullRequest(third.title)).toBeFocused();
+      }
       if (action === "refuse after switch") {
         world.github.beforeDetails = repoId => repoId === third.repoId ? selection.hold() : undefined;
         await review.workbench.openPullRequests();
@@ -290,14 +294,33 @@ for (const action of ["switch", "refuse", "refuse after switch", "quit"] as cons
         await selection.arrived;
         await expect(page.locator(".top-bar .command")).toContainText(third.title);
       }
-      if (action === "refuse" || action === "refuse after switch") world.uncheckFileInService(first, "a.rb");
+      if (action === "refuse after explorer") {
+        await page.locator('.rail-action[data-view="explorer"]').click();
+        await expect(page.locator('.local-view[aria-label="Explorer"]')).toBeVisible();
+      } else if (action === "refuse after filter") {
+        await page.getByRole("textbox", { name: "Filter pull requests" }).fill(third.title);
+        await expect(page.locator(".pull-row")).toHaveCount(1);
+      }
+      if (action.startsWith("refuse")) world.uncheckFileInService(first, "a.rb");
       if (action === "quit") await app.requestQuit();
       expect(page.isClosed()).toBe(false);
       held.release();
       if (action === "refuse") {
         await expect(page.locator(".top-bar .command")).toContainText(first.title);
-        await expect(page.locator(".error-banner")).toBeVisible();
+        await expect(page.locator(".error-banner")).toContainText(`${first.repoId}#1`);
+        await expect(page.locator(".review-view")).toBeVisible();
         expect((await entry()).finish).toBeNull();
+      } else if (action === "refuse after explorer" || action === "refuse after filter") {
+        await expect(page.locator(".error-banner")).toContainText(`${first.repoId}#1`);
+        if (action === "refuse after explorer") await expect(page.locator('.local-view[aria-label="Explorer"]')).toBeVisible();
+        else {
+          await expect(page.getByRole("textbox", { name: "Filter pull requests" })).toHaveValue(third.title);
+          await expect(page.locator(".pull-row")).toHaveCount(1);
+        }
+        await expect(page.locator(".review-view")).toBeHidden();
+        const retained = await entry();
+        expect(retained.finish).toBeNull();
+        expect(retained.files.find((file: { path: string; checked: boolean }) => file.path === "b.rb").checked).toBe(true);
       } else if (action === "refuse after switch") {
         await expect(page.locator(".error-banner")).toBeVisible();
         await expect(page.locator(".top-bar .command")).toContainText(third.title);
@@ -311,7 +334,10 @@ for (const action of ["switch", "refuse", "refuse after switch", "quit"] as cons
       } else {
         await expect.poll(async () => (await entry()).finish?.headSha).toBe(first.headSha);
         if (action === "switch") await expect(page.locator(".top-bar .command")).toContainText(third.title);
-        else await expect.poll(() => page.isClosed()).toBe(true);
+        else if (action === "move focus") {
+          await expect(page.locator(".top-bar .command")).toContainText("No pull request open");
+          await expect(review.pullRequest(third.title)).toBeFocused();
+        } else await expect.poll(() => page.isClosed()).toBe(true);
       }
     } finally { held.release(); selection.release(); }
   });

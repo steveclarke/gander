@@ -316,17 +316,27 @@ async function finish(): Promise<void> {
   hide("review");
   show("pulls");
   void pullsView.value?.focusAfter(key);
-  if (!finished.value) {
+  if (finished.value) { store.leaveReview(); return; }
+  // The optimistic return to the list belongs to this Finish until the reviewer acts again.
+  const interaction = new AbortController();
+  const moved = () => interaction.abort();
+  for (const event of ["keydown", "pointerdown", "click", "input"]) window.addEventListener(event, moved, { capture: true, signal: interaction.signal });
+  const untouched = () => !interaction.signal.aborted && same(openKey.value, key) && isOnTop("pulls") && !settingsOpen.value && reading.value === "review";
+  try {
     const done = await store.finishInbox({
       key, reviewSessionId: view.reviewSessionId!, headSha: headSha.value, baseSha: view.pr.baseSha,
       reviewVersion: openRow.value?.review?.reviewVersion ?? 0, handoffRevision: handoffRevision.value,
       notes: JSON.parse(JSON.stringify(view.notes)), files: JSON.parse(JSON.stringify(view.files)),
     });
-    if (!done) { if (same(openKey.value, key)) { enterReview(); await store.refresh(); } void readInbox("service"); return; }
+    if (!done) {
+      if (untouched()) { enterReview(); await store.refresh(); }
+      void readInbox("service");
+      return;
+    }
     void readInbox("service").then(() => pullsView.value?.updateRow(key));
     pullsView.value?.updateRow(key);
-  }
-  if (same(openKey.value, key)) store.leaveReview();
+    if (same(openKey.value, key) && !isOnTop("review")) store.leaveReview();
+  } finally { interaction.abort(); }
 }
 // ---- Notes -----------------------------------------------------------------------------
 const noteDrafts = shallowReactive(new Map<string, NoteDraft>());

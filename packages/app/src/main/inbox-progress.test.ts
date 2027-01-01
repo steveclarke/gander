@@ -31,6 +31,11 @@ describe("pull request facts", () => {
     expect(reviewProgress(pr, finished, [{ ...file, headHash: "changed" }], true)).toEqual({ done: 0, total: 1, finished: false });
     expect(reviewProgress(pr, { ...finished, addressedNoteIds: [1] }, [file], true).finished).toBe(false);
     expect(reviewProgress(pr, ticked, [file], false).finished).toBe(true);
-    expect(pullRequestLabel(pr, { ...handedOff, finish: { ...finished.finish, handoffRevision: 1 } })).toBeNull();
+    const handedOffAgain = { ...finished, handoffState: handedOff.handoffState };
+    expect(pullRequestLabel(pr, handedOffAgain)).toBe("Ready for review");
+    expect(reviewProgress(pr, handedOffAgain, [file], true)).toEqual({ done: 1, total: 1, finished: false });
+    const finishedAgain = { ...handedOffAgain, finish: { ...finished.finish, handoffRevision: 1 } };
+    expect(pullRequestLabel(pr, finishedAgain)).toBeNull();
+    expect(reviewProgress(pr, finishedAgain, [file], true)).toEqual({ done: 1, total: 1, finished: true });
   });
 });
