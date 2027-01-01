@@ -53,9 +53,17 @@ test("warm scratch launch verifies and prepares a candidate while the global lis
   if (restricted) await expect.poll(async () => (await app.page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.inboxSnapshot())).rows.every(row => row.checks === "SUCCESS")).toBe(true);
   await expect.poll(async () => (await app.page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.inboxSnapshot())).rows.every(row => row.pr.owner?.name === "Mira Quill")).toBe(true);
   const initialRequests = world.github.githubRequests;
+  if (restricted) {
+    expect(world.github.inboxListRequests).toBe(6);
+    expect(world.github.checkRequests).toBe(40);
+  }
   const quietStarted = performance.now();
   await app.page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.refreshInbox());
-  if (restricted) await expect.poll(() => world.github.conditionalListRequests).toBe(12);
+  if (restricted) {
+    await expect.poll(() => world.github.conditionalListRequests).toBe(12);
+    expect(world.github.inboxListRequests).toBe(9);
+    expect(world.github.checkRequests).toBe(40);
+  }
   console.log(`40 PRs, three owners: first refresh ${initialRefresh.toFixed(0)} ms, ${initialRequests} GitHub total requests; quiet refresh ${(performance.now() - quietStarted).toFixed(0)} ms, ${world.github.githubRequests - initialRequests} total requests`);
   for (const repo of [repository, second]) {
     const clone = join(world.clonesPath, repo.repoId.replace("/", "__") + ".git");

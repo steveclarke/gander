@@ -11,7 +11,7 @@ import { createInboxCache, type InboxDeps } from "./inbox-cache.js";
 import { Inbox } from "./inbox.js";
 import { createReviewer } from "./review.js";
 import { createServiceClient } from "./service-client.js";
-import { getInboxPr, getPullRequest, listInboxPrs, listOpenPrs, createGithubTokenResolver } from "./github.js";
+import { getInboxPr, getPullRequest, listInboxPrs, listOpenPrs, createGithubTokenResolver, enrichInboxChecks } from "./github.js";
 import type { RepoEntry } from "@gander/shared";
 
 let github: GithubServer;
@@ -81,13 +81,13 @@ function inboxWithRealReviewers(deps: InboxDeps): Inbox {
 }
 
 describe("cross-project inbox integration", () => {
-  it.each(["0.11.2", "0.11.3"])("reads only repositories assigned to each service (%s) and prepares without writes", async version => {
+  it.each(["0.11.2", "0.11.3", "0.11.4"])("reads only repositories assigned to each service (%s) and prepares without writes", async version => {
     const { cache, repositories, services } = await integration(version);
     const snapshot = await cache.refresh();
     expect(snapshot.rows.map(row => row.needsYou)).toEqual([true, true]);
     for (const [i, service] of services.entries()) {
       const repo = repositories[i]!;
-      if (version === "0.11.3") {
+      if (version !== "0.11.2") {
         const batches = service.reads.filter(request => request.url === "/api/inbox");
         expect(batches).toHaveLength(1);
         expect(batches[0]?.body).toEqual({ repositories: [{ repoId: repo.repoId, prNumbers: [1] }] });
@@ -160,13 +160,16 @@ describe("cross-project inbox integration", () => {
       return repoId === repositories[1]!.repoId ? 403 : undefined;
     };
     const cache = createInboxCache(deps);
+    const pending = cache.refresh();
     try {
-      const first = await cache.refresh();
-      expect(first.rows).toHaveLength(2);
-      expect(first.rows.every(row => row.checks === null && row.github.error === null)).toBe(true);
-    } finally { release(); }
+      await vi.waitFor(() => expect(cache.snapshot().rows).toHaveLength(2));
+      expect(cache.snapshot().rows.every(row => row.checks === null && row.github.error === null && row.needsYou)).toBe(true);
+    } finally { release(); await pending; }
     await vi.waitFor(() => expect(cache.snapshot().rows.find(row => row.repoId === repositories[0]!.repoId)?.checks).toBe("FAILURE"));
-    expect(cache.snapshot().rows.find(row => row.repoId === repositories[1]!.repoId)).toMatchObject({ checks: null, github: { error: null } });
+    const refused = repositories[1]!.repoId;
+    const detail = await getInboxPr(refused, 1, github.token);
+    await enrichInboxChecks(refused, [detail.pr], github.token);
+    expect(cache.snapshot().rows.find(row => row.repoId === refused)).toMatchObject({ checks: null, needsYou: true, github: { error: null } });
   });
 
   it("does not repeat refused check permissions and keeps a PR whose checks are unavailable", async () => {
@@ -182,8 +185,33 @@ describe("cross-project inbox integration", () => {
     expect(github.inboxListRequests).toBe(3);
     await vi.waitFor(() => expect(github.checkRequests).toBe(4));
     await cache.refresh();
+    for (const repo of repositories) {
+      const detail = await getInboxPr(repo.repoId, 1, github.token);
+      await enrichInboxChecks(repo.repoId, [detail.pr], github.token);
+    }
     expect(github.inboxListRequests).toBe(4);
     expect(github.checkRequests).toBe(4);
+  });
+
+  it("refreshes an unfinished Action and reads checks for a new head", async () => {
+    const { pr, repositories } = await integration();
+    const repoId = repositories[0]!.repoId;
+    github.rollupDeniedTokens.add(github.token);
+    async function checks() {
+      const listing = await listInboxPrs([repoId], github.token);
+      const source = listing.repositories[repoId];
+      if (!source || "error" in source) throw new Error("Missing listing");
+      return (await enrichInboxChecks(repoId, source.prs, github.token))[0]?.checks;
+    }
+    github.register(repoId, [{ ...pr, action: "pending" }]);
+    expect(await checks()).toBe("PENDING");
+    github.register(repoId, [{ ...pr, action: "success" }]);
+    expect(await checks()).toBe("SUCCESS");
+    expect(await checks()).toBe("SUCCESS");
+    expect(github.checkRequests).toBe(2);
+    github.register(repoId, [{ ...pr, headSha: "b".repeat(40), action: "failure" }]);
+    expect(await checks()).toBe("FAILURE");
+    expect(github.checkRequests).toBe(3);
   });
 
   it("keeps one grouped listing for the ordinary gh sign-in", async () => {
