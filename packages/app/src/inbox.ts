@@ -12,6 +12,7 @@ export interface InboxSource {
 }
 
 export interface InboxRow extends InboxKey, Eligibility {
+  viewer?: string | null;
   pr: PrSummary;
   updatedAt: string;
   checks: string | null | "unknown";

@@ -23,16 +23,66 @@ token in this order:
 
 1. `GANDER_GITHUB_TOKEN`
 2. `githubToken` in Gander's config
-3. `gh auth token`, trying common package-manager locations as well as `PATH`
+3. `git credential fill` using the repository’s HTTPS URL and configured
+   credential helpers, with interactive sign-in disabled
+4. `gh auth token` with `GH_REPO` set to the repository, trying `PATH`, the mise
+   shim and common package-manager locations
 
-If neither of the first two sources is configured and `gh` is absent or logged
-out, GitHub-backed views fail with an actionable missing-token error. No other
-normal desktop workflow invokes `gh`. Developer-only worktree and release
-scripts do invoke it; those scripts are not part of the packaged app runtime.
+Automatic sources are checked by the actual GitHub operation. A credential
+rejected for that repository falls through to the next source. The
+environment override applies to all repositories. A saved Settings token is tried
+first and falls through to repository credentials if GitHub refuses it. Successful
+sources are remembered per repository and account until refused or Settings
+changes. Gander asks that source for its current credential on each operation,
+so account switches take effect without restarting. When
+access fails, the error identifies the repository and how to configure
+credentials. A credential command that times out reports that sign-in did not
+answer and queued work retries. Git credential helpers must already have
+credentials and may use `credential.https://github.com.useHttpPath` to
+distinguish repositories.
 
-Viewed-state mutations run from a durable queue in Electron user data. Queue entries
-store the GitHub API base and account login, but never the token; the worker resolves
-the current credential when it sends and only processes entries for that account.
+### Windows owner-specific credentials
+
+Git Credential Manager distinguishes accounts by their configured usernames.
+Keep `useHttpPath` off and set a username on each owner URL in Git configuration,
+for example:
+
+```ini
+[credential "https://github.com"]
+    useHttpPath = false
+[credential "https://github.com/alpha"]
+    username = alpha-account
+[credential "https://github.com/beta"]
+    username = beta-account
+```
+
+Git matches each owner section to repositories under that owner even with
+`useHttpPath` disabled. Sign in once per configured account using the normal
+Git credential helper interaction. Configure a section for every owner, with a
+distinct username for each. An owner without a matching section may receive
+another owner’s credential, so Gander retries with the next source when GitHub
+refuses access.
+
+This owner-scoped configuration was verified on Windows 11 using Git 2.56.1
+and Git Credential Manager's generic provider with a test hostname and invented
+tokens. Two owners retained separate entries and repositories under each owner
+received the corresponding credential without a prompt. GCM refused to access
+the store from an SSH login and succeeded in the desktop session. The GitHub.com
+provider with real tokens remains unverified.
+
+Developer-only worktree and release scripts also invoke `gh`; those scripts
+are outside the packaged app runtime.
+
+Viewed-state mutations run from a durable queue in Electron user data. Queue
+entries store the repository, GitHub API base and account login. The worker
+resolves the repository credential when it sends and verifies the original
+account. Marks for another account wait quietly until that account is available,
+without blocking marks for other repositories. They retry as a repository/account
+group on launch, Settings changes, manual retry, a successful review refresh
+or new checkoff for that account, or once an hour. They expire after a week. Older jobs without a repository
+use their pull-request node ID to locate it under a matching account among
+registered repositories and persist the discovered repository before sending
+the mark.
 Rapid toggles for the same pull request and path collapse to the latest state.
 Transient failures retry with backoff, while permanent failures remain visible in
 the app with their GitHub error text.
@@ -155,7 +205,7 @@ path. The target resolution order is:
 1. `GANDER_GITHUB_TOKEN` for explicit automation/test override
 2. built-in, OS-protected GitHub App credential
 3. configured manual token for advanced use and Enterprise transition
-4. `gh auth token` as a convenience development fallback
+4. repository-specific Git credential helper, then `gh auth token` as a convenience fallback
 
 Manual config tokens are deprecated once secure storage ships. Do not silently
 migrate their plaintext values into the OS store: show the source and ask the

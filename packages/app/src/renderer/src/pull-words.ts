@@ -46,10 +46,11 @@ export const finishedAt = (row: InboxRow | null): string | null => row?.reason =
 export const clock = (at: string): string => new Date(at).toLocaleString("en-US", { weekday: "long", month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 export const shortRepo = (repoId: string): string => repoId.split("/").at(-1) ?? repoId;
-export function ownerName(row: Pick<InboxRow, "pr">, viewer: string | null | undefined): string {
+export function ownerName(row: Pick<InboxRow, "pr" | "viewer">, viewer: string | null | undefined): string {
   const owner = row.pr.owner;
   if (!owner) return "Unknown";
-  return viewer && owner.login.toLowerCase() === viewer.toLowerCase() ? "You" : owner.name;
+  const login = row.viewer ?? viewer;
+  return login && owner.login.toLowerCase() === login.toLowerCase() ? "You" : owner.name;
 }
 
 export function age(at: string, now = Date.now()): string {

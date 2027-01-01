@@ -7,6 +7,9 @@ export interface GithubAccount {
   login: string;
 }
 
+/** The original account is unavailable; preserve its mark until the reviewer signs in again. */
+export class GithubAccountMismatchError extends Error {}
+
 export interface GithubViewedSyncStatus {
   pending: number;
   failed: number;
@@ -16,6 +19,7 @@ export interface GithubViewedSyncStatus {
 const AccountSchema = z.object({ apiUrl: z.string().url(), login: z.string().min(1) }).strict();
 const JobSchema = z.object({
   account: AccountSchema,
+  repoId: z.string().min(1).optional(),
   pullRequestId: z.string().min(1),
   path: z.string().min(1),
   viewed: z.boolean(),
@@ -25,7 +29,7 @@ const JobSchema = z.object({
   createdAt: z.number().int().nonnegative().optional(),
   attempts: z.number().int().nonnegative(),
   nextAttemptAt: z.number().int().nonnegative(),
-  state: z.enum(["pending", "failed"]),
+  state: z.enum(["pending", "waiting_account", "failed"]),
   error: z.string().nullable(),
 }).strict();
 const QueueFileSchema = z.object({ version: z.literal(1), jobs: z.array(JobSchema) }).strict();
@@ -36,10 +40,13 @@ type Job = z.infer<typeof JobSchema> & { createdAt: number };
  * the Gander review, which is already saved; a week-old mark GitHub still refuses is not
  * worth a permanent warning.
  */
+const ACCOUNT_WAIT_MS = 60 * 60 * 1000;
 export const MAX_JOB_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface GithubViewedQueue {
-  enqueue(account: GithubAccount, pullRequestId: string, paths: string[], viewed: boolean): void;
+  enqueue(account: GithubAccount, pullRequestId: string, paths: string[], viewed: boolean, repoId: string): void;
+  /** A successful review operation has confirmed this repository and account. */
+  wakeAccount(account: GithubAccount, repoId: string): void;
   start(): void;
   stop(): void;
   retryFailed(): void;
@@ -50,10 +57,10 @@ export interface GithubViewedQueue {
 
 interface QueueDeps {
   path: string;
-  currentAccount(): Promise<GithubAccount>;
-  send(job: Pick<Job, "account" | "pullRequestId" | "path" | "viewed">): Promise<void>;
+  resolveRepository?(job: Pick<Job, "account" | "pullRequestId">): Promise<string>;
+  send(job: Pick<Job, "account" | "repoId" | "pullRequestId" | "path" | "viewed">): Promise<void>;
   /** Whether the pull request can still take Viewed marks: false once it is closed or merged. */
-  pullRequestOpen(job: Pick<Job, "account" | "pullRequestId">): Promise<boolean>;
+  pullRequestOpen(job: Pick<Job, "account" | "repoId" | "pullRequestId">): Promise<boolean>;
   retryable(error: unknown): boolean;
   onStatus(status: GithubViewedSyncStatus): void;
   now?: () => number;
@@ -64,6 +71,9 @@ const sameAccount = (left: GithubAccount, right: GithubAccount): boolean =>
   left.apiUrl === right.apiUrl && left.login === right.login;
 const sameTarget = (left: Job, account: GithubAccount, pullRequestId: string, path: string): boolean =>
   sameAccount(left.account, account) && left.pullRequestId === pullRequestId && left.path === path;
+const sameRepositoryAccount = (left: Job, right: Pick<Job, "repoId" | "account" | "pullRequestId">): boolean =>
+  sameAccount(left.account, right.account) && (right.repoId ? left.repoId === right.repoId
+    : !left.repoId && left.pullRequestId === right.pullRequestId);
 
 function loadJobs(path: string): Job[] {
   if (!existsSync(path)) return [];
@@ -97,10 +107,9 @@ export function createGithubViewedQueue(deps: QueueDeps): GithubViewedQueue {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let running = false;
   let stopped = true;
-  let workerError: string | null = null;
 
   function status(): GithubViewedSyncStatus {
-    const pending = jobs.filter((job) => job.state === "pending").length;
+    const pending = jobs.filter((job) => job.state !== "failed").length;
     const failures = jobs.filter((job) => job.state === "failed");
     const first = failures[0];
     return {
@@ -108,7 +117,7 @@ export function createGithubViewedQueue(deps: QueueDeps): GithubViewedQueue {
       failed: failures.length,
       message: first
         ? `GitHub Viewed sync failed for ${first.path}: ${first.error ?? "Unknown error"}. The Gander review is saved.`
-        : workerError,
+        : null,
     };
   }
 
@@ -121,9 +130,29 @@ export function createGithubViewedQueue(deps: QueueDeps): GithubViewedQueue {
     publish();
   }
 
-  function resetFailed(): void {
+  function expireWaiting(): boolean {
+    const previousCount = jobs.length;
+    jobs = jobs.filter((job) => job.state !== "waiting_account" || now() - job.createdAt <= MAX_JOB_AGE_MS);
+    return jobs.length !== previousCount;
+  }
+
+  function wakeWaiting(account: GithubAccount, repoId: string): boolean {
+    let changed = expireWaiting();
     for (const job of jobs) {
-      if (job.state !== "failed") continue;
+      if (job.state !== "waiting_account" || job.repoId !== repoId || !sameAccount(job.account, account)) continue;
+      job.state = "pending";
+      job.attempts = 0;
+      job.nextAttemptAt = now();
+      job.error = null;
+      changed = true;
+    }
+    return changed;
+  }
+
+  function resetDeferred(): void {
+    expireWaiting();
+    for (const job of jobs) {
+      if (job.state === "pending") continue;
       job.state = "pending";
       job.attempts = 0;
       job.nextAttemptAt = now();
@@ -156,40 +185,15 @@ export function createGithubViewedQueue(deps: QueueDeps): GithubViewedQueue {
     running = true;
     let scheduleAfter: number | null = null;
     try {
-      if (!jobs.some((job) => job.state === "pending")) {
+      if (expireWaiting()) persist();
+      if (!jobs.some((job) => job.state !== "failed")) {
         publish();
         return;
       }
-      let account: GithubAccount;
-      try {
-        account = await deps.currentAccount();
-        workerError = null;
-      } catch (error) {
-        const detail = (error as Error).message;
-        if (deps.retryable(error)) {
-          workerError = `GitHub Viewed sync is waiting: ${detail}`;
-          publish();
-          scheduleAfter = retryDelay(1);
-        } else {
-          workerError = null;
-          for (const job of jobs) {
-            if (job.state !== "pending") continue;
-            job.state = "failed";
-            job.error = detail;
-          }
-          persist();
-        }
-        return;
-      }
-
-      const candidates = jobs
-        .filter((job) => job.state === "pending" && sameAccount(job.account, account))
+      const candidates = jobs.filter((job) => job.state !== "failed")
         .sort((left, right) => left.nextAttemptAt - right.nextAttemptAt);
       const job = candidates[0];
-      if (!job) {
-        publish();
-        return;
-      }
+      if (!job) return;
       const wait = job.nextAttemptAt - now();
       if (wait > 0) {
         scheduleAfter = wait;
@@ -198,12 +202,34 @@ export function createGithubViewedQueue(deps: QueueDeps): GithubViewedQueue {
 
       const snapshot = { ...job, account: { ...job.account } };
       try {
+        if (!snapshot.repoId && deps.resolveRepository) {
+          snapshot.repoId = await deps.resolveRepository(snapshot);
+          const current = jobs.find((candidate) => candidate.revision === snapshot.revision);
+          if (!current) { scheduleAfter = 0; return; }
+          current.repoId = snapshot.repoId;
+          persist();
+        }
         await deps.send(snapshot);
         jobs = jobs.filter((candidate) => !(sameTarget(candidate, snapshot.account, snapshot.pullRequestId, snapshot.path)
           && candidate.revision === snapshot.revision));
         persist();
         scheduleAfter = 0;
       } catch (error) {
+        if (error instanceof GithubAccountMismatchError) {
+          // One unavailable account defers every pending mark for the same repository
+          // and account until the next round, including new toggles saved in flight.
+          const nextAttemptAt = now() + ACCOUNT_WAIT_MS;
+          for (const candidate of jobs) {
+            if (candidate.state === "failed" || !sameRepositoryAccount(candidate, snapshot)) continue;
+            candidate.state = "waiting_account";
+            candidate.error = null;
+            candidate.nextAttemptAt = nextAttemptAt;
+          }
+          expireWaiting();
+          persist();
+          scheduleAfter = 0;
+          return;
+        }
         const drop = await abandoned(snapshot);
         const current = jobs.find((candidate) => sameTarget(candidate, snapshot.account, snapshot.pullRequestId, snapshot.path));
         if (!current || current.revision !== snapshot.revision) {
@@ -220,7 +246,7 @@ export function createGithubViewedQueue(deps: QueueDeps): GithubViewedQueue {
         current.error = (error as Error).message;
         if (deps.retryable(error)) {
           current.nextAttemptAt = now() + retryDelay(current.attempts);
-          scheduleAfter = retryDelay(current.attempts);
+          scheduleAfter = 0;
         } else {
           current.state = "failed";
           scheduleAfter = 0;
@@ -234,24 +260,31 @@ export function createGithubViewedQueue(deps: QueueDeps): GithubViewedQueue {
   }
 
   return {
-    enqueue(account, pullRequestId, paths, viewed) {
+    enqueue(account, pullRequestId, paths, viewed, repoId) {
+      wakeWaiting(account, repoId);
       for (const path of paths) {
         jobs = jobs.filter((job) => !sameTarget(job, account, pullRequestId, path));
         jobs.push({
-          account: { ...account }, pullRequestId, path, viewed,
-          revision: ++revision, createdAt: now(), attempts: 0, nextAttemptAt: now(), state: "pending", error: null,
+          account: { ...account }, repoId, pullRequestId, path, viewed,
+          revision: ++revision, createdAt: now(), attempts: 0,
+          nextAttemptAt: now(), state: "pending", error: null,
         });
       }
       persist();
       schedule();
     },
+    wakeAccount(account, repoId) {
+      if (wakeWaiting(account, repoId)) {
+        persist();
+        schedule();
+      }
+    },
     start() {
       stopped = false;
-      // Each launch gives failed marks one more try: the GitHub outage or credential
-      // problem behind them has often passed, and a mark that fails again is dropped
-      // once its pull request has closed or it has aged out.
-      if (jobs.some((job) => job.state === "failed")) {
-        resetFailed();
+      // Each launch gives failed marks and account-waiting marks another try,
+      // since the outage or sign-in behind them may have changed.
+      if (jobs.some((job) => job.state !== "pending")) {
+        resetDeferred();
         persist();
       } else {
         publish();
@@ -264,13 +297,12 @@ export function createGithubViewedQueue(deps: QueueDeps): GithubViewedQueue {
       timer = null;
     },
     retryFailed() {
-      resetFailed();
+      resetDeferred();
       persist();
       schedule();
     },
     dismissFailed() {
       jobs = jobs.filter((job) => job.state !== "failed");
-      workerError = null;
       persist();
     },
     status,

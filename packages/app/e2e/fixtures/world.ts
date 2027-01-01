@@ -200,9 +200,27 @@ export class GanderWorld {
     this.storage.putFileState(repository.repoId, repository.number, { path, checked: false });
   }
 
-  async launch(options: { connectionFromEnvironment?: boolean } = {}): Promise<GanderApplication> {
+  async launch(options: { connectionFromEnvironment?: boolean; repositoryCredentials?: Record<string, string> } = {}): Promise<GanderApplication> {
+    const env = this.childEnvironment(options.connectionFromEnvironment ?? true);
+    if (options.repositoryCredentials) {
+      delete env.GANDER_GITHUB_TOKEN;
+      delete env.GH_TOKEN;
+      delete env.GITHUB_TOKEN;
+      env.HOME = this.root;
+      env.GH_CONFIG_DIR = join(this.root, "gh-config");
+      if (process.platform !== "win32") env.PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
+      const credentials = join(this.root, "git-credentials");
+      await writeFile(credentials, Object.entries(options.repositoryCredentials).map(([repo, token]) =>
+        `https://reviewer:${token}@github.com/${repo}.git`).join("\n") + "\n", { mode: 0o600 });
+      const index = Number(env.GIT_CONFIG_COUNT);
+      env.GIT_CONFIG_COUNT = String(index + 2);
+      env[`GIT_CONFIG_KEY_${index}`] = "credential.useHttpPath";
+      env[`GIT_CONFIG_VALUE_${index}`] = "true";
+      env[`GIT_CONFIG_KEY_${index + 1}`] = "credential.helper";
+      env[`GIT_CONFIG_VALUE_${index + 1}`] = `store --file="${credentials.replaceAll("\\", "/")}"`;
+    }
     const application = new GanderApplication(
-      this.childEnvironment(options.connectionFromEnvironment ?? true),
+      env,
       this.userDataPath,
       this.testInfo,
     );

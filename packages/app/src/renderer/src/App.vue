@@ -254,6 +254,17 @@ async function finish(then: "next" | "list"): Promise<void> {
 
 // ---- Notes -----------------------------------------------------------------------------
 const noteDrafts = shallowReactive(new Map<string, NoteDraft>());
+const draftRecords = new Map<string, { captured: string; target: NoteTarget; text: string }>();
+const draftStorageKey = "gander.note-drafts";
+try {
+  for (const [key, value] of JSON.parse(localStorage.getItem(draftStorageKey) ?? "[]") as [string, { captured: string; target: NoteTarget; text: string }][]) {
+    draftRecords.set(key, value);
+  }
+} catch (error) { store.error = `Could not restore note drafts: ${readable((error as Error).message)}`; }
+function persistDraftText(): void {
+  try { localStorage.setItem(draftStorageKey, JSON.stringify([...draftRecords])); }
+  catch (error) { store.error = `Could not save draft locally: ${readable((error as Error).message)}`; }
+}
 const capturing = new Set<string>();
 const noteFocusRequest = shallowRef(0);
 const noteDraft = computed(() => openKey.value ? noteDrafts.get(id(openKey.value)) ?? null : null);
@@ -269,22 +280,41 @@ async function openNote(target?: NoteTarget): Promise<void> {
   capturing.add(key);
   const captured = await store.captureNoteDraft(anchor).finally(() => capturing.delete(key));
   if (!captured) return;
+  restoreDraft(key, { captured, target: anchor, text: "" });
+}
+
+function restoreDraft(key: string, record: { captured: string; target: NoteTarget; text: string }): void {
+  const { captured, target } = record;
   const draft = reactive<NoteDraft>({
-    reviewKey: key, target: anchor, text: "", saving: false,
+    reviewKey: key, target, text: record.text, saving: false,
     async save() {
       const text = draft.text.trim();
       if (!text || draft.saving || draft !== noteDraft.value) return;
       draft.saving = true;
-      try { if (await store.saveNoteDraft(captured, text) && noteDrafts.get(key) === draft) noteDrafts.delete(key); }
+      try { if (await store.saveNoteDraft(captured, text) && noteDrafts.get(key) === draft) forgetDraft(); }
       finally { draft.saving = false; }
     },
     discard() {
-      if (noteDrafts.get(key) === draft) noteDrafts.delete(key);
-      void api.discardNoteDraft(captured);
+      if (draft.saving) return;
+      void api.discardNoteDraft(captured).then(() => forgetDraft(), error => { store.error = readable((error as Error).message); });
     },
   });
+  function forgetDraft(): void {
+    if (noteDrafts.get(key) !== draft) return;
+    noteDrafts.delete(key);
+    draftRecords.delete(key);
+    stopWatching();
+    persistDraftText();
+  }
+  const stopWatching = watch(() => draft.text, text => {
+    draftRecords.set(key, { captured, target, text });
+    persistDraftText();
+  }, { flush: "sync" });
   noteDrafts.set(key, draft);
+  draftRecords.set(key, record);
+  persistDraftText();
 }
+for (const [key, record] of draftRecords) restoreDraft(key, record);
 /** An answer is shown at its line. Only a note on the whole pull request needs the drawer. */
 function goToNote(note: Note): void {
   if (note.path === null) { drawerOpen.value = true; return; }

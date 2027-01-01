@@ -11,6 +11,7 @@ describe("application menu", () => {
     openSettings: vi.fn(),
     setZoom: vi.fn(),
     currentZoom: vi.fn(() => 0),
+    command: vi.fn(),
   });
 
   it("puts Settings in the macOS application menu with Cmd+,", () => {

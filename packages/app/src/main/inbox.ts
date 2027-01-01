@@ -15,7 +15,7 @@ type Preview = (preview: InboxPreview) => void;
 export class Inbox {
   readonly #opening = new Map<string, Promise<PrView | null>>();
   readonly #cache: ReturnType<typeof createInboxCache>;
-  constructor(private readonly deps: InboxDeps & { open(key: InboxKey, revision: KnownShas, prepared?: PreparedInboxContent, summary?: PrSummary, viewer?: string, stackPrs?: PrSummary[]): Promise<PrView>; terminal?(key: InboxKey, pr: PrSummary, closedAs: "merged" | "closed"): Promise<PrView> }) {
+  constructor(private readonly deps: InboxDeps & { open(key: InboxKey, revision: KnownShas, prepared?: PreparedInboxContent, summary?: PrSummary, viewer?: string, stackPrs?: PrSummary[], credentialIdentity?: string): Promise<PrView>; terminal?(key: InboxKey, pr: PrSummary, closedAs: "merged" | "closed"): Promise<PrView> }) {
     this.#cache = createInboxCache(deps);
   }
 
@@ -28,13 +28,15 @@ export class Inbox {
   prepareAfter(scope: string | undefined, key: InboxKey) { this.#cache.prepareAfter(scope, key); }
 
   async #open(key: InboxKey, eligibleOnly: boolean, approved?: Promise<unknown>): Promise<PrView | null> {
+    const credentialIdentity = this.deps.credentialIdentity();
     const verified = await this.#cache.verify(key, eligibleOnly);
     if (!verified) return null;
     // Opening records context and can reconcile stale ticks. The next candidate may
     // be read and checked speculatively, but these writes wait for Finish to commit.
     if (approved) await approved;
     if (verified.closedAs) return this.deps.terminal?.(key, verified.summary, verified.closedAs) ?? null;
-    const view = await this.deps.open(key, { headSha: verified.summary.headSha, baseSha: verified.summary.baseSha }, verified.prepared, verified.summary, verified.viewer, verified.stackPrs);
+    if (credentialIdentity !== this.deps.credentialIdentity()) return null;
+    const view = await this.deps.open(key, { headSha: verified.summary.headSha, baseSha: verified.summary.baseSha }, verified.prepared, verified.summary, verified.viewer, verified.stackPrs, credentialIdentity);
     if (view.serviceStateFresh === false || view.pr.headSha !== verified.summary.headSha || view.pr.baseSha !== verified.summary.baseSha || view.reviewHeadSha !== verified.summary.headSha)
       throw new Error("The pull request changed during verification. Try again.");
     if (eligibleOnly && view.pr.draft) return null;
@@ -50,7 +52,7 @@ export class Inbox {
   }
 
   async openPr(key: InboxKey, preview?: Preview): Promise<PrView> {
-    const identity = JSON.stringify([key.repoId, key.prNumber, this.deps.connection(key.repoId), await this.deps.token()]);
+    const identity = JSON.stringify([key.repoId, key.prNumber, this.deps.connection(key.repoId), this.deps.credentialIdentity()]);
     let pending = this.#opening.get(identity);
     if (!pending) {
       pending = this.#open(key, false).finally(() => this.#opening.delete(identity));

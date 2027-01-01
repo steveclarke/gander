@@ -62,12 +62,15 @@ async function main() {
   if (args.withdraw && current.revision === 0) return fail(4, "No handoff to withdraw");
   const desired = input.success ? input.data : null;
   if (!args.withdraw && desired) {
-    let githubToken: string;
-    try { githubToken = await resolveGithubToken(cfg.githubToken); } catch { return fail(1, "No GitHub token; configure one or sign in with gh"); }
-    let stdout: string;
+    let stdout = "";
     try {
-      ({ stdout } = await promisify(execFile)("gh", ["pr", "view", String(pr.data), "-R", repoId, "--json", "state,isDraft,headRefOid"], { env: { ...process.env, GH_TOKEN: githubToken }, timeout: 15000 }));
-    } catch { return fail(1, "Unable to verify pull request on GitHub"); }
+      await resolveGithubToken(repoId, cfg.githubToken, undefined, async (githubToken) => {
+        try {
+          ({ stdout } = await promisify(execFile)("gh", ["pr", "view", String(pr.data), "-R", repoId, "--json", "state,isDraft,headRefOid"], { env: { ...process.env, GH_TOKEN: githubToken, GH_REPO: repoId, GH_PROMPT_DISABLED: "1" }, timeout: 15000 }));
+          return true;
+        } catch { return false; }
+      });
+    } catch { return fail(1, `Unable to verify pull request for ${repoId}. Configure Git credentials, a Settings token, or sign in with gh.`); }
     const remote = JSON.parse(stdout);
     if (remote.state !== "OPEN" || remote.isDraft !== false || remote.headRefOid !== desired.headSha) return fail(2, "Pull request is closed, draft, or its current head differs from --head");
     if (!args.again && current.handoff?.headSha === desired.headSha && current.handoff.by === desired.by && current.handoff.message === desired.message) {

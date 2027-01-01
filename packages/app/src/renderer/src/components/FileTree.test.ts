@@ -53,6 +53,7 @@ function fakeStore(view: PrView): { store: Store; calls: Calls } {
     busy: false,
     writingReview: false,
     async finishInbox() { return false; },
+    async reopenReview() {},
     async openInbox() {},
     leaveReview() {},
     async loadRepos() {},

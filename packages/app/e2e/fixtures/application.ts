@@ -33,7 +33,7 @@ export class GanderApplication {
     this.captureProcessOutput(this.electronApp);
     if (!this.environment.GANDER_E2E_TIMING) await this.electronApp.context().tracing.start({ screenshots: true, snapshots: true });
     this.currentPage = await this.electronApp.firstWindow();
-    await this.currentPage.getByRole("button", { name: "Editor settings" }).waitFor();
+    await this.currentPage.locator(".top-bar .command").waitFor();
     if (this.environment.GANDER_E2E === "1" && await this.isVisible()) {
       throw new Error("The E2E BrowserWindow became visible");
     }
