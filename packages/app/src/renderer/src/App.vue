@@ -69,8 +69,11 @@ const drawerOpen = ref(false);
 const helpOpen = ref(false);
 const quickFileOpen = shallowRef(false);
 const pickerOpen = shallowRef(false);
+let reviewPresentation = 0;
+watch(() => isOnTop("review"), visible => { if (visible) reviewPresentation++; }, { flush: "sync" });
 
 function arriveReviewFile(path?: string | null, line?: number | null, reveal = false): void {
+  reviewPresentation++;
   settingsOpen.value = false;
   reading.value = "review";
   if (path === undefined || path === null) return;
@@ -269,7 +272,7 @@ function remember(key: InboxKey): void {
 }
 /** With nothing open, Back returns to the last review rather than the one before it. */
 function neighbour(step: -1 | 1): number | null {
-  if (step === -1 && !reviewOpen.value) return trail.value[trailAt.value] && rowFor(trail.value[trailAt.value]!) ? trailAt.value : null;
+  if (step === -1 && (!reviewOpen.value || (isOnTop("pulls") && !isOnTop("review")))) return trail.value[trailAt.value] && rowFor(trail.value[trailAt.value]!) ? trailAt.value : null;
   for (let at = trailAt.value + step; at >= 0 && at < trail.value.length; at += step) if (rowFor(trail.value[at]!)) return at;
   return null;
 }
@@ -318,10 +321,11 @@ async function finish(): Promise<void> {
   void pullsView.value?.focusAfter(key);
   if (finished.value) { store.leaveReview(); return; }
   // The optimistic return to the list belongs to this Finish until the reviewer acts again.
+  const presentation = reviewPresentation;
   const interaction = new AbortController();
   const moved = () => interaction.abort();
   for (const event of ["keydown", "pointerdown", "click", "input"]) window.addEventListener(event, moved, { capture: true, signal: interaction.signal });
-  const untouched = () => !interaction.signal.aborted && same(openKey.value, key) && isOnTop("pulls") && !settingsOpen.value && reading.value === "review";
+  const untouched = () => reviewPresentation === presentation && !interaction.signal.aborted && same(openKey.value, key) && isOnTop("pulls") && !settingsOpen.value && reading.value === "review";
   try {
     const done = await store.finishInbox({
       key, reviewSessionId: view.reviewSessionId!, headSha: headSha.value, baseSha: view.pr.baseSha,
@@ -335,7 +339,7 @@ async function finish(): Promise<void> {
     }
     void readInbox("service").then(() => pullsView.value?.updateRow(key));
     pullsView.value?.updateRow(key);
-    if (same(openKey.value, key) && !isOnTop("review")) store.leaveReview();
+    if (same(openKey.value, key) && reviewPresentation === presentation) store.leaveReview();
   } finally { interaction.abort(); }
 }
 // ---- Notes -----------------------------------------------------------------------------
@@ -528,6 +532,7 @@ function hostStyle(view: ViewId): Record<string, string> {
 const shown = (view: ViewId): boolean => isFloating(view) || isDocked(view);
 function onPointerDown(event: PointerEvent): void {
   const target = event.target as HTMLElement;
+  if (target.closest(".review-editor")) reviewPresentation++;
   if (target.closest(".view-host.floating, .rail, .context-menu, dialog, .top-bar .layout")) return;
   dismissFloating();
 }

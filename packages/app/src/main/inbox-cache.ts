@@ -7,7 +7,7 @@ import { getInboxPr, getPullRequest, getGithubAccount, listInboxByCredential, li
 import type { ServiceClient } from "./service-client.js";
 import type { GitEngine } from "./git.js";
 import { inboxContent, type InboxRevision, type PreparedInboxContent } from "./inbox-content.js";
-import { pullRequestLabel, reviewProgress } from "./inbox-progress.js";
+import { activeHandoff, pullRequestLabel, reviewProgress } from "./inbox-progress.js";
 import { orderInbox } from "./inbox-order.js";
 import { inboxKey, mapWorkers, readInbox, type InboxConnection, type InboxRead } from "./inbox-service.js";
 
@@ -401,7 +401,7 @@ export function createInboxCache(deps: InboxDeps) {
       const match = enriched?.headSha === value.pr.headRefOid ? enriched : prior?.headSha === value.pr.headRefOid ? prior : undefined;
       return {
         repoId: repo.repoId, prNumber: value.pr.number, state: value.pr.state,
-        label: pullRequestLabel(value.pr, read?.entry ?? null), progress: currentProgress,
+        label: pullRequestLabel(value.pr, read?.entry ?? null), progress: activeHandoff(value.pr.headRefOid, read?.entry ?? null) ? { ...currentProgress, finished: false } : currentProgress,
         viewer: value.viewer,
         pr: summary(value.pr, match), createdAt: value.pr.createdAt ?? value.pr.updatedAt,
         checks: markFor(key, value)?.checks ?? null,
@@ -614,7 +614,7 @@ export function createInboxCache(deps: InboxDeps) {
     const files = ready?.files ?? (manifest && manifest.head === facts?.pr.headRefOid && manifest.base === facts?.pr.baseRefOid ? manifest.files : undefined)
       ?? (finishMatches ? entry.finish?.files : undefined);
     rows = orderInbox(rows.map(current => inboxKey(current) === key
-      ? { ...current, label: facts ? pullRequestLabel(facts.pr, entry) : current.label, progress: facts ? progress(facts.pr, read, files) : current.progress, review: entry, service: fresh() }
+      ? { ...current, label: facts ? pullRequestLabel(facts.pr, entry) : current.label, progress: facts ? progress(facts.pr, read, files) : activeHandoff(current.pr.headSha, entry) ? { ...current.progress, finished: false } : current.progress, review: entry, service: fresh() }
       : current));
     saveCandidates();
     publish();

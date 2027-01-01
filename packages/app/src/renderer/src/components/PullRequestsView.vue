@@ -27,11 +27,11 @@ const keyOf = (row: InboxKey): string => JSON.stringify([row.repoId, row.prNumbe
 const selectedKey = computed(() => props.selected && keyOf(props.selected));
 
 // Rows do not move under a resting pointer: a background read waits until it leaves.
-const held = shallowRef<InboxSnapshot | null>(null);
+const held = shallowRef<{ snapshot: InboxSnapshot; progress: Map<string, InboxRow["progress"]> } | null>(null);
 const live = computed(() => props.snapshot?.rows ?? []);
 const openCount = computed(() => live.value.filter(stillOpen).length);
-const rows = computed(() => (held.value?.rows ?? live.value).filter(stillOpen));
-function hold(): void { if (!held.value && live.value.length) held.value = props.snapshot; }
+const rows = computed(() => (held.value?.snapshot.rows ?? live.value).filter(stillOpen));
+function hold(): void { if (!held.value && live.value.length && props.snapshot) held.value = { snapshot: props.snapshot, progress: new Map() }; }
 const pointerInside = ref(false);
 function release(): void {
   if (!pointerInside.value && !list.value?.closest(".pulls-view")?.contains(document.activeElement)) held.value = null;
@@ -48,10 +48,17 @@ async function updateRepositoryQuery(value = query.value): Promise<void> {
   } catch { /* The inbox still has its last known repository names. */ }
 }
 watch(query, value => { void updateRepositoryQuery(value); });
-const shown = computed(() => query.value ? rows.value.filter(row => repositoryQuery.value ? row.repoId.toLowerCase() === repositoryQuery.value : matchesWords(row, query.value)) : rows.value);
+const shown = computed(() => {
+  // Filter against the held facts, then apply an explicit Finish's progress in place.
+  const matches = query.value ? rows.value.filter(row => repositoryQuery.value ? row.repoId.toLowerCase() === repositoryQuery.value : matchesWords(row, query.value)) : rows.value;
+  return matches.map(row => {
+    const progress = held.value?.progress.get(keyOf(row));
+    return progress ? { ...row, progress } : row;
+  });
+});
 const found = computed(() => shown.value.length);
 const problems = computed(() => {
-  const current = held.value ?? props.snapshot;
+  const current = held.value?.snapshot ?? props.snapshot;
   const errors = new Map<string, { message: string; detail: string }>();
   for (const [repoId, source] of Object.entries(current?.repositories ?? {})) {
     if (!source.error) continue;
@@ -126,7 +133,7 @@ defineExpose({
   },
   updateRow(key: InboxKey): void {
     const row = live.value.find(candidate => keyOf(candidate) === keyOf(key));
-    if (held.value && row) held.value = { ...held.value, rows: held.value.rows.map(candidate => keyOf(candidate) === keyOf(key) ? { ...candidate, progress: row.progress } : candidate) };
+    if (held.value && row) held.value = { ...held.value, progress: new Map(held.value.progress).set(keyOf(key), row.progress) };
   },
   async focusAfter(key: InboxKey): Promise<void> {
     await nextTick();

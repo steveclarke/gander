@@ -253,7 +253,7 @@ function gate() {
   return { release, arrived, hold: () => { entered(); return wait; } };
 }
 
-for (const action of ["switch", "move focus", "refuse", "refuse after explorer", "refuse after filter", "refuse after switch", "quit"] as const) {
+for (const action of ["switch", "move focus", "back to review", "quick file", "refuse", "refuse after explorer", "refuse after filter", "refuse after switch", "quit"] as const) {
   test(`an optimistic Finish survives ${action} while its write is held`, async ({ world }) => {
     const repositories = [];
     for (let index = 0; index < 3; index++) {
@@ -286,6 +286,16 @@ for (const action of ["switch", "move focus", "refuse", "refuse after explorer",
       if (action === "move focus") {
         await page.keyboard.press("ArrowDown");
         await expect(review.pullRequest(third.title)).toBeFocused();
+      }
+      if (action === "back to review") {
+        await page.getByRole("button", { name: /Back to finish-0/ }).click();
+        await expect(page.locator(".review-view")).toBeVisible();
+      } else if (action === "quick file") {
+        await page.keyboard.press(process.platform === "darwin" ? "Meta+p" : "Control+p");
+        const picker = page.getByRole("combobox", { name: "Search files in this pull request" });
+        await picker.fill("b.rb");
+        await picker.press("Enter");
+        await expect(page.locator(".filehead")).toContainText("b.rb");
       }
       if (action === "refuse after switch") {
         world.github.beforeDetails = repoId => repoId === third.repoId ? selection.hold() : undefined;
@@ -337,6 +347,10 @@ for (const action of ["switch", "move focus", "refuse", "refuse after explorer",
         else if (action === "move focus") {
           await expect(page.locator(".top-bar .command")).toContainText("No pull request open");
           await expect(review.pullRequest(third.title)).toBeFocused();
+        } else if (action === "back to review" || action === "quick file") {
+          await expect(page.locator(".top-bar .command")).toContainText(first.title);
+          await expect(page.getByRole("button", { name: "Reopen", exact: true })).toBeVisible();
+          if (action === "quick file") await expect(page.locator(".filehead")).toContainText("b.rb");
         } else await expect.poll(() => page.isClosed()).toBe(true);
       }
     } finally { held.release(); selection.release(); }

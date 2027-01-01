@@ -270,6 +270,37 @@ test("a new handoff on a finished review restores Finish without discarding tick
   await expect(row(page, repo.repoId).locator(".row-label")).toHaveCount(0);
 });
 
+test("Finish keeps a handoff-filtered row and the focused following row in place", async ({ world }) => {
+  const first = await world.addRepository({ repoId: "example/filtered-first", title: "First active handoff" });
+  const next = await world.addRepository({ repoId: "example/filtered-next", title: "Next active handoff" });
+  for (const repo of [first, next]) {
+    const response = await fetch(`${world.serviceUrl}/api/reviews/${encodeURIComponent(repo.repoId)}/1/handoff`, { method: "PUT", headers: { Authorization: `Bearer ${world.serviceToken}`, "Content-Type": "application/json" }, body: JSON.stringify({ expectedRevision: 0, headSha: repo.headSha, by: "fixture-agent", message: null }) });
+    expect(response.ok).toBe(true);
+  }
+  const app = await world.launch();
+  const page = app.page;
+  const review = new ReviewDriver(page);
+  await page.getByRole("textbox", { name: "Filter pull requests" }).fill("Ready for review");
+  await expect(page.locator(".pull-row")).toHaveCount(2);
+  await review.open(first.title);
+  await review.checkFile("a.rb");
+  await review.checkFile("b.rb");
+  await review.workbench.openPullRequests();
+  const following = row(page, next.repoId);
+  await following.hover();
+  const before = await following.boundingBox();
+  await page.getByRole("button", { name: "Finish", exact: true }).click();
+  await expect(top(page)).toContainText("No pull request open");
+  await expect(following).toBeFocused();
+  await expect(row(page, first.repoId).getByRole("img", { name: "Review finished" })).toBeVisible();
+  await expect(row(page, first.repoId).locator(".row-label")).toBeHidden();
+  expect(await following.boundingBox()).toEqual(before);
+  await page.locator(".top-bar .command").focus();
+  await page.mouse.move(1000, 100);
+  await expect(row(page, first.repoId)).toHaveCount(0);
+  await expect(following).toBeVisible();
+});
+
 test("zero-file Finish against an older service lasts only for the running session", async ({ world }) => {
   const repository = await world.addRepository({ repoId: "example/zero-file", title: "No changed files" });
   await repository.checkout.git(["update-ref", "refs/pull/1/head", repository.baseSha]);

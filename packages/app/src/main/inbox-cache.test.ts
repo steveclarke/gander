@@ -164,6 +164,27 @@ describe("cross-project inbox integration", () => {
     expect(row?.progress).toEqual({ done: 2, total: 2, finished: version !== "0.11.4" });
   });
 
+  it.each([ { opinions: [] }, { opinions: ["APPROVED"] } ])("a retained check mark clears for an active handoff even if content is unavailable ($opinions)", async ({ opinions }) => {
+    const { cache, deps, repositories, services, pr } = await integration("0.11.4");
+    const repo = repositories[0]!;
+    const gitPr = (await getInboxPr(repo.repoId, 1, github.token)).pr;
+    const { files } = await inboxContent(deps.git, repo.repoId, repo.url, gitPr);
+    const storage = services[0]!.storage;
+    for (const file of files) storage.putFileState(repo.repoId, 1, { ...file, checked: true, machine: "fixture" });
+    const key = { repoId: repo.repoId, prNumber: 1 };
+    const entry = storage.getInbox({ repositories: [{ repoId: repo.repoId, prNumbers: [1] }] }).entries[0]!;
+    storage.finishReview(repo.repoId, 1, { expectedReviewVersion: entry.reviewVersion, headSha, baseSha, paths: files.map(file => file.path) });
+    expect((await cache.refresh()).rows.find(row => row.repoId === repo.repoId)?.progress.finished).toBe(true);
+    storage.putHandoff(repo.repoId, 1, { expectedRevision: 0, headSha, by: "fixture-agent", message: null });
+    github.updatePullRequest(repo.repoId, { ...pr, opinionatedReviews: opinions });
+    deps.git = { ...deps.git, async diffFiles() { throw new Error("Content unavailable"); } };
+    const restarted = createInboxCache(deps);
+    const row = (await restarted.refresh()).rows.find(row => row.repoId === key.repoId)!;
+    expect(row.content.error).toContain("Content unavailable");
+    expect(row.label).toBe(opinions.length ? "Approved" : "Ready for review");
+    expect(row.progress).toEqual({ done: files.length, total: files.length, finished: false });
+  });
+
   it("groups three restricted credentials, uses each viewer, falls back to checks, and refreshes immediately", async () => {
     const repoIds = ["cedar/first", "birch/second", "maple/third"];
     const { deps, pr, advancePoll } = await integration("0.11.3", undefined, repoIds);
