@@ -176,3 +176,29 @@ it.each([
     expect(() => db.prepare("INSERT INTO notes (review_id, review_number, text) VALUES (1, 2, 'Duplicate')").run()).toThrow(/UNIQUE/);
   } finally { db.close(); }
 });
+
+
+it.each(["direct", "script"] as const)("upgrades a 0.11.3 Finish via %s and retains it exactly", path => {
+  const dir = mkdtempSync(join(tmpdir(), "gander-migration-"));
+  const dbPath = join(dir, "review.db");
+  seedOldDatabase(dbPath, "0.11.2");
+  const db = new Database(dbPath);
+  const at = "2026-01-01T00:00:00.000Z";
+  const finish = { headSha: "a".repeat(40), baseSha: "b".repeat(40), handoffRevision: 1, at, files: [{ path: "file", baseHash: "b", headHash: "h" }] };
+  try {
+    db.exec(`ALTER TABLE reviews ADD COLUMN inbox_revision INTEGER NOT NULL DEFAULT 0;
+      CREATE TABLE review_handoffs (review_id INTEGER PRIMARY KEY REFERENCES reviews(id), revision INTEGER NOT NULL, head_sha TEXT, by_name TEXT, at TEXT, message TEXT);
+      CREATE TABLE review_finishes (review_id INTEGER PRIMARY KEY REFERENCES reviews(id), head_sha TEXT NOT NULL, base_sha TEXT NOT NULL, handoff_revision INTEGER, at TEXT NOT NULL, files TEXT NOT NULL);
+      UPDATE reviews SET inbox_revision = 4 WHERE id = 1;`);
+    db.prepare("INSERT INTO review_handoffs VALUES (1, 1, ?, 'Builder', ?, NULL)").run(finish.headSha, at);
+    db.prepare("INSERT INTO review_finishes VALUES (1, ?, ?, 1, ?, ?)").run(finish.headSha, finish.baseSha, at, JSON.stringify(finish.files));
+  } finally { db.close(); }
+  const old = readDatabase(dbPath);
+  if (path === "script") runScript(dbPath, join(dir, "backup.db"));
+  const storage = openStorage(dbPath);
+  try {
+    expect(storage.getInbox(request).entries[0]).toMatchObject({ finish, reviewVersion: 4 });
+    expect(readDatabase(dbPath)).toMatchObject({ notes: old.notes, files: old.files, handoffs: old.handoffs, reviews: old.reviews, finishes: [{ ...old.finishes[0] as object, previous: null }] });
+    expect(storage.reopenReview(repoId, prNumber, 4)).toMatchObject({ finish: null, reviewVersion: 5 });
+  } finally { storage.close(); }
+});

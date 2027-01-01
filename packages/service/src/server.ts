@@ -1,7 +1,7 @@
 import { CheckConflict, InboxConflict } from "./storage.js";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import type { ZodError } from "zod";
-import { type ClaimScope, claimsRemote, InboxRequestSchema, PutHandoffSchema, PutFinishSchema, RepoIdSchema, PrNumberSchema, RevisionSchema, ConditionalUncheckSchema, NewNoteSchema, PrContextSchema, PutFileStateSchema, PutFileStatesSchema, UpdateNoteSchema } from "@gander/shared";
+import { type ClaimScope, claimsRemote, InboxRequestSchema, PutHandoffSchema, PutFinishSchema, ReopenFinishSchema, RepoIdSchema, PrNumberSchema, RevisionSchema, ConditionalUncheckSchema, NewNoteSchema, PrContextSchema, PutFileStateSchema, PutFileStatesSchema, UpdateNoteSchema } from "@gander/shared";
 import { handleMcpRequest } from "./mcp.js";
 import type { Storage } from "./storage.js";
 
@@ -218,6 +218,7 @@ export function buildServer(opts: {
     ["PUT", "handoff"],
     ["DELETE", "handoff"],
     ["PUT", "finish"],
+    ["DELETE", "finish"],
   ] as const) {
     app.route<{ Params: { repoId: string; prNumber: string }; Querystring: Record<string, unknown> }>({
       method, url: `/api/reviews/:repoId/:prNumber/${suffix}`,
@@ -227,8 +228,14 @@ export function buildServer(opts: {
         if (!repo.success || !pr.success) return reply.code(400).send({ error: "Invalid repository or pull request number" });
         try {
           if (method === "DELETE") {
-            const raw = req.query.expectedRevision;
-            if (Object.keys(req.query).length !== 1 || typeof raw !== "string" || !/^\d+$/.test(raw) || req.body !== undefined) return reply.code(400).send({ error: "expectedRevision is required" });
+            const key = suffix === "finish" ? "expectedReviewVersion" : "expectedRevision";
+            const raw = req.query[key];
+            if (Object.keys(req.query).length !== 1 || typeof raw !== "string" || !/^\d+$/.test(raw) || req.body !== undefined) return reply.code(400).send({ error: `${key} is required` });
+            if (suffix === "finish") {
+              const parsed = ReopenFinishSchema.safeParse({ expectedReviewVersion: Number(raw) });
+              if (!parsed.success) return badRequest(reply, parsed.error);
+              return opts.storage.reopenReview(repo.data, pr.data, parsed.data.expectedReviewVersion);
+            }
             const parsed = RevisionSchema.safeParse(Number(raw));
             if (!parsed.success) return badRequest(reply, parsed.error);
             return opts.storage.withdrawHandoff(repo.data, pr.data, parsed.data);

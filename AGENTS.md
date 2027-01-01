@@ -137,10 +137,10 @@ passing over one leaves the reader on the file they were already reading.
 
 **Note lifecycle:** `open` (reviewer captures with `n`) → `in_progress` (agent
 claims work that spans time over MCP) → `addressed` (agent records the outcome,
-with an optional commit ref) → `resolved` (reviewer re-checks the file). Work
+with an optional commit ref) → `resolved` (reviewer explicitly accepts the note). Work
 completed in one exchange can move directly from `open` to `addressed`. An
 in-progress note can name the reviewer decision blocking it. Resolution requires
-the reviewer's decision: they can re-check in the app or
+the reviewer's decision: they can resolve the note in the app or
 explicitly direct an agent to use `resolve_note`. The agent can also use
 `reopen_note` on explicit reviewer direction. Addressed remains distinct from
 resolved. The MCP contract includes `get_review_notes`, `mark_note_in_progress`,

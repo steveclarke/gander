@@ -1,6 +1,7 @@
 {
-  "version": "0.11.3",
+  "version": "0.11.4",
   "routes": [
+    "DELETE /api/reviews/:repoId/:prNumber/finish",
     "DELETE /api/reviews/:repoId/:prNumber/handoff",
     "DELETE /api/reviews/:repoId/:prNumber/notes/:id",
     "DELETE /mcp",
@@ -1750,6 +1751,21 @@
       ],
       "additionalProperties": false
     },
+    "ReopenFinishSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "expectedReviewVersion": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "expectedReviewVersion"
+      ],
+      "additionalProperties": false
+    },
     "RepoIdSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "string",
@@ -2102,7 +2118,7 @@
     },
     {
       "name": "resolve_note",
-      "description": "Resolve a note only when the reviewer explicitly asks. Addressed means work completed; resolved means the reviewer has accepted or closed it. Accepts any current state; repeating the action succeeds. Preserves text, captured context, and outcome; clears the in-progress note. Does not change file checkoffs.",
+      "description": "Resolve a note only when the reviewer explicitly asks. Addressed means work completed; resolved means the reviewer has accepted or closed it. Checking a file leaves its notes in their current states. Accepts any current state; repeating the action succeeds. Preserves text, captured context, and outcome; clears the in-progress note. Does not change file checkoffs.",
       "inputSchema": {
         "type": "object",
         "properties": {
