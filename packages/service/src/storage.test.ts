@@ -156,10 +156,7 @@ describe("storage", () => {
         summary: "Restored the retry with a limit",
       });
 
-      storage.putFileState("acme/atlas", 7, {
-        checked: true, path: "a.rb", baseHash: "b", headHash: "h",
-        baseContent: "old", headContent: "new", machine: "test",
-      });
+      storage.setNoteState(note.id, "resolved");
       expect(storage.markNoteAddressed(note.id, { commitRef: "ghi9012", summary: "Too late" })).toBeNull();
     });
 
@@ -200,17 +197,14 @@ describe("storage", () => {
       const q = storage.addNote("acme/atlas", 7, { path: "a.rb", line: null, text: "Why?", headSha: null, sourceContext: null });
       storage.markNoteInProgress(q.id, { note: null });
       storage.markNoteAddressed(q.id, { commitRef: "abc1234", summary: "Dropped the retry" });
-      storage.putFileState("acme/atlas", 7, {
-        checked: true, path: "a.rb", baseHash: "b", headHash: "h",
-        baseContent: "o", headContent: "n", machine: "m",
-      });
+      storage.setNoteState(q.id, "resolved");
       expect(storage.listNotes("acme/atlas", 7)[0]).toMatchObject({
         state: "resolved", commitRef: "abc1234", summary: "Dropped the retry",
       });
       expect(storage.markNoteAddressed(q.id, { commitRef: null, summary: null })).toBeNull();
     });
 
-    it("re-checking a file resolves its addressed notes and leaves open ones alone", () => {
+    it("checking a file preserves addressed and open notes", () => {
       const answered = storage.addNote("acme/atlas", 7, { path: "a.rb", line: null, text: "answered", headSha: null, sourceContext: null });
       const unanswered = storage.addNote("acme/atlas", 7, { path: "a.rb", line: null, text: "still open", headSha: null, sourceContext: null });
       const elsewhere = storage.addNote("acme/atlas", 7, { path: "b.rb", line: null, text: "other file", headSha: null, sourceContext: null });
@@ -225,9 +219,8 @@ describe("storage", () => {
       });
 
       const byId = new Map(storage.listNotes("acme/atlas", 7).map((q) => [q.id, q.state]));
-      expect(byId.get(answered.id)).toBe("resolved");
+      expect(byId.get(answered.id)).toBe("addressed");
       expect(byId.get(unanswered.id)).toBe("open");
-      // A different file's checkoff must not resolve anything here.
       expect(byId.get(elsewhere.id)).toBe("addressed");
     });
 

@@ -160,10 +160,7 @@ describe("MCP endpoint", () => {
     const resolved = storage.addNote("acme/atlas", 7, { path: "a.rb", line: null, text: "handled", headSha: null, sourceContext: null });
     storage.markNoteInProgress(resolved.id, { note: null });
     storage.markNoteAddressed(resolved.id, { commitRef: "abc1234", summary: "Dropped the retry" });
-    storage.putFileState("acme/atlas", 7, {
-      checked: true, path: "a.rb", baseHash: "base", headHash: "head",
-      baseContent: "before", headContent: "after", machine: "studio",
-    });
+    storage.setNoteState(resolved.id, "resolved");
 
     const client = await connect();
     const openOnly = JSON.parse(textOf((await client.callTool({
@@ -283,10 +280,7 @@ describe("MCP endpoint", () => {
   it("distinguishes missing and resolved notes when addressing fails", async () => {
     const resolved = storage.addNote("acme/atlas", 7, { path: "resolved.rb", line: null, text: "Resolve me", headSha: null, sourceContext: null });
     storage.markNoteAddressed(resolved.id, { commitRef: null, summary: "Done" });
-    storage.putFileState("acme/atlas", 7, {
-      checked: true, path: "resolved.rb", baseHash: "b", headHash: "h",
-      baseContent: "old", headContent: "new", machine: "test",
-    });
+    storage.setNoteState(resolved.id, "resolved");
 
     const client = await connect();
     for (const [id, message] of [

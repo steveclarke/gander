@@ -16,7 +16,7 @@ beforeEach(() => {
 });
 afterEach(async () => { await server.close(); storage.close(); rmSync(dir, { recursive: true, force: true }); });
 
-it("applies ordered repeated paths, retains snapshots and resolves only addressed notes", async () => {
+it("applies ordered repeated paths, retains snapshots and preserves note states", async () => {
   const notes = ["open", "active", "done"].map((text) => storage.addNote("acme/atlas", 1, { path: "a.ts", line: null, text, headSha: null, sourceContext: null }));
   storage.markNoteInProgress(notes[1]!.id, { note: "Working" });
   storage.markNoteAddressed(notes[2]!.id, { summary: "Fixed", commitRef: null });
@@ -25,7 +25,7 @@ it("applies ordered repeated paths, retains snapshots and resolves only addresse
   expect(response.json().map((file: { path: string; checked: boolean }) => [file.path, file.checked])).toEqual([["a.ts", true], ["a.ts", false], ["b.ts", true]]);
   expect(storage.getReview("acme/atlas", 1).files.map((file) => file.checked)).toEqual([false, true]);
   expect(storage.getSnapshot("acme/atlas", 1, "a.ts")).toEqual({ baseContent: "before", headContent: "after" });
-  expect(storage.listNotes("acme/atlas", 1).map((note) => note.state)).toEqual(["open", "in_progress", "resolved"]);
+  expect(storage.listNotes("acme/atlas", 1).map((note) => note.state)).toEqual(["open", "in_progress", "addressed"]);
 });
 
 it.each([[], [checked("a.ts"), { path: "b.ts", checked: true }], Array.from({ length: 501 }, (_, i) => checked(`${i}.ts`))].map((files) => ({ files })))("validates the entire batch before writing", async ({ files }) => {
@@ -34,7 +34,7 @@ it.each([[], [checked("a.ts"), { path: "b.ts", checked: true }], Array.from({ le
   expect(storage.getReview("acme/atlas", 1).files).toEqual([]);
 });
 
-it("rolls back snapshots and note resolution when a later SQL write fails", async () => {
+it("rolls back snapshots when a later SQL write fails", async () => {
   const note = storage.addNote("acme/atlas", 1, { path: "a.ts", line: null, text: "Fix", headSha: null, sourceContext: null });
   storage.markNoteAddressed(note.id, { summary: "Done", commitRef: null });
   const db = new Database(join(dir, "review.db"));

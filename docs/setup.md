@@ -164,8 +164,7 @@ address them". A note moves through four states:
 1. **open**: the reviewer wrote it.
 2. **in progress**: an agent has started on it, or is waiting on the reviewer.
 3. **addressed**: the agent recorded what it did, with a commit when code changed.
-4. **resolved**: the reviewer accepted it. Re-checking the file in Gander
-   resolves its addressed notes.
+4. **resolved**: the reviewer accepted it. Select Resolved in the note’s status menu.
 
 ## When something goes wrong
 

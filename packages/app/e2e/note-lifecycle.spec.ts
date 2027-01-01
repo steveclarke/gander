@@ -77,7 +77,8 @@ test("carries a reviewer note through MCP addressing and reviewer resolution", a
 
     await app.page.getByRole("button", { name: "Mark reviewed" }).click();
     await review.fetchOrigin();
-    await expect(app.page.getByText("No notes have this status.")).toBeVisible();
+    await expect(note.getByRole("combobox", { name: "Status for note" })).toHaveValue("addressed");
+    await note.getByRole("combobox", { name: "Status for note" }).selectOption("resolved");
     await noteFilter.selectOption("resolved");
     await expect(note.getByRole("combobox", { name: "Status for note" })).toHaveValue("resolved");
 

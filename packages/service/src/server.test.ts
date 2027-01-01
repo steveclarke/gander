@@ -126,10 +126,7 @@ describe("service API", () => {
       const note = storage.addNote("acme/atlas", 7, { path: "a.rb", line: null, text: "Why?", headSha: null, sourceContext: null });
       storage.markNoteInProgress(note.id, { note: null });
       storage.markNoteAddressed(note.id, { commitRef: "abc1234", summary: "Dropped the retry" });
-      storage.putFileState("acme/atlas", 7, {
-        checked: true, path: "a.rb", baseHash: "base", headHash: "head",
-        baseContent: "before", headContent: "after", machine: "studio",
-      });
+      storage.setNoteState(note.id, "resolved");
 
       const listed = await server.inject({ method: "GET", url, headers: AUTH });
       expect(listed.json()).toEqual([
