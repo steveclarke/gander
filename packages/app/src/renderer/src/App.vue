@@ -45,7 +45,7 @@ import TopBar from "./components/TopBar.vue";
 // The review and the checkout beside it are two open things, so each has its own store:
 // looking something up in Explorer never closes the review.
 const store = createStore(api);
-const local = createStore({ ...api, listPrs: async () => [] });
+const local = createStore(api);
 const editorSettings = createEditorSettingsStore(api, api.initialWindowState.colorTheme);
 const { level: zoomLevel, change: changeZoom } = useWindowZoom(api);
 const integratedTitleBar = api.initialWindowState.windowStyle === "integrated-titlebar";
@@ -410,7 +410,7 @@ function selectQuickFile(path: string): void {
 let localOpening: Promise<void> | null = null;
 async function openCheckout(repoId: string): Promise<void> {
   await local.selectRepo(repoId);
-  if (local.targetWorktreePath) await local.openLocal(local.targetWorktreePath);
+  if (local.targetRepoId === repoId && local.targetWorktreePath) await local.openLocal(local.targetWorktreePath);
 }
 async function chooseRepo(expectedRepoId?: string): Promise<void> {
   if (!await local.chooseLocalRepo(expectedRepoId)) return;
@@ -427,28 +427,36 @@ async function confirmRemoveRepo(): Promise<void> {
   void readInbox("force");
 }
 function ensureLocal(): void {
-  if (local.localView || localOpening) return;
+  if (local.targetRepoId || localOpening) return;
   localOpening = (async () => {
     if (!local.repos.length) await local.loadRepos();
     const wanted = local.repos.find(repo => repo.repoId === store.currentRepoId) ?? local.repos[0];
     if (wanted) await openCheckout(wanted.repoId);
   })().finally(() => { localOpening = null; });
 }
-function openProjects(at: { x: number; y: number }, keyboard: boolean): void {
+async function openProjects(at: { x: number; y: number }, keyboard: boolean): Promise<void> {
   const current = local.targetRepoId;
   const items: MenuItem[] = local.repos.map(repo => ({ kind: "item", label: shortRepo(repo.repoId), checked: repo.repoId === current, run: () => { if (repo.repoId !== current) { reading.value = "review"; void openCheckout(repo.repoId); } } }));
-  if (local.worktrees.length) {
-    items.push({ kind: "separator" });
-    for (const tree of local.worktrees) {
-      items.push({ kind: "item", label: tree.branch ?? tree.headSha.slice(0, 8), checked: tree.path === local.targetWorktreePath, run: () => { void local.openLocal(tree.path); } });
-      for (const row of rows.value.filter(row => row.repoId === current && tree.branch !== null && row.pr.headRef === tree.branch && row.reason !== "Merged" && row.reason !== "Closed")) {
-        items.push({ kind: "item", label: `#${row.prNumber} ${row.pr.title}`, hint: tree.branch ?? "", run: () => { void openReview(row); } });
-      }
-    }
-  }
   items.push({ kind: "separator" }, { kind: "item", label: "Open Repository…", run: () => { void chooseRepo(); } });
   if (current) items.push({ kind: "item", label: "Locate Checkout…", run: () => { void chooseRepo(current); } }, { kind: "item", label: "Remove Repository…", run: () => { repoPendingRemoval.value = current; } });
-  menu.value = { items, at, keyboard, label: "Projects" };
+  const opened = { items, at, keyboard, label: "Projects" };
+  menu.value = current ? { ...opened, items: [...items, { kind: "separator" }, { kind: "item", label: "Finding checkouts…", disabled: true, run: () => {} }] } : opened;
+  const pending = menu.value;
+  if (!current) return;
+  const checkouts: MenuItem[] = [];
+  try {
+    const worktrees = await api.listWorktrees(current);
+    for (const tree of worktrees) {
+      checkouts.push({ kind: "item", label: tree.branch ?? tree.headSha.slice(0, 8), checked: tree.path === local.targetWorktreePath, run: () => { void local.openLocal(tree.path); } });
+      for (const row of rows.value.filter(row => row.repoId === current && tree.branch !== null && row.pr.headRef === tree.branch && row.reason !== "Merged" && row.reason !== "Closed")) {
+        checkouts.push({ kind: "item", label: `#${row.prNumber} ${row.pr.title}`, hint: tree.branch ?? "", run: () => { void openReview(row); } });
+      }
+    }
+    if (!worktrees.length) checkouts.push({ kind: "item", label: "No checkouts found", disabled: true, run: () => {} });
+  } catch (error) {
+    checkouts.push({ kind: "item", label: "Git could not list the checkouts", title: readable((error as Error).message), disabled: true, run: () => {} });
+  }
+  if (menu.value === pending && local.targetRepoId === current) menu.value = { ...opened, items: [...items, { kind: "separator" }, ...checkouts] };
 }
 
 // ---- Panels ----------------------------------------------------------------------------
@@ -649,8 +657,8 @@ onBeforeUnmount(() => stops.forEach(stop => stop()));
       <section class="editor-area" aria-label="Editor">
         <SettingsPane v-if="settingsOpen" :store="editorSettings" :initial-category="settingsCategory" @connected="onConnected" @close="settingsOpen = false" />
         <template v-if="reading === 'review'">
-          <ReviewEditor v-if="reviewOpen || store.view" v-show="store.view" ref="editor" v-model:drawer-open="drawerOpen" :store="store" :editor-settings="editorSettings.settings.editor" :note-draft="noteDraft" :note-focus-request="noteFocusRequest" @add-note="openNote" />
-          <EmptyEditor v-if="!store.view" :opening="reviewOpen || reopening !== null" />
+          <ReviewEditor v-if="store.view" ref="editor" v-model:drawer-open="drawerOpen" :store="store" :editor-settings="editorSettings.settings.editor" :note-draft="noteDraft" :note-focus-request="noteFocusRequest" @add-note="openNote" />
+          <EmptyEditor v-else :opening="reviewOpen || reopening !== null" />
           <FinishBar v-if="store.view" :done="store.progress().done" :total="store.progress().total" :notes-left="answersLeft" :finished="finished" :can-reopen="canReopen" :blocked="blocked" :working="working" :attention="attention" :next="nextRow && { title: nextRow.pr.title, where: nameOf(nextRow) }" @next="finish('next')" @list="finish('list')" @reopen="reopenFinished" />
         </template>
         <template v-else>

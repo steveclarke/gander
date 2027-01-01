@@ -64,12 +64,6 @@ Options, not defects — for the maintainer to weigh.
   adding once dogfooding demands it: an explicit "work on this one next" / "I finished
   a pass, go triage", not push infrastructure. Deliberately bounded against the wake
   bridges and reply threads that were built and abandoned.
-- **`addressed` notes are invisible until you open the PR that holds them.** The
-  lifecycle assumes the reviewer returns to resolve, but `PrListItem` carries
-  `reviewProgress` and no note counts, so an agent finishing work produces no signal in
-  the PR list or across repositories. Agents got a pull mechanism; the reviewer got
-  nothing. The obvious fix is a badge, and badges lean toward the notification model
-  that was deliberately walked back — worth thinking about before building.
 - **Vanished-PR archive is spec drift, not a feature gap.** The design spec commits to
   it under error handling; there is no code, and `fetchHead` in `review.ts` simply
   throws `PR #N not open`. Either implement it or amend the spec — right now the spec

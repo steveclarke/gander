@@ -816,7 +816,6 @@ it.each([
   const inbox = new Inbox({ ...deps, open: (key, revision, prepared, summary, _viewer, siblings) => reviewer.openVerifiedPr(key.repoId, key.prNumber, revision, prepared, summary, siblings) });
   await inbox.refresh();
   await new Promise(resolve => setTimeout(resolve, 50));
-  await reviewer.listPrsWithProgress(repo.repoId);
   github.updatePullRequest(repo.repoId, { ...pr, stack: after });
   const view = await inbox.openPr({ repoId: repo.repoId, prNumber: 1 });
   expect(view.pr.stack).toEqual(after ?? null);

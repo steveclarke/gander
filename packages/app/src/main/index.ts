@@ -295,6 +295,7 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
         return;
       }
       if (update.view) localViews.set(senderId, update.view);
+      else if (update.missing) closeLocalView(senderId);
       event.sender.send("gander:localViewChanged", update);
     }, view);
     if (worktreeOpenGenerations.get(senderId) !== generation) {
@@ -332,7 +333,6 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     nextOpenGeneration(event.sender.id, worktreeOpenGenerations);
     closeLocalView(event.sender.id);
   });
-  ipcMain.handle("gander:listPrs", async (_e, repoId: string) => (await withReviewSession(routing, repoId, (reviewer) => reviewer.listPrsWithProgress(repoId))).result);
   ipcMain.handle("gander:serviceStatus", async (_e, repoId?: string) => {
     const session = routing(repoId);
     const [status, claimLost] = await Promise.all([
@@ -618,7 +618,7 @@ async function createWindow(cfg: GanderConfig): Promise<void> {
     webPreferences: {
       preload: join(import.meta.dirname, "../preload/index.mjs"),
       sandbox: false,
-      additionalArguments: [...appearance.preloadArguments, ...(process.env.GANDER_E2E === "1" && process.env.GANDER_E2E_TIMING ? [`--gander-e2e-process-start=${Math.round(Date.now() - process.uptime() * 1000)}`] : [])],
+      additionalArguments: [...appearance.preloadArguments, ...((hidden || process.env.GANDER_E2E_HEADFUL === "1") && process.env.GANDER_E2E_TIMING ? [`--gander-e2e-process-start=${Math.round(Date.now() - process.uptime() * 1000)}`] : [])],
     },
   });
   // On macOS the web content paints beneath the traffic lights. Reveal only the themed

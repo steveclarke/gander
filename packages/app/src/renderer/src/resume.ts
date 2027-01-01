@@ -22,7 +22,14 @@ let open: OpenReview | null = null;
 let reading: Reading = "diff";
 try {
   const saved = JSON.parse(localStorage.getItem(KEY) ?? "null") as { paths: [string, string][]; spots: [string, Spot][]; open?: OpenReview | null; reading?: Reading } | null;
-  if (saved) { paths = new Map(saved.paths); spots = new Map(saved.spots); open = saved.open ?? null; reading = saved.reading ?? "diff"; }
+  if (saved) {
+    paths = new Map(saved.paths);
+    spots = new Map(saved.spots);
+    open = saved.open ?? null;
+    // Since belongs to the current reading session; a reopened window starts
+    // with the ordinary diff unless the reader was viewing the full file.
+    reading = saved.reading === "full" ? "full" : "diff";
+  }
 } catch { /* A fresh start is the right answer to an unreadable record. */ }
 
 let timer: ReturnType<typeof setTimeout> | undefined;

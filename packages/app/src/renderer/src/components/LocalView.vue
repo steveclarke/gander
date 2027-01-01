@@ -57,7 +57,8 @@ function openProjects(event: MouseEvent): void {
     </PanelHead>
     <button type="button" class="project" aria-haspopup="menu" title="Show another project" @click="openProjects"><FolderGit2 :size="14" /><strong>{{ store.targetRepoId ? shortRepo(store.targetRepoId) : 'Open Repository…' }}</strong><span>{{ branch }}</span><ChevronDown :size="13" /></button>
     <div ref="root" class="files" data-own-keys @keydown="onArrows" @click.capture="onUse" @keydown.capture="onUse">
-      <template v-if="mode === 'explorer'"><LocalFileTree :store="store" :entries="store.localFiles" :icon-theme="iconTheme" :typography="typography" /><OverlayScroll /></template>
+      <p v-if="!store.localView && store.targetRepoId && !store.busy" class="note">{{ store.targetWorktreePath ? "This checkout is no longer available." : "No checkout is available." }} Choose another checkout from Projects.</p>
+      <template v-else-if="mode === 'explorer'"><LocalFileTree :store="store" :entries="store.localFiles" :icon-theme="iconTheme" :typography="typography" /><OverlayScroll /></template>
       <template v-else-if="changed"><FileTree :store="store" :files="store.localView?.files ?? []" :icon-theme="iconTheme" :typography="typography" /><OverlayScroll /></template>
       <p v-else-if="store.localView" class="note">Nothing differs from {{ store.localView.defaultBranch ?? "the main branch" }}.</p>
     </div>

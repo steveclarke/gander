@@ -11,9 +11,10 @@ export class WorkbenchDriver {
   }
 
   async selectWorktree(branch: string): Promise<void> {
-    // Explorer becomes available once startup has loaded the repository's worktrees.
+    // The project menu discovers worktrees after opening.
     await this.openExplorer();
     const trigger = this.page.locator('.local-view[aria-label="Explorer"] .project');
+    await expect(trigger).not.toContainText("Open Repository");
     await trigger.click();
     await this.page.getByRole("menuitemradio", { name: branch, exact: true }).click();
     await expect(trigger).toContainText(branch);

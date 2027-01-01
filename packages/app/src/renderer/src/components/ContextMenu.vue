@@ -2,7 +2,7 @@
 import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { Check } from "@lucide/vue";
 
-export type MenuItem = { kind: "separator" } | { kind: "item"; label: string; checked?: boolean; hint?: string; disabled?: boolean; run(): void };
+export type MenuItem = { kind: "separator" } | { kind: "item"; label: string; checked?: boolean; hint?: string; title?: string; disabled?: boolean; run(): void };
 const props = defineProps<{ items: MenuItem[]; at: { x: number; y: number }; label: string; keyboard: boolean }>();
 const emit = defineEmits<{ close: [] }>();
 const root = ref<HTMLElement | null>(null);
@@ -39,10 +39,10 @@ onBeforeUnmount(() => { window.removeEventListener("pointerdown", onOutside, tru
 </script>
 
 <template>
-  <div ref="root" class="context-menu" role="menu" :aria-label="label" tabindex="-1" data-own-keys data-app-typing="true" :style="{ left: `${place.left}px`, top: `${place.top}px` }" @keydown="onKey" @contextmenu.prevent>
+  <div ref="root" class="context-menu" role="menu" :aria-label="label" tabindex="-1" data-own-keys data-app-typing="true" :style="{ left: `${place.left}px`, top: `${place.top}px`, maxHeight: label === 'Projects' ? `calc(100vh - ${place.top + 4}px)` : 'calc(100vh - 8px)' }" @keydown="onKey" @contextmenu.prevent>
     <template v-for="(item, index) in items" :key="index">
       <div v-if="item.kind === 'separator'" class="separator" role="separator" />
-      <button v-else type="button" :role="item.checked === undefined ? 'menuitem' : 'menuitemradio'" :aria-checked="item.checked" :disabled="item.disabled" tabindex="-1" @pointerenter="($event.currentTarget as HTMLElement).focus()" @click="choose(item)">
+      <button v-else type="button" :role="item.checked === undefined ? 'menuitem' : 'menuitemradio'" :aria-checked="item.checked" :disabled="item.disabled" :title="item.title" tabindex="-1" @pointerenter="($event.currentTarget as HTMLElement).focus()" @click="choose(item)">
         <Check v-if="item.checked" :size="14" class="mark" /><span v-else class="mark" />
         <span>{{ item.label }}</span><span class="hint">{{ item.hint }}</span>
       </button>
@@ -51,7 +51,7 @@ onBeforeUnmount(() => { window.removeEventListener("pointerdown", onOutside, tru
 </template>
 
 <style scoped>
-.context-menu { position: fixed; z-index: 60; min-width: 236px; padding: 4px; border: 1px solid var(--workbench-border); border-radius: 5px; background: var(--elevated-background); color: var(--workbench-foreground); box-shadow: 0 2px 8px var(--workbench-shadow); font-size: 13px; outline: 0; user-select: none; }
+.context-menu { position: fixed; z-index: 60; min-width: 236px; padding: 4px; border: 1px solid var(--workbench-border); border-radius: 5px; background: var(--elevated-background); color: var(--workbench-foreground); box-shadow: 0 2px 8px var(--workbench-shadow); font-size: 13px; outline: 0; user-select: none; overflow-y: auto; }
 button { width: 100%; height: 26px; display: grid; grid-template-columns: 22px 1fr auto; align-items: center; padding: 0 12px 0 4px; border: 0; border-radius: 3px; background: none; color: inherit; font: inherit; text-align: left; cursor: default; }
 button:focus { outline: 0; background: var(--accent); color: var(--accent-foreground); }
 button:disabled { opacity: .45; }

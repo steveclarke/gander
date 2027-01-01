@@ -1,9 +1,10 @@
+import { existsSync } from "node:fs";
 import type { LocalFileEntry, LocalView } from "@gander/shared";
 import type { GitEngine } from "./git.js";
 
 export type LocalViewUpdate =
   | { path: string; view: LocalView; error: null }
-  | { path: string; view: null; error: string };
+  | { path: string; view: null; error: string; missing?: true };
 
 export interface LocalViewWatcher {
   close(): void;
@@ -53,6 +54,7 @@ export async function watchLocalView(
       // Root enumeration is cheap and bounded; expanded directories are refreshed by the
       // renderer when this derived view changes and by its slower focus/poll refresh.
       if (++explorerTick % 4 === 0) explorerFiles = await git.listLocalFiles(worktreePath);
+      if (closed) return;
       const next = identity(view, explorerFiles);
       if (next !== previous || previousError !== null) {
         previous = next;
@@ -60,6 +62,11 @@ export async function watchLocalView(
         onUpdate({ path: worktreePath, view, error: null });
       }
     } catch (err) {
+      if (closed) return;
+      if (!existsSync(worktreePath)) {
+        onUpdate({ path: worktreePath, view: null, error: "This checkout is gone. Choose another checkout from Projects.", missing: true });
+        return;
+      }
       const error = (err as Error).message;
       if (error !== previousError) {
         previousError = error;

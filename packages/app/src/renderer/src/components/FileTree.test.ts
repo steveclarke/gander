@@ -28,11 +28,6 @@ function fakeStore(view: PrView): { store: Store; calls: Calls } {
   const calls: Calls = { setChecked: [], setCheckedMany: [] };
   const store: Store = reactive({
     repos: [],
-    prs: [],
-    prsLoading: false,
-    prsSourceGeneration: 0,
-    prsError: null,
-    worktrees: [],
     currentRepoId: "acme/atlas",
     targetRepoId: "acme/atlas",
     targetWorktreePath: null,
@@ -74,7 +69,6 @@ function fakeStore(view: PrView): { store: Store; calls: Calls } {
     async reloadReviewServer() {},
     async refresh() {},
     async fetchNow() {},
-    async refreshPrs() {},
     async reviewedSnapshot() { return null; },
     async imagePreview() { return null; },
     async captureNoteDraft() { return null; },

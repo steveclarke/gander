@@ -454,7 +454,7 @@ export function createGitEngine(clonesRoot: string): GitEngine {
     },
 
     async listWorktrees(repoDir) {
-      return parseWorktrees(await git(repoDir, ["worktree", "list", "--porcelain", "-z"]));
+      return parseWorktrees(await git(repoDir, ["worktree", "list", "--porcelain", "-z"])).filter(worktree => existsSync(worktree.path));
     },
 
     async localView(worktreeDir) {

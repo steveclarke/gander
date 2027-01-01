@@ -20,9 +20,9 @@ const props = defineProps<{ store: Store; editorSettings: EditorSettings }>();
 const emit = defineEmits<{ addNote: [target: NoteTarget] }>();
 
 const host = ref<HTMLElement | null>(null);
-// Changed since reviewing is offered only on some files, so it is not where a window reopens.
-const view = ref<Reading>(!props.store.isLocal() && lastReading() === "full" ? "full" : "diff");
-watch(view, how => { if (!props.store.isLocal()) rememberReading(how); });
+// A newly mounted review editor keeps the current session's reading mode.
+const view = ref<Reading>(props.store.view ? lastReading() : "diff");
+watch(view, how => { if (props.store.view) rememberReading(how); });
 
 // The file as it stood when the reviewer last checked it. Fetched lazily — it costs a
 // round trip to the service and only the delta tab needs it.
@@ -234,7 +234,7 @@ function render(): void {
   const file = current.value;
   if (!file || isBinary.value) return; // no `host` element in the DOM for a binary file — see template
   if (!host.value || (view.value === "since" && snapshotFor.value !== snapshotKey.value)) return;
-  if ((window as unknown as { ganderTraceFinish?: boolean }).ganderTraceFinish) console.log("FINISH_TRACE", JSON.stringify({ at: Date.now(), stage: "renderer.render", key: `${props.store.currentRepoId}#${props.store.view?.pr.number}`, path: file.path }));
+  if ((window as unknown as { ganderTraceFinish?: boolean }).ganderTraceFinish) console.log("FINISH_TRACE", JSON.stringify({ at: Date.now(), stage: "renderer.render", key: `${props.store.currentRepoId}#${props.store.view?.pr.number}`, path: file.path, width: host.value.clientWidth, height: host.value.clientHeight, visibility: document.visibilityState }));
   renderedPath = file.path;
   renderedContext = contextKey.value;
   const lang = languageForPath(file.path);
@@ -262,6 +262,7 @@ function render(): void {
       diff.getOriginalEditor().render();
       diff.getModifiedEditor().render();
       surface.style.opacity = "";
+      if ((window as unknown as { ganderTraceFinish?: boolean }).ganderTraceFinish) console.log("FINISH_TRACE", JSON.stringify({ at: Date.now(), stage: "renderer.uncover", width: surface.clientWidth, height: surface.clientHeight }));
     };
     // If the worker never answers, the reader can still see the file.
     const fallback = setTimeout(uncover, 400);
@@ -318,6 +319,7 @@ function render(): void {
     const ready = diff.onDidUpdateDiff(() => {
       if (!diff.getLineChanges()) return;
       ready.dispose();
+      if ((window as unknown as { ganderTraceFinish?: boolean }).ganderTraceFinish) console.log("FINISH_TRACE", JSON.stringify({ at: Date.now(), stage: "renderer.diff-ready", width: surface.clientWidth, height: surface.clientHeight }));
       // Monaco's diff listeners finish folding and positioning in this turn. Draw
       // both sides immediately, including when a background window has no frames.
       queueMicrotask(uncover);
@@ -388,7 +390,7 @@ watch([snapshotKey, view, () => props.store.openingPrNumber, () => props.store.v
 // than leave the reader on an empty tab after switching files.
 watch([canShowDelta, () => props.store.openingPrNumber, () => props.store.view?.serviceStateFresh], ([can, opening, fresh]) => {
   if (!can && props.store.view && opening === null && fresh !== false && view.value === "since") view.value = "diff";
-});
+}, { immediate: true });
 
 watch([imageKey, () => !props.store.isLocal() && (props.store.openingPrNumber !== null || (props.store.inboxPreview !== null && props.store.view?.serviceStateFresh === false))], async ([key, opening]) => {
   const request = ++imageRequest;

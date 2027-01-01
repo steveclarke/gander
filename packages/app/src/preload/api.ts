@@ -67,7 +67,6 @@ export function createGanderApi(
     chooseLocalRepo: (expectedRepoId) => call("chooseLocalRepo", expectedRepoId),
     removeRepo: (repoId) => call("removeRepo", repoId),
     listWorktrees: (repoId) => call("listWorktrees", repoId),
-    listPrs: (repoId) => call("listPrs", repoId),
     inboxSnapshot: () => call("inboxSnapshot"),
     refreshInbox: (kind) => call("refreshInbox", kind),
     openInboxPr: (key, scope, previewId) => call("openInboxPr", key, scope, previewId),

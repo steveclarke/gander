@@ -67,6 +67,39 @@ async function insideAction(page: Page, kind: "click" | "finish", key: string, p
   return result!;
 }
 
+async function traceFirstPreparedClick(page: Page): Promise<void> {
+  page.on("console", message => { if (message.text().startsWith("FINISH_TRACE")) console.log(message.text()); });
+  await page.evaluate(() => {
+    const browserWindow: Window = window;
+    const tracing = window as unknown as { ganderTraceFinish: boolean; stopPreparedTrace: () => void };
+    const timeout = browserWindow.setTimeout.bind(browserWindow);
+    const frame = browserWindow.requestAnimationFrame.bind(browserWindow);
+    tracing.ganderTraceFinish = true;
+    browserWindow.setTimeout = (callback: TimerHandler, delay?: number, ...args: unknown[]) => {
+      if (typeof callback !== "function" || (delay ?? 0) > 250) return timeout(callback, delay, ...args);
+      const start = performance.now(), stack = new Error().stack;
+      return timeout((...values: unknown[]) => {
+        const elapsed = performance.now() - start;
+        if (elapsed > 250) console.log("FINISH_TRACE", JSON.stringify({ at: Date.now(), stage: "renderer.timer-wait", elapsed, delay, stack }));
+        callback(...values);
+      }, delay, ...args);
+    };
+    browserWindow.requestAnimationFrame = callback => {
+      const start = performance.now(), stack = new Error().stack;
+      return frame(time => {
+        const elapsed = performance.now() - start;
+        if (elapsed > 200) console.log("FINISH_TRACE", JSON.stringify({ at: Date.now(), stage: "renderer.frame-wait", elapsed, stack }));
+        callback(time);
+      });
+    };
+    tracing.stopPreparedTrace = () => {
+      tracing.ganderTraceFinish = false;
+      browserWindow.setTimeout = timeout;
+      browserWindow.requestAnimationFrame = frame;
+    };
+  });
+}
+
 test("real network inbox launch, prepared clicks, revisits and Finish", async ({ world }, testInfo) => {
   test.setTimeout(600_000);
   const titles: string[] = [];
@@ -104,6 +137,8 @@ test("real network inbox launch, prepared clicks, revisits and Finish", async ({
     await new ReviewDriver(page).workbench.openPullRequests();
     const key = JSON.stringify([`example/speed-${index}`, number]);
     const row = page.locator(`.pull-row[data-inbox-key='${key}']`);
+    const traceClick = timings === files && files.length === 0;
+    if (traceClick) await traceFirstPreparedClick(page);
     started = Date.now();
     trace("speed.click.start", { index, number });
     await row.click();
@@ -113,6 +148,7 @@ test("real network inbox launch, prepared clicks, revisits and Finish", async ({
     await expect.poll(() => page.getByRole("button", { name: "Add note (N)" }).isEnabled(), { intervals: [10, 20, 50], timeout: 30_000 }).toBe(true);
     const outsideUnlock = Date.now() - started;
     const timing = await insideAction(page, "click", key, true, true);
+    if (traceClick) await page.evaluate(() => (window as unknown as { stopPreparedTrace: () => void }).stopPreparedTrace());
     timings.push(timing.firstChange!);
     unlocks.push(timing.unlock!);
     if (timings === files) { outside.files.push(outsidePaint); outside.unlock.push(outsideUnlock); }

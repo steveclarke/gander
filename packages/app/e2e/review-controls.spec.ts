@@ -14,7 +14,15 @@ test("a computed diff is uncovered in the same turn as its changed lines", async
   const review = new ReviewDriver(page);
   await review.open(first.title);
   await review.workbench.openPullRequests();
+  const renders: Array<{ width: number; height: number }> = [];
+  page.on("console", message => {
+    const line = message.text();
+    if (!line.startsWith("FINISH_TRACE ")) return;
+    const event = JSON.parse(line.slice("FINISH_TRACE ".length));
+    if (event.stage === "renderer.render") renders.push(event);
+  });
   await page.evaluate(() => {
+    (window as unknown as { ganderTraceFinish: boolean }).ganderTraceFinish = true;
     const result = new Promise<string>(resolve => {
       const observer = new MutationObserver(() => {
         const editor = document.querySelector<HTMLElement>(".editor:has(.monaco-diff-editor)");
@@ -28,6 +36,11 @@ test("a computed diff is uncovered in the same turn as its changed lines", async
   });
   await review.pullRequest(second.title).click();
   expect(await page.evaluate(() => (window as unknown as { diffPaint: Promise<string> }).diffPaint)).not.toBe("0");
+  expect(renders.length).toBeGreaterThan(0);
+  for (const render of renders) {
+    expect(render.width).toBeGreaterThan(0);
+    expect(render.height).toBeGreaterThan(0);
+  }
 });
 
 test("the file remains readable if the diff worker never answers", async ({ world }) => {

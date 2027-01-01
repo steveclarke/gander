@@ -9,7 +9,7 @@ import { buildServer } from "../../../service/src/server.js";
 import { openStorage, type Storage } from "../../../service/src/storage.js";
 import { makeFixtureRepo, type FixtureRepo } from "./fixtures.js";
 import { createGitEngine, type GitEngine } from "./git.js";
-import { createServiceClient, ServiceConnectionError } from "./service-client.js";
+import { createServiceClient } from "./service-client.js";
 import { STALE_SERVICE_DATA_WRITE_ERROR } from "../service-errors.js";
 import { createReviewer as createRealReviewer, type Reviewer, type ReviewerDeps } from "./review.js";
 
@@ -81,7 +81,7 @@ describe("review pipeline", () => {
       getPr: async () => ({ pr }),
       enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "first-machine",
     });
-    await stacked.listPrsWithProgress(repo);
+    await stacked.openPr(repo, pr.number);
     await advanceReviewedFile();
     listedSibling = { ...sibling, headSha: (await currentPr(fixture)).headSha };
     await service.setPrContext(repo, sibling.number, {
@@ -159,7 +159,7 @@ describe("review pipeline", () => {
     expect(storage.listNotes(repo, 1)).toEqual([]);
   });
 
-  it("opens the review and lists progress when remote ref verification fails", async () => {
+  it("opens the review without mutating saved state when remote ref verification fails", async () => {
     const repo = "acme/atlas";
     await reviewer.openPr(repo, 1);
     await reviewer.setChecked(repo, 1, "a.rb", true);
@@ -189,12 +189,7 @@ describe("review pipeline", () => {
 
     expect((await failing.openPr(repo, 1)).files[0]).toMatchObject({ checked: false, changedSince: true });
     expect(checks).toHaveLength(1);
-    const progress = await failing.listPrsWithProgress(repo);
-    expect(progress.map((item) => item.reviewProgress)).toEqual([{ done: 0, total: 2 }, { done: 0, total: 2 }]);
-    expect(checks).toEqual([
-      ["refs/pull/1/head", "refs/heads/main"],
-      ["refs/pull/1/head", "refs/heads/main", "refs/pull/2/head"],
-    ]);
+    expect(checks).toEqual([["refs/pull/1/head", "refs/heads/main"]]);
     expect(storage.getReview(repo, 1).files[0]).toEqual(old);
     expect(storage.getReview(repo, 2).files[0]?.checked).toBe(true);
   });
@@ -227,7 +222,7 @@ describe("review pipeline", () => {
     expect(storage.getReview(repo, 1).files[0]?.headHash).toBe(view.files[0]!.headHash);
   });
 
-  it("preserves a checkoff saved by another client during the PR list fetch", async () => {
+  it("preserves a checkoff saved by another client during the review fetch", async () => {
     const repo = "acme/atlas";
     await reviewer.openPr(repo, 1);
     await reviewer.setChecked(repo, 1, "a.rb", true);
@@ -247,22 +242,22 @@ describe("review pipeline", () => {
     const summaries = createReviewer({
       git: {
         ...git,
-        async fetchPrs(clone, prs) {
+        async fetchPr(clone, prNumber, baseRef, known) {
           await other.openPr(repo, 1);
           await other.setChecked(repo, 1, "a.rb", true);
-          await git.fetchPrs(clone, prs);
+          await git.fetchPr(clone, prNumber, baseRef, known);
         },
       },
       service: service(), listPrs: async () => [await currentPr(fixture)],
       enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "test-machine",
     });
 
-    const listed = await summaries.listPrsWithProgress(repo);
+    const view = await summaries.openPr(repo, 1);
     expect(storage.getReview(repo, 1).files[0]).toMatchObject({ checked: true, machine: "other-machine" });
-    expect(listed[0]?.reviewProgress).toEqual({ done: 1, total: 2 });
+    expect(view.files.filter(file => file.checked)).toHaveLength(1);
   });
 
-  it.each([SERVICE_VERSION, "0.11.0"])("protects checkoffs with a lagging listing on service %s", async (version) => {
+  it.each([SERVICE_VERSION, "0.11.0"])("protects checkoffs when the reviewed content changes on service %s", async (version) => {
     await server.close();
     const methods: string[] = [];
     server = buildServer({ storage, token: "t", version });
@@ -294,64 +289,7 @@ describe("review pipeline", () => {
     const newest = storage.getReview(repo, 1).files[0];
     expect(newest).toMatchObject({ checked: true, machine: "test-machine" });
 
-    methods.length = 0;
-    expect((await lagging.listPrsWithProgress(repo))[0]?.reviewProgress).toEqual({ done: 0, total: 2 });
-    expect(methods).toEqual(["GET", "GET"]);
     expect(storage.getReview(repo, 1).files[0]).toEqual(newest);
-  });
-
-  it("derives menu progress from current file content with one batched fetch", async () => {
-    const beforeReview = await reviewer.listPrsWithProgress("acme/atlas");
-    expect(beforeReview[0]?.reviewProgress).toBeNull();
-
-    await reviewer.openPr("acme/atlas", 1);
-    await reviewer.setCheckedMany("acme/atlas", 1, ["a.rb", "b.rb"], true);
-
-    let batchFetches = 0;
-    let individualFetches = 0;
-    const baseEngine = createGitEngine(clonesRoot);
-    const countingEngine: GitEngine = {
-      ...baseEngine,
-      async fetchPr(clone, prNumber, baseRef) {
-        individualFetches += 1;
-        return baseEngine.fetchPr(clone, prNumber, baseRef);
-      },
-      async fetchPrs(clone, prs) {
-        batchFetches += 1;
-        return baseEngine.fetchPrs(clone, prs);
-      },
-    };
-    const summaryService = createServiceClient(() => ({ url: `http://127.0.0.1:${port}`, token: "t" }));
-    const summaries = createReviewer({
-      git: countingEngine,
-      service: summaryService,
-      listPrs: async () => [await currentPr(fixture)],
-      enqueueFilesViewed: () => {},
-      repoUrl: () => fixture.dir,
-      machine: "test-machine",
-    });
-
-    expect((await summaries.listPrsWithProgress("acme/atlas"))[0]?.reviewProgress).toEqual({ done: 2, total: 2 });
-    expect(batchFetches).toBe(1);
-    expect(individualFetches).toBe(0);
-
-    await server.close();
-    await expect(summaries.listPrsWithProgress("acme/atlas")).rejects.toThrow(ServiceConnectionError);
-
-    await fixture.git(["checkout", "feature"]);
-    writeFileSync(join(fixture.dir, "a.rb"), "class A\n  def go; puts 1; end\nend\n");
-    await fixture.git(["add", "-A"]);
-    await fixture.git(["commit", "--amend", "-m", "change reviewed content"]);
-    await fixture.git(["update-ref", "refs/pull/1/head", await fixture.git(["rev-parse", "HEAD"])]);
-    await fixture.git(["checkout", "main"]);
-
-    server = buildServer({ storage, token: "t", version: SERVICE_VERSION });
-    await server.listen({ port, host: "127.0.0.1" });
-
-    expect((await summaries.listPrsWithProgress("acme/atlas"))[0]?.reviewProgress).toEqual({ done: 1, total: 2 });
-    expect(storage.getReview("acme/atlas", 1).files.find((file) => file.path === "a.rb")?.checked).toBe(false);
-    await expect(summaryService.putFileState("acme/atlas", 1, { path: "b.rb", checked: false }))
-      .rejects.toThrow(STALE_SERVICE_DATA_WRITE_ERROR);
   });
 
   it("openPr returns the PR's files with contents and unchecked state", async () => {
@@ -610,7 +548,6 @@ describe("review pipeline", () => {
     expect(loaded.files.find((file) => file.path === "a.rb")!.checked).toBe(false);
 
     await server.close();
-    await expect(reviewer.listPrsWithProgress("acme/atlas")).rejects.toThrow(ServiceConnectionError);
 
     await expect(reviewer.setChecked("acme/atlas", 1, "a.rb", true)).rejects.toThrow(
       /not saved and will not be retried/i,

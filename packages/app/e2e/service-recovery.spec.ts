@@ -231,10 +231,9 @@ test("recovers a renderer that did not observe the shared client's outage", asyn
   // Exercise the same main-process client from outside this renderer's store,
   // as a health poll or list request from another window would.
   await expect(app.page.evaluate(
-    (repoId) => (window as unknown as { gander: GanderApi }).gander.listPrs(repoId),
+    (repoId) => (window as unknown as { gander: GanderApi }).gander.serviceStatus(repoId),
     repository.repoId,
-  ))
-    .rejects.toThrow(/could not reach/i);
+  )).resolves.toMatchObject({ state: "unreachable" });
   await expect(status).toContainText("Service connected");
   world.uncheckFileInService(repository, "a.rb");
 

@@ -30,6 +30,39 @@ test("names and opens the review on a worktree branch", async ({ world }) => {
   await expect(page.locator(".review-view .tnode").first()).toBeVisible();
 });
 
+test("the project menu discovers new and deleted Git worktrees without reading pull requests", async ({ world }) => {
+  const repository = await world.addRepository({ repoId: "example/live-checkouts" });
+  const { page } = await world.launch();
+  await expect(page.locator(".pull-row").filter({ hasText: repository.title })).toBeVisible();
+  const restReads = world.github.requestsFor(repository.repoId);
+  const inboxReads = world.github.inboxListRequests;
+  const workbench = new WorkbenchDriver(page);
+  const project = page.locator('.local-view[aria-label="Explorer"] .project');
+  const menu = page.getByRole("menu", { name: "Projects" });
+  const later = join(repository.checkout.dir, "..", "new-checkout");
+  await workbench.selectWorktree("main");
+
+  await repository.checkout.git(["worktree", "add", "-b", "added-later", later, "main"]);
+  await project.click();
+  await expect(menu.getByRole("menuitemradio", { name: "added-later", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await repository.checkout.git(["worktree", "remove", later]);
+  await project.click();
+  await expect(menu.getByRole("menuitemradio", { name: "main", exact: true })).toBeVisible();
+  await expect(menu.getByRole("menuitemradio", { name: "added-later", exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  await repository.checkout.git(["worktree", "add", later, "added-later"]);
+  await workbench.selectWorktree("added-later");
+  await repository.checkout.git(["worktree", "remove", later]);
+  await expect(page.locator('.local-view[aria-label="Explorer"]')).toContainText("This checkout is no longer available. Choose another checkout from Projects.");
+  await expect(page.locator(".error-banner")).toContainText("This checkout is gone");
+  await workbench.selectWorktree("main");
+  await expect(page.locator('.local-view[aria-label="Explorer"] .tnode').first()).toBeVisible();
+  expect(world.github.requestsFor(repository.repoId)).toBe(restReads);
+  expect(world.github.inboxListRequests).toBe(inboxReads);
+});
+
 test("offers locating and removing a repository whose checkout is missing", async ({ world }) => {
   const repository = await world.addRepository({ repoId: "example/missing-checkout", title: "Review without a checkout" });
   const moved = `${repository.checkout.dir}-moved`;
@@ -40,6 +73,7 @@ test("offers locating and removing a repository whose checkout is missing", asyn
     const project = page.locator('.local-view[aria-label="Explorer"] .project');
     await expect(project).toContainText("missing-checkout");
     await project.click();
+    await expect(page.getByRole("menuitem", { name: "Git could not list the checkouts" })).toBeDisabled();
     await expect(page.getByRole("menuitem", { name: "Locate Checkout…" })).toBeVisible();
     await page.getByRole("menuitem", { name: "Remove Repository…" }).click();
     await page.getByRole("dialog", { name: "Remove repository?" }).getByRole("button", { name: "Remove", exact: true }).click();

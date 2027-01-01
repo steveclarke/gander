@@ -45,17 +45,13 @@ export function useBackgroundRefresh(store: Store, hasLoadedView: () => boolean,
     if (status.state !== "connected" && status.state !== "newer") return;
     const wasUnavailable = previous.state === "unreachable" || previous.state === "incompatible";
     if (!wasUnavailable && status.recoveryGeneration === previous.recoveryGeneration) return;
-    // Health alone does not refresh the authored state or repopulate a failed list.
+    // Health alone does not refresh the authored state.
     void refreshOnce(true);
-    if (store.prsError !== null) void store.refreshPrs();
   });
 
   function onFocus(): void {
     void store.checkService();
     void refreshOnce();
-    // A pull request opened elsewhere — a browser, an agent, `gh pr create` — is the
-    // usual reason the reviewer comes back to the window at all.
-    void store.refreshPrs();
   }
 
   window.addEventListener("focus", onFocus);

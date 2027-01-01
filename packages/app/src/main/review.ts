@@ -1,8 +1,7 @@
 import { finishTrace } from "./finish-trace.js";
-import { mapWorkers } from "./worker-pool.js";
 import type { FinishInboxRequest } from "../inbox.js";
 import type { InboxEntry } from "@gander/shared";
-import type { ChangedFile, FileCheckoff, NewNote, PrFile, PrListItem, PrSummary, PrView, ReviewState, UpdateNote, PutFileState } from "@gander/shared";
+import type { ChangedFile, FileCheckoff, NewNote, PrFile, PrSummary, PrView, ReviewState, UpdateNote, PutFileState } from "@gander/shared";
 import { readReviewFiles, type PreparedInboxContent } from "./inbox-content.js";
 import type { PullRequestDetails } from "./github.js";
 import type { GitEngine, KnownShas } from "./git.js";
@@ -22,7 +21,6 @@ export interface ReviewerDeps {
 export interface Reviewer {
   finishReview(request: FinishInboxRequest): Promise<InboxEntry | null>;
   reopenReview(repoId: string, prNumber: number, expectedReviewVersion: number): Promise<InboxEntry>;
-  listPrsWithProgress(repoId: string): Promise<PrListItem[]>;
   cachedPr(repoId: string, prNumber: number): PrView | null;
   retainedTerminalPr(repoId: string, pr: PrSummary, closedAs: "merged" | "closed"): Promise<PrView>;
   openPr(repoId: string, prNumber: number): Promise<PrView>;
@@ -63,7 +61,6 @@ function pullRequestRefs(pr: PrSummary): [head: string, base: string] {
 export function createReviewer(deps: ReviewerDeps): Reviewer {
   const cache = new Map<string, CacheEntry>();
   const selectedTerminal = new Set<string>();
-  const listedPrs = new Map<string, PrSummary[]>();
   const writeGenerations = new Map<string, number>();
   const loading = new Map<string, Promise<PrView>>();
   const key = (repoId: string, prNumber: number): string => `${repoId}#${prNumber}`;
@@ -140,12 +137,10 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     base: string,
     head: string,
     mergeBase: string,
-    knownState?: ReviewState,
-    readRemoteRefs?: () => Promise<ReadonlyMap<string, string> | null>,
+    state: ReviewState,
     preparedFiles?: ChangedFile[],
   ): Promise<PrFile[]> {
     const prNumber = pr.number;
-    const state = knownState ?? await deps.service.getReview(repoId, prNumber);
     const changed = preparedFiles ?? await readReviewFiles(deps.git, clone, mergeBase, head, key(repoId, prNumber), "review");
     if (preparedFiles) finishTrace("review.prepared", key(repoId, prNumber), { files: preparedFiles.length });
     const raw: PrFile[] = changed.map(file => ({ ...file, checked: false, changedSince: false }));
@@ -157,7 +152,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     // GitHub's PR listing can lag behind the Git remote. A hash mismatch alone
     // cannot distinguish a changed file from a checkoff against a newer diff.
     const [headRef, baseRef] = pullRequestRefs(pr);
-    const remote = await (readRemoteRefs?.() ?? verifyRemoteRefs(repoId, clone, [headRef, baseRef]));
+    const remote = await verifyRemoteRefs(repoId, clone, [headRef, baseRef]);
     if (remote?.get(headRef) !== head || remote?.get(baseRef) !== base) return files;
 
     const current = new Map(state.files.map((file) => [file.path, file]));
@@ -264,13 +259,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       return view;
     }
 
-    // Reuse display metadata from the list when the detail response omits it.
-    const listed = listedPrs.get(repoId)?.find((item) => item.number === prNumber);
-    const pr = {
-      ...details.pr,
-      stack: details.pr.stack,
-      owner: listed?.owner?.login === details.pr.owner?.login ? listed?.owner ?? null : details.pr.owner,
-    };
+    const pr = details.pr;
     // A rejected context write must not leave a Git fetch running after the open returns.
     finishTrace("open.context+git.start", id);
     const ready = verified && prepared?.repoId === repoId && prepared.headSha === verified.headSha && prepared.baseSha === verified.baseSha ? prepared : undefined;
@@ -287,7 +276,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     const { clone, base, head, mergeBase } = revision.value;
     const files = cached?.headSha === head && cached.mergeBase === mergeBase && cached.view.pr.baseRef === pr.baseRef
       ? applyServiceState(cached.view.files, state)
-      : await computeFiles(repoId, pr, clone, base, head, mergeBase, state, undefined, ready?.files);
+      : await computeFiles(repoId, pr, clone, base, head, mergeBase, state, ready?.files);
     const view = { pr: { ...pr, baseSha: base }, files, notes, reviewHeadSha: head };
     if (generation !== (writeGenerations.get(id) ?? 0)) return loadPr(repoId, prNumber, probe, verified, prepared);
     selectedTerminal.delete(id);
@@ -488,39 +477,6 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       finishTrace("finish.write.end", traceKey);
       if (result.repoId !== repoId || result.prNumber !== prNumber || result.finish?.headSha !== request.headSha || result.finish.baseSha !== request.baseSha) throw new Error("The service did not confirm completion of the displayed review.");
       return result;
-    },
-    async listPrsWithProgress(repoId) {
-      await probeService();
-      const [prs, reviews] = await Promise.all([
-        deps.listPrs(repoId),
-        deps.service.listReviews(repoId),
-      ]);
-      listedPrs.set(repoId, prs);
-      const states = new Map(reviews.map((review) => [review.prNumber, review]));
-      const started = prs.filter((pr) => states.get(pr.number)?.files.some(
-        (file) => file.baseHash !== null || file.headHash !== null,
-      ));
-      const progress = new Map<number, { done: number; total: number }>();
-
-      if (started.length > 0) {
-        const clone = await deps.git.ensureClone(repoId, deps.repoUrl(repoId));
-        // Pull request rows are a repository-level view. Fetch all reviewed heads in one
-        // operation instead of opening each pull request (and fetching it) in series.
-        await deps.git.fetchPrs(clone, started.map(({ number, baseRef, headSha, baseSha }) => ({ number, baseRef, headSha, baseSha })));
-        // Only a file eligible for reconciliation needs this lookup. Share it across
-        // the listing, including any failure, so further rows add no network calls.
-        let remoteRefs: Promise<ReadonlyMap<string, string> | null> | undefined;
-        const readRemoteRefs = () => remoteRefs ??= verifyRemoteRefs(repoId, clone, [...new Set(started.flatMap(pullRequestRefs))]);
-        await mapWorkers(started, 2, async pr => {
-          const head = await deps.git.resolveRef(clone, `refs/gander/pr/${pr.number}`);
-          const base = await deps.git.resolveRef(clone, `refs/gander/base/${pr.baseRef}`);
-          const mergeBase = await deps.git.mergeBase(clone, base, head);
-          const files = await computeFiles(repoId, pr, clone, base, head, mergeBase, states.get(pr.number), readRemoteRefs);
-          progress.set(pr.number, { done: files.filter((file) => file.checked).length, total: files.length });
-        });
-      }
-
-      return prs.map((pr) => ({ ...pr, reviewProgress: progress.get(pr.number) ?? null }));
     },
     retainedTerminalPr,
     cachedPr(repoId, prNumber) {

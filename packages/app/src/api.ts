@@ -1,7 +1,7 @@
 import type { FinishInboxRequest, FinishInboxResult, InboxKey, InboxPreview, InboxRefresh, InboxSnapshot } from "./inbox.js";
 import type { ReviewServer } from "./main/config.js";
 import type { ServerChoiceRequest } from "./main/server-choice.js";
-import type { FileCheckoff, LocalFile, LocalFileEntry, LocalView, LocalWorktree, NewNote, OpenTarget, PrListItem, PrFile, PrView, RepoEntry, UpdateNote } from "@gander/shared";
+import type { FileCheckoff, LocalFile, LocalFileEntry, LocalView, LocalWorktree, NewNote, OpenTarget, PrFile, PrView, RepoEntry, UpdateNote } from "@gander/shared";
 import type { AppSettings } from "./settings.js";
 import type { ThemeId } from "./themes.js";
 import type { ConnectionCheck, ServiceStatus } from "./main/connection.js";
@@ -37,7 +37,6 @@ export interface GanderApi {
   chooseLocalRepo(expectedRepoId?: string): Promise<RepoEntry | null>;
   removeRepo(repoId: string): Promise<void>;
   listWorktrees(repoId: string): Promise<LocalWorktree[]>;
-  listPrs(repoId: string): Promise<PrListItem[]>;
   inboxSnapshot(): Promise<InboxSnapshot>;
   refreshInbox(kind?: InboxRefresh): Promise<InboxSnapshot>;
   openInboxPr(key: InboxKey, scope?: string, previewId?: number): Promise<PrView>;

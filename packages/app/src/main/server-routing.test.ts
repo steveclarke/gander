@@ -38,7 +38,7 @@ it("routes simultaneous repositories, all authored state and failures to their o
   expect(one!.storage.getReview("personal/atlas", 1).files).toHaveLength(2);
   expect(two!.storage.getReview("personal/atlas", 1).files).toHaveLength(0);
   expect(await route("team/atlas").reviewer.reviewedSnapshot("team/atlas", 1, "a.rb")).toContain("class A");
-  expect((await route("personal/atlas").reviewer.listPrsWithProgress("personal/atlas"))[0]!.reviewProgress).toEqual({ done: 2, total: 2 });
+  expect((await route("personal/atlas").reviewer.openPr("personal/atlas", 1)).files.filter(file => file.checked)).toHaveLength(2);
   await route("team/atlas").reviewer.deleteNote("team/atlas", 1, noteId);
   expect(two!.storage.listNotes("team/atlas", 1)).toEqual([]);
   const oldSession = route("personal/atlas").sessionId;

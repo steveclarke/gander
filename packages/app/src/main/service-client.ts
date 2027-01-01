@@ -19,7 +19,6 @@ export interface ServiceClient {
   reopenReview(repoId: string, prNumber: number, expectedReviewVersion: number): Promise<InboxEntry>;
   getInbox(repositories: InboxRequest["repositories"], bulk?: boolean): Promise<InboxEntry[]>;
   getReview(repoId: string, prNumber: number): Promise<ReviewState>;
-  listReviews(repoId: string): Promise<ReviewState[]>;
   putFileState(repoId: string, prNumber: number, input: PutFileState): Promise<FileCheckoff>;
   supportsConditionalUncheck(): Promise<boolean>;
   uncheckChangedFile(repoId: string, prNumber: number, expected: ConditionalUncheck): Promise<FileCheckoff | null>;
@@ -250,10 +249,6 @@ export function createServiceClient(connection: Connection): ServiceClient {
       const review = validate(ReviewStateSchema, path, await req("GET", path));
       if (generation === recoveryGeneration) reviewsReadSinceRecovery.add(reviewKey(repoId, prNumber));
       return review;
-    },
-    listReviews: async (repoId) => {
-      const path = `/api/reviews/${enc(repoId)}`;
-      return validate(ReviewStateSchema.array(), path, await req("GET", path));
     },
     putFileState: async (repoId, prNumber, input) => {
       const path = `${reviewPath(repoId, prNumber)}/files`;
