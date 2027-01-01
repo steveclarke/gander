@@ -78,7 +78,7 @@ test("shows owner identities on standalone and stacked pull requests at both sid
   const initialWidth = (await sidebar.boundingBox())!.width;
   if (screenshotDir) await page.screenshot({ path: join(screenshotDir, "default.png") });
 
-  const splitter = await page.getByRole("separator", { name: "", exact: true }).first().boundingBox();
+  const splitter = await sidebar.getByRole("separator", { name: "Drag to resize, double-click to reset" }).boundingBox();
   if (!splitter) throw new Error("Sidebar splitter is outside the window");
   const x = splitter.x + splitter.width / 2;
   const y = splitter.y + splitter.height / 2;

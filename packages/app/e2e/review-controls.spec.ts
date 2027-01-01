@@ -90,7 +90,7 @@ test("the explicit note location on a different file wins over the initial chang
   await expect(review.file("target.ts")).toHaveClass(/sel/);
   // A changed-line marker proves Monaco has published its asynchronous diff.
   await expect(page.locator(".modified-in-monaco-diff-editor .line-insert").first()).toBeVisible();
-  await page.getByRole("button", { name: "Add note (N)" }).click();
+  await page.locator(".filehead").getByRole("button", { name: "Add note (N)" }).click();
   await expect(page.getByRole("form", { name: "New note" })).toContainText("target.ts:80");
 });
 

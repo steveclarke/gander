@@ -126,6 +126,7 @@ for (const openReview of [false, true]) {
         await refresh.click();
       }
       await expect.poll(async () => page.evaluate(async repoId => (await (window as unknown as { gander: GanderApi }).gander.inboxSnapshot()).rows.find(row => row.repoId === repoId)?.review?.files.filter(file => file.checked).length, repo.repoId)).toBe(1);
+      await review.workbench.openPullRequests();
       await row.hover();
       await world.stopService();
       await page.evaluate((repoId) =>

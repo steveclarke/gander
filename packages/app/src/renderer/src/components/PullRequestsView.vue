@@ -48,17 +48,22 @@ const sections = computed(() => SECTIONS.map(section => {
 const found = computed(() => sections.value.reduce((sum, section) => sum + section.rows.length, 0));
 const problems = computed(() => {
   const current = held.value ?? props.snapshot;
-  const errors = new Set<string>();
+  const errors = new Map<string, { message: string; detail: string }>();
   for (const [repoId, source] of Object.entries(current?.repositories ?? {})) {
-    if (source.error) errors.add(`${shortRepo(repoId)}: ${source.error}`);
+    if (!source.error) continue;
+    const name = shortRepo(repoId);
+    const message = /no github token/i.test(source.error) ? `Sign in to GitHub for ${name}.`
+      : /forbidden|not authorized|bad credentials|not accessible|\b40[13]\b/i.test(source.error) ? `This sign-in cannot see ${name}.`
+      : `GitHub did not answer for ${name}.`;
+    errors.set(`github:${repoId}`, { message, detail: source.error });
   }
   for (const row of current?.rows ?? []) {
-    if (row.service.error) errors.add(`${shortRepo(row.repoId)}: ${row.service.error}`);
+    if (row.service.error) errors.set(`service:${row.repoId}`, { message: `The review server did not answer for ${shortRepo(row.repoId)}.`, detail: row.service.error });
   }
-  return [...errors];
+  return [...errors.entries()];
 });
-const initialReading = computed(() => !props.snapshot || (props.snapshot.sequence === 0 || props.snapshot.refreshing) && !rows.value.length);
 const answered = computed(() => Object.values(props.snapshot?.repositories ?? {}).some(source => source.observedAt !== null));
+const initialReading = computed(() => !props.snapshot || !answered.value && !rows.value.length && (props.snapshot.sequence === 0 || props.snapshot.refreshing));
 
 /** Why it is in its group; for one already reviewed, when that was. */
 function why(row: InboxRow): string {
@@ -108,7 +113,7 @@ function onListKey(event: KeyboardEvent): void {
 }
 function onFilterKey(event: KeyboardEvent): void {
   if (event.key === "ArrowDown") list.value?.querySelector<HTMLElement>(".pull-row")?.focus();
-  else if (event.key === "Enter") { const row = sections.value.flatMap(section => section.rows)[0]; if (row && query.value) emit("open", row); else return; }
+  else if (event.key === "Enter") { const row = sections.value.flatMap(section => section.rows)[0]; if (row && query.value) choose(row); else return; }
   else if (event.key === "Escape") { if (query.value) query.value = ""; else emit("leave"); }
   else return;
   event.preventDefault();
@@ -118,6 +123,11 @@ function onFilterKey(event: KeyboardEvent): void {
 let kept = 0;
 /** The review that was open when the list was last on screen. */
 let seenWith: string | null = null;
+function choose(row: InboxRow): void {
+  seenWith = keyOf(row);
+  if (list.value) kept = list.value.scrollTop;
+  emit("open", row);
+}
 watch(selectedKey, key => { if (list.value?.offsetParent) seenWith = key; });
 defineExpose({
   /** Puts the keyboard on the review that is open, or on the first row. */
@@ -135,6 +145,7 @@ defineExpose({
     }
   },
   focusFilter(): void { void nextTick(() => { filter.value?.focus(); filter.value?.select(); }); },
+  clearHeld(): void { held.value = null; },
 });
 </script>
 
@@ -150,8 +161,8 @@ defineExpose({
       <button v-if="query" type="button" aria-label="Clear the filter" title="Clear the filter" @click="query = ''; filter?.focus()"><X :size="14" /></button>
     </label>
     <div v-if="problems.length" class="problem" role="status">
-      <p>Could not read pull requests.{{ rows.length ? " Showing what was last known." : "" }}</p>
-      <p v-for="problem in problems" :key="problem">{{ problem }}</p>
+      <p v-for="[key, problem] in problems" :key="key" :title="problem.detail">{{ problem.message }}</p>
+      <p v-if="rows.length">Showing what was last known.</p>
     </div>
     <div class="scroll-host">
     <div ref="list" class="list" data-own-keys role="group" aria-label="Open pull requests" @keydown="onListKey" @scroll.passive="kept = list?.offsetParent ? list.scrollTop : kept">
@@ -162,7 +173,7 @@ defineExpose({
           <span class="count" :class="{ needs: section.id === 'needs' && section.total > 0 }">{{ query ? `${section.rows.length} of ${section.total}` : section.total }}</span>
         </button>
         <template v-if="section.open">
-          <button v-for="row in section.rows" :key="keyOf(row)" type="button" class="pull-row" :class="{ selected: keyOf(row) === selectedKey }" :data-inbox-key="keyOf(row)" :aria-current="keyOf(row) === selectedKey ? 'true' : undefined" @click="emit('open', row)">
+          <button v-for="row in section.rows" :key="keyOf(row)" type="button" class="pull-row" :class="{ selected: keyOf(row) === selectedKey }" :data-inbox-key="keyOf(row)" :aria-current="keyOf(row) === selectedKey ? 'true' : undefined" @click="choose(row)">
             <PullRequestAvatar :owner="row.pr.owner" />
             <span class="words">
               <span class="title">{{ row.pr.title }}</span>
@@ -186,6 +197,7 @@ defineExpose({
 
 <style scoped>
 .pulls-view { height: 100%; display: flex; flex-direction: column; container: pulls / inline-size; }
+.pulls-view :deep(.panel-head) { gap: 3px; }
 .checked { font-size: 11px; color: var(--faint-foreground); white-space: nowrap; }
 @container pulls (max-width: 262px) { .checked { display: none; } }
 .filter { flex: none; height: 26px; margin: 2px 10px 8px 12px; padding: 0 4px 0 7px; display: flex; align-items: center; gap: 6px; border: 1px solid var(--workbench-border); border-radius: 3px; background: var(--input-background); color: var(--faint-foreground); }

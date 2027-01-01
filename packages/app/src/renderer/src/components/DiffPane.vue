@@ -350,13 +350,13 @@ const renderKey = computed(() => {
 });
 
 // The saved blob belongs to a specific review and checkoff, even when paths coincide.
-watch([snapshotKey, view], async ([key]) => {
+watch([snapshotKey, view, () => props.store.openingPrNumber, () => props.store.view?.serviceStateFresh], async ([key]) => {
   const request = ++snapshotRequest;
   if (snapshotFor.value !== key) {
     snapshot.value = null;
     snapshotFor.value = null;
   }
-  if (view.value !== "since" || !key || !current.value || snapshotFor.value === key) return;
+  if (view.value !== "since" || !key || !current.value || snapshotFor.value === key || props.store.openingPrNumber !== null || props.store.view?.serviceStateFresh === false) return;
   try {
     const saved = isBinary.value ? null : await props.store.reviewedSnapshot(current.value.path);
     if (request !== snapshotRequest || key !== snapshotKey.value || view.value !== "since") return;
@@ -371,7 +371,9 @@ watch([snapshotKey, view], async ([key]) => {
 
 // A file that has not moved since review has nothing to show here; fall back rather
 // than leave the reader on an empty tab after switching files.
-watch(canShowDelta, (can) => { if (!can && view.value === "since") view.value = "diff"; });
+watch([canShowDelta, () => props.store.openingPrNumber, () => props.store.view?.serviceStateFresh], ([can, opening, fresh]) => {
+  if (!can && props.store.view && opening === null && fresh !== false && view.value === "since") view.value = "diff";
+});
 
 watch([imageKey, () => !props.store.isLocal() && (props.store.openingPrNumber !== null || (props.store.inboxPreview !== null && props.store.view?.serviceStateFresh === false))], async ([key, opening]) => {
   const request = ++imageRequest;

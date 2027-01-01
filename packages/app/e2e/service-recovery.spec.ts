@@ -116,8 +116,9 @@ test("keeps a failed first repository listing separate from a successful one", a
   const { page } = await world.launch();
   const review = new ReviewDriver(page);
   await expect(review.pullRequest(first.title)).toBeVisible();
-  await expect(page.locator(".pulls-view .problem")).toContainText("second-list");
-  await expect(page.locator(".pulls-view .problem")).toContainText("Repository unavailable");
+  const problem = page.locator(".pulls-view .problem p").filter({ hasText: "GitHub did not answer for second-list." });
+  await expect(problem).toBeVisible();
+  await expect(problem).toHaveAttribute("title", /Repository unavailable/);
   const firstRead = await page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.inboxSnapshot());
   expect(firstRead.rows.map(row => [row.repoId, row.pr.title])).toEqual([[first.repoId, first.title]]);
   await expect(review.pullRequest(second.title)).toHaveCount(0);

@@ -46,14 +46,14 @@ export class Inbox {
   }
 
   async openPr(key: InboxKey, preview?: Preview, approved?: Promise<unknown>): Promise<PrView> {
+    let active = true;
+    void this.#showPreview(key, preview, () => active);
     const identity = JSON.stringify([key.repoId, key.prNumber, this.deps.connection(key.repoId), this.deps.credentialIdentity()]);
     let pending = approved ? this.#open(key, approved) : this.#opening.get(identity);
     if (!pending) {
       pending = this.#open(key).finally(() => this.#opening.delete(identity));
       this.#opening.set(identity, pending);
     }
-    let active = true;
-    void this.#showPreview(key, preview, () => active);
     const view = await pending.finally(() => { active = false; });
     if (!view) throw new Error("This pull request could not be verified.");
     return view;

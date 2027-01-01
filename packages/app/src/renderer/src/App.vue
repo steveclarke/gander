@@ -111,11 +111,16 @@ watch(() => store.serviceStatus, (status, previous) => {
   }
 });
 /** A person pressing refresh: it always reads again, and says so. */
+let queuedRefresh = false;
 async function refreshAll(): Promise<void> {
-  if (checking.value) return;
+  if (checking.value) { queuedRefresh = true; return; }
   checking.value = true;
-  await Promise.all([readInbox("force"), refreshReview(), new Promise(resolve => setTimeout(resolve, 450))]);
-  checking.value = false;
+  try {
+    do {
+      queuedRefresh = false;
+      await Promise.all([readInbox("force"), refreshReview(), new Promise(resolve => setTimeout(resolve, 450))]);
+    } while (queuedRefresh);
+  } finally { checking.value = false; }
 }
 
 // ---- The review ------------------------------------------------------------------------
@@ -151,7 +156,7 @@ async function openReview(row: InboxRow, via: "choice" | "history" = "choice"): 
   if (via === "choice") remember(key);
   if (same(key, openKey.value) && via === "history") { enterReview(); return; }
   // A note that was being written comes back with its review; the drawer opens for it.
-  drawerOpen.value = noteDrafts.has(id(key));
+  if (!same(key, openKey.value)) drawerOpen.value = false;
   const opening = store.openInbox(key, row.pr);
   enterReview();
   await opening;
@@ -317,11 +322,16 @@ function persistDraftText(): void {
 }
 const capturing = new Set<string>();
 const noteFocusRequest = shallowRef(0);
-const noteDraft = computed(() => openKey.value ? noteDrafts.get(id(openKey.value)) ?? null : null);
+const draftKey = computed(() => {
+  const key = openKey.value, view = store.view;
+  return key && view?.reviewServerKey && store.currentRepoId === key.repoId && view.pr.number === key.prNumber
+    ? JSON.stringify([id(key), view.reviewServerKey]) : null;
+});
+const noteDraft = computed(() => draftKey.value ? noteDrafts.get(draftKey.value) ?? null : null);
 watch(noteDraft, draft => { if (draft) drawerOpen.value = true; });
 /** Opens the note editor. Without a target, the note lands on wherever the reviewer is. */
 async function openNote(target?: NoteTarget): Promise<void> {
-  const key = openKey.value && id(openKey.value);
+  const key = draftKey.value;
   if (!key || !store.view || reading.value !== "review" || store.openingPrNumber !== null || store.view.serviceStateFresh === false) return;
   drawerOpen.value = true;
   noteFocusRequest.value += 1;
@@ -567,7 +577,12 @@ onMounted(() => {
   void store.checkService();
   void store.loadGithubViewedSync();
   void local.loadRepos();
-  stops.push(api.onInboxChanged(applyInbox), api.onOpenTarget(target => { void openExternalTarget(target); }), api.onOpenSettings(() => openSettings()), api.onCommand(onMenuCommand), api.onServersChanged(() => { void store.reloadReviewServer(); void readInbox("force"); }));
+  stops.push(api.onInboxChanged(applyInbox), api.onOpenTarget(target => { void openExternalTarget(target); }), api.onOpenSettings(() => openSettings()), api.onCommand(onMenuCommand), api.onServersChanged(() => {
+    // A person's routing change supersedes the old server's held publication.
+    pullsView.value?.clearHeld();
+    void store.reloadReviewServer();
+    void api.inboxSnapshot().then(applyInbox).catch(() => {}).then(() => readInbox("force"));
+  }));
   const list = setInterval(() => void readInbox("all"), 120_000);
   const service = setInterval(() => void readInbox("service"), 30_000);
   const clock = setInterval(() => { now.value = Date.now(); }, 5_000);
@@ -618,8 +633,8 @@ onBeforeUnmount(() => stops.forEach(stop => stop()));
       <section class="editor-area" aria-label="Editor">
         <SettingsPane v-if="settingsOpen" :store="editorSettings" :initial-category="settingsCategory" @connected="onConnected" @close="settingsOpen = false" />
         <template v-if="reading === 'review'">
-          <ReviewEditor v-if="store.view" ref="editor" v-model:drawer-open="drawerOpen" :store="store" :editor-settings="editorSettings.settings.editor" :note-draft="noteDraft" :note-focus-request="noteFocusRequest" @add-note="openNote" />
-          <EmptyEditor v-else :opening="reviewOpen || reopening !== null" />
+          <ReviewEditor v-if="reviewOpen || store.view" v-show="store.view" ref="editor" v-model:drawer-open="drawerOpen" :store="store" :editor-settings="editorSettings.settings.editor" :note-draft="noteDraft" :note-focus-request="noteFocusRequest" @add-note="openNote" />
+          <EmptyEditor v-if="!store.view" :opening="reviewOpen || reopening !== null" />
           <FinishBar v-if="store.view" :done="store.progress().done" :total="store.progress().total" :notes-left="answersLeft" :finished="finished" :can-reopen="canReopen" :blocked="blocked" :working="working" :attention="attention" :next="nextRow && { title: nextRow.pr.title, where: nameOf(nextRow) }" @next="finish('next')" @list="finish('list')" @reopen="reopenFinished" />
         </template>
         <template v-else>

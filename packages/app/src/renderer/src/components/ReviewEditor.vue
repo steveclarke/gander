@@ -27,7 +27,7 @@ defineExpose({
 <template>
   <div class="review-editor" :class="notesDock">
     <div v-if="store.view && !store.view.files.length" class="empty">
-      <p v-if="store.view.closedAs">{{ store.view.closedAs === "merged" ? "Merged pull request" : "Closed pull request" }}<span>No saved diff is available in this session.</span></p>
+      <div v-if="store.view.closedAs"><p>{{ store.view.closedAs === "merged" ? "Merged pull request" : "Closed pull request" }}</p><span>No saved diff is available in this session.</span></div>
       <p v-else>No changed files</p>
     </div>
     <DiffPane v-else ref="diffPane" :store="store" :editor-settings="editorSettings" class="diff" @add-note="emit('addNote', $event)">

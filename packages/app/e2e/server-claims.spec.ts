@@ -92,7 +92,8 @@ test("two claims ask once in the window, remember the answer, and Change asks ag
   await expect(world.runCli(repository)).resolves.toBe(`Opened ${repository.repoId}#${repository.number}`);
   await expect(dialog).toHaveCount(0);
   await expect(app.page.locator(".top-bar .command")).toContainText(repository.title);
-  await expect(app.page.locator(".status")).toContainText("fetched just now");
+  await expect(app.page.getByRole("button", { name: "Add note (N)" })).toBeEnabled();
+  await expect(app.page.getByText("Checking for newer commits…")).toHaveCount(0);
 
   const settings = new SettingsDriver(app.page);
   await settings.open(); await settings.openConnectionCategory();

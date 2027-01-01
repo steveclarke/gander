@@ -161,7 +161,7 @@ test("selects immediately, shows cached files while refreshing, and keeps the la
     await expect(page.getByText("Checking for newer commits…")).toHaveCount(0);
     await expect(page.locator(".pulls-view")).toBeVisible();
     expect(await rows()).toEqual(before);
-    await expect(checkbox).toHaveAttribute("aria-checked", "false");
+    await expect(review.file("a.rb").getByRole("checkbox", { includeHidden: true })).toHaveAttribute("aria-checked", "false");
     await review.checkFile("a.rb");
     expect(world.github.requestsFor(first.repoId)).toBe(listCalls);
     await testInfo.attach("switch timings", { body: JSON.stringify({ selectedMs, cachedMs }), contentType: "application/json" });
@@ -398,7 +398,7 @@ test("inbox keyboard focus opens rows without mutating the active review", async
   const row = review.pullRequest(second.title);
   await row.focus();
   for (const key of ["m", "c", "J", "K", "f"]) await page.keyboard.press(key);
-  await expect(review.file("a.rb").getByRole("checkbox")).toHaveAttribute("aria-checked", "false");
+  await expect(review.file("a.rb").getByRole("checkbox", { includeHidden: true })).toHaveAttribute("aria-checked", "false");
   await expect(page.locator(".top-bar .command")).toContainText(first.title);
   await row.press("Space");
   await expect(page.locator(".top-bar .command")).toContainText(second.title);
