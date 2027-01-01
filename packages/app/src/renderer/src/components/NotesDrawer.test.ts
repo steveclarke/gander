@@ -198,7 +198,7 @@ describe("NotesDrawer", () => {
     expect(note.find("button[aria-label='Delete note 1']").exists()).toBe(true);
   });
 
-  it("separates active work from notes waiting on the reviewer", () => {
+  it("separates active work from questions in the note, group and copied text", async () => {
     const inProgress = {
       ...notes[0]!,
       id: 3,
@@ -217,9 +217,14 @@ describe("NotesDrawer", () => {
 
     expect(wrapper.findAll(".group-heading").map((heading) => heading.text())).toEqual([
       "In progress 1",
-      "Answered 1",
+      "Question 1",
     ]);
-    expect(wrapper.get("[data-note-id='4'] [aria-label='Answered']").text()).toContain("Choose whether this should retry.");
+    expect(wrapper.get("[data-note-id='4'] [aria-label='Question']").text()).toContain("Choose whether this should retry.");
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    await wrapper.get("button[aria-label='Copy note 4']").trigger("click");
+    await flushPromises();
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining("Question: Choose whether this should retry."));
   });
 
   it("filters note groups by lifecycle status while keeping both in-progress groups", async () => {
@@ -255,7 +260,7 @@ describe("NotesDrawer", () => {
     expect(wrapper.findAll("[data-note-id]").map((note) => note.attributes("data-note-id"))).toEqual(["3", "4"]);
     expect(wrapper.findAll(".group-heading").map((heading) => heading.text())).toEqual([
       "In progress 1",
-      "Answered 1",
+      "Question 1",
     ]);
 
     await filter.setValue("resolved");

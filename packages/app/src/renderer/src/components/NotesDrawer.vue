@@ -56,7 +56,7 @@ const visibleNotes = computed(() => statusFilter.value === "all"
 const noteGroups = computed(() => [
   { key: "open", label: "Open", notes: visibleNotes.value.filter((note) => note.state === "open") },
   { key: "in-progress", label: "In progress", notes: visibleNotes.value.filter((note) => note.state === "in_progress" && note.inProgressNote === null) },
-  { key: "waiting", label: "Answered", notes: visibleNotes.value.filter((note) => note.state === "in_progress" && note.inProgressNote !== null) },
+  { key: "waiting", label: "Question", notes: visibleNotes.value.filter((note) => note.state === "in_progress" && note.inProgressNote !== null) },
   { key: "addressed", label: "Addressed", notes: visibleNotes.value.filter((note) => note.state === "addressed") },
   { key: "resolved", label: "Resolved", notes: visibleNotes.value.filter((note) => note.state === "resolved") },
 ].filter((group) => group.notes.length > 0));
@@ -97,7 +97,7 @@ function noteMarkdown(note: Note): string {
     const commit = note.commitRef ? ` (${note.commitRef})` : "";
     parts.push("", `Agent update${commit}: ${note.summary ?? "Addressed"}`);
   }
-  if (note.state === "in_progress" && note.inProgressNote) parts.push("", `Answered: ${note.inProgressNote}`);
+  if (note.state === "in_progress" && note.inProgressNote) parts.push("", `Question: ${note.inProgressNote}`);
   if (note.sourceContext) {
     const { startLine, lines } = note.sourceContext;
     const source = lines

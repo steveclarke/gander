@@ -304,7 +304,6 @@ export function createStore(api: GanderApi): Store {
       await withBusy(() => guard(async () => {
         const generation = ++localContextGeneration;
         const previous = store.view!;
-        const path = store.selectedPath;
         store.openingPrNumber = request.key.prNumber;
         try {
           await api.finishInbox(request);
@@ -313,7 +312,7 @@ export function createStore(api: GanderApi): Store {
           // A refused write returns the reader only if they have not since navigated.
           if (generation === localContextGeneration) {
             localContextGeneration++;
-            applyInboxView(request.key, previous, path);
+            applyInboxView(request.key, previous, store.selectedPath);
             store.openingPrNumber = null;
             throw new Error(`Could not finish ${request.key.repoId}#${request.key.prNumber}: ${readable((error as Error).message)}`);
           }

@@ -253,7 +253,7 @@ function gate() {
   return { release, arrived, hold: () => { entered(); return wait; } };
 }
 
-for (const action of ["switch", "move focus", "back to review", "quick file", "refuse", "refuse after explorer", "refuse after filter", "refuse after switch", "quit"] as const) {
+for (const action of ["switch", "move focus", "back to review", "quick file", "refuse", "refuse after explorer", "refuse after filter", "refuse after quick file", "refuse after switch", "quit"] as const) {
   test(`an optimistic Finish survives ${action} while its write is held`, async ({ world }) => {
     const repositories = [];
     for (let index = 0; index < 3; index++) {
@@ -290,7 +290,7 @@ for (const action of ["switch", "move focus", "back to review", "quick file", "r
       if (action === "back to review") {
         await page.getByRole("button", { name: /Back to finish-0/ }).click();
         await expect(page.locator(".review-view")).toBeVisible();
-      } else if (action === "quick file") {
+      } else if (action === "quick file" || action === "refuse after quick file") {
         await page.keyboard.press(process.platform === "darwin" ? "Meta+p" : "Control+p");
         const picker = page.getByRole("combobox", { name: "Search files in this pull request" });
         await picker.fill("b.rb");
@@ -331,6 +331,11 @@ for (const action of ["switch", "move focus", "back to review", "quick file", "r
         const retained = await entry();
         expect(retained.finish).toBeNull();
         expect(retained.files.find((file: { path: string; checked: boolean }) => file.path === "b.rb").checked).toBe(true);
+      } else if (action === "refuse after quick file") {
+        await expect(page.locator(".error-banner")).toContainText(`${first.repoId}#1`);
+        await expect(page.locator(".top-bar .command")).toContainText(first.title);
+        await expect(page.locator(".filehead")).toContainText("b.rb");
+        expect((await entry()).finish).toBeNull();
       } else if (action === "refuse after switch") {
         await expect(page.locator(".error-banner")).toBeVisible();
         await expect(page.locator(".top-bar .command")).toContainText(third.title);
