@@ -18,7 +18,7 @@ function press(event: PointerEvent): void {
 
 <template>
   <header class="panel-head" @pointerdown="press" @contextmenu.prevent="emit('menu', id, { x: $event.clientX, y: $event.clientY }, false)">
-    <h2>{{ VIEW_LABEL[id] }}</h2>
+    <h2 :title="VIEW_LABEL[id]">{{ VIEW_LABEL[id] }}</h2>
     <span v-if="detail" class="detail">{{ detail }}</span>
     <span class="fill" />
     <slot />
@@ -28,7 +28,7 @@ function press(event: PointerEvent): void {
 
 <style scoped>
 .panel-head { height: 35px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 8px 0 16px; user-select: none; }
-h2 { margin: 0; font-size: 11px; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; color: var(--muted-foreground); white-space: nowrap; }
+h2 { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 11px; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; color: var(--muted-foreground); white-space: nowrap; }
 .detail { margin-left: 6px; font-size: 12px; color: var(--muted-foreground); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .fill { flex: 1; }
 .head-action, .panel-head :slotted(.head-action) { width: 24px; height: 24px; flex: none; display: grid; place-items: center; border: 0; border-radius: var(--radius-sm); background: none; color: var(--muted-foreground); cursor: pointer; }

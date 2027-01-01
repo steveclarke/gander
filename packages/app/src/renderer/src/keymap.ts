@@ -36,6 +36,7 @@ export type Command =
   | "show-explorer"
   | "show-changes"
   | "toggle-right"
+  | "refresh-reviews"
   | "finish-to-list"
   | "finish-review";
 
@@ -78,6 +79,7 @@ export const BINDINGS: Binding[] = [
   { command: "finish-to-list", keys: ["l"], label: "l", description: "Finish, and go back to the list", group: "Review" },
   { command: "toggle-inbox", keys: ["q", "Q"], label: "q", description: "Go to the pull request list, and back", group: "Panels" },
   { command: "filter-inbox", keys: ["/"], label: "/", description: "Filter the pull request list", group: "Panels" },
+  { command: "refresh-reviews", keys: ["F5"], label: "F5", description: "Check for changes now", group: "Panels" },
   { command: "switch-review", keys: ["e"], meta: true, label: "⌘E", description: "Switch pull request", group: "Panels" },
   { command: "go-back", keys: ["ArrowLeft"], alt: true, label: "⌥←", description: "Back to the pull request you were in", group: "Panels" },
   { command: "go-forward", keys: ["ArrowRight"], alt: true, label: "⌥→", description: "Forward again", group: "Panels" },

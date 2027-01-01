@@ -110,7 +110,7 @@ for (const openReview of [false, true]) {
       const { page } = await world.launch({ connectionFromEnvironment: false });
       const review = new ReviewDriver(page);
       const row = review.pullRequest(repo.title);
-      const refresh = page.getByRole("button", { name: "Refresh pull requests" });
+      const refresh = page.getByRole("button", { name: "Check for changes now" });
       await review.workbench.openPullRequests();
       await expect(row).toBeVisible();
       if (openReview) {

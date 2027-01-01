@@ -290,10 +290,11 @@ test("keeps separate drafts across cached failures, modes, and command-line targ
     await expect(draft).toHaveValue(text);
     await expect(composer).toContainText("a.rb:2");
 
-    await page.getByRole("button", { name: "Explorer", exact: true }).click();
+    await page.locator('.rail-action[data-view="explorer"]').click();
     await expect(page.getByRole("button", { name: "Refresh local changes" })).toBeEnabled();
+    await page.locator('.local-view[aria-label="Explorer"] .tnode:not(.isdir)').first().click();
     await expect(composer).toHaveCount(0);
-    await review.workbench.openPullRequests();
+    await review.open(first.title);
     await expect(title).toContainText(first.title);
     await expect(draft).toHaveValue(text);
 

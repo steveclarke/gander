@@ -177,7 +177,7 @@ test("keeps note controls fixed and reveals a note's reviewed file in the tree",
   await review.addNote("Keep this file easy to find");
   await review.checkFile("src/nested.ts");
 
-  const fileDisplay = app.page.getByRole("toolbar", { name: "Review file display" });
+  const fileDisplay = app.page.locator(".review-view .panel-head");
   await fileDisplay.getByRole("button", { name: "Hide reviewed files" }).click();
   await expect(review.file("src/nested.ts")).toHaveCount(0);
 

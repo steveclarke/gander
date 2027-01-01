@@ -53,11 +53,6 @@ const problems = computed(() => {
   return [...new Set(repos)].map(shortRepo);
 });
 
-function meta(row: InboxRow): string {
-  const parts = [`${shortRepo(row.repoId)} #${row.prNumber}`, ownerName(row, viewer.value)];
-  if (sectionOf(row) === "drafts") parts.push(age(row.updatedAt));
-  return parts.join(" · ");
-}
 /** Why it is in its group; for one already reviewed, when that was. */
 function why(row: InboxRow): string {
   const at = finishedAt(row);
@@ -140,7 +135,7 @@ defineExpose({
   <section class="pulls-view" aria-label="Pull Requests" @pointerenter="pointerInside = true; hold()" @pointerleave="pointerInside = false; release()" @focusin="hold()" @focusout="() => { void nextTick(release); }">
     <PanelHead id="pulls" :detail="snapshot ? (query ? `${found} of ${live.length}` : `${openCount} open`) : undefined" @menu="(...a) => emit('menu', ...a)" @move="(...a) => emit('move', ...a)">
       <span class="checked" role="status" :title="checkedText ? `Last checked: ${checkedText}` : undefined" :aria-label="`Last checked: ${checkedText}`">{{ checkedText }}</span>
-      <button type="button" class="head-action" aria-label="Check for changes now" title="Check for changes now" :disabled="checking" @click="emit('refresh')"><RefreshCw :size="14" :class="{ spin: checking }" /></button>
+      <button type="button" class="head-action" aria-label="Check for changes now" title="Check for changes now (F5)" :disabled="checking" @click="emit('refresh')"><RefreshCw :size="14" :class="{ spin: checking }" /></button>
     </PanelHead>
     <label class="filter">
       <span class="filter-icon" title="Filter the list (/)"><ListFilter :size="14" aria-hidden="true" /></span>
@@ -162,7 +157,7 @@ defineExpose({
             <span class="words">
               <span class="title">{{ row.pr.title }}</span>
               <span v-if="section.id !== 'drafts'" class="reason" :class="{ needs: row.needsYou }" :title="finishedAt(row) ? clock(finishedAt(row)!) : undefined">{{ why(row) }}</span>
-              <span class="meta">{{ meta(row) }}</span>
+              <span class="meta">{{ shortRepo(row.repoId) }} #{{ row.prNumber }} · <span class="pr-owner-name" :title="row.pr.owner?.login">{{ ownerName(row, viewer) }}</span><template v-if="sectionOf(row) === 'drafts'"> · {{ age(row.updatedAt) }}</template></span>
             </span>
             <span v-if="row.checks === 'FAILURE' || row.checks === 'ERROR'" class="failed" role="img" aria-label="Checks failed" title="Checks failed"><CircleX :size="14" /></span>
             <span v-else-if="row.checks === 'PENDING'" class="pending" role="img" aria-label="Checks running" title="Checks running"><Clock :size="14" /></span>

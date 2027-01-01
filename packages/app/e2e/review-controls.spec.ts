@@ -19,26 +19,29 @@ for (const control of controls) for (const activation of ["Space", "Enter", "mou
       case "Finish":
         await review.checkFile("a.rb");
         await review.checkFile("b.rb");
-        button = page.locator(".review-footer button");
+        button = page.getByRole("button", { name: "Finish, Back to List" });
         break;
       case "Notes": button = page.getByRole("button", { name: "Notes", exact: true }); break;
-      case "Inbox Q": button = page.getByRole("button", { name: /^(Show all pull requests|Close full list)$/ }); break;
-      case "Project picker": button = page.locator('button[aria-controls="target-picker"]'); break;
+      case "Inbox Q": button = page.locator('.rail-action[data-view="pulls"]'); break;
+      case "Project picker": button = page.locator('.top-bar .command'); break;
       case "Mark reviewed": button = page.locator(".filehead .check"); break;
     }
     await expect(button).toBeEnabled();
     if (activation === "mouse") await button.click();
     else { await button.focus(); await page.keyboard.press(activation); }
     switch (control) {
-      case "Finish": await expect(page.locator(".review-footer")).toContainText("Review finished"); break;
+      case "Finish": await expect(page.locator(".pulls-view")).toBeVisible(); break;
       case "Notes": await expect(page.getByRole("heading", { name: "Notes", exact: true })).toBeVisible(); break;
-      case "Inbox Q": await expect(page.locator(".review-inbox")).toHaveClass(/expanded/); break;
-      case "Project picker": await expect(page.locator("#target-picker")).toBeVisible(); break;
+      case "Inbox Q": await expect(page.locator(".pulls-view")).toBeVisible(); break;
+      case "Project picker": await expect(page.getByRole("dialog", { name: "Switch pull request" })).toBeVisible(); break;
       case "Mark reviewed": await expect(check).toHaveAttribute("aria-checked", "true"); break;
     }
     const checked = control === "Finish" || control === "Mark reviewed";
+    if (control === "Finish") await review.open("Control focus review");
+    if (control === "Inbox Q") await page.keyboard.press("q");
+    if (control === "Project picker") await page.keyboard.press("Escape");
     await expect(check).toHaveAttribute("aria-checked", String(checked));
-    if (activation === "mouse") {
+    if (activation === "mouse" && control === "Mark reviewed") {
       await expect(button).not.toBeFocused();
       await page.keyboard.press("Space");
       await expect(check).toHaveAttribute("aria-checked", String(!checked));
@@ -87,7 +90,7 @@ test("the explicit note location on a different file wins over the initial chang
   await expect(review.file("target.ts")).toHaveClass(/sel/);
   // A changed-line marker proves Monaco has published its asynchronous diff.
   await expect(page.locator(".modified-in-monaco-diff-editor .line-insert").first()).toBeVisible();
-  await page.locator(".context-toolbar").getByRole("button", { name: "Add note (N)" }).click();
+  await page.getByRole("button", { name: "Add note (N)" }).click();
   await expect(page.getByRole("form", { name: "New note" })).toContainText("target.ts:80");
 });
 
@@ -143,7 +146,7 @@ test("a quick-file jump and cursor movement before Monaco finishes keep the read
     await held.release();
     await held.settled();
     await expect(page.locator(".modified-in-monaco-diff-editor .line-insert").first()).toBeVisible();
-    await page.locator(".context-toolbar").getByRole("button", { name: "Add note (N)" }).click();
+    await page.getByRole("button", { name: "Add note (N)" }).click();
     await expect(page.getByRole("form", { name: "New note" })).toContainText("target.ts:23");
   } finally { await held.release(); }
 });
@@ -184,7 +187,7 @@ test("scrolling before Monaco finishes preserves the reading location", async ({
     await held.settled();
     await expect(editor.locator(".line-insert").first()).toBeVisible();
     await expect(location).toBeVisible();
-    await page.locator(".context-toolbar").getByRole("button", { name: "Add note (N)" }).click();
+    await page.getByRole("button", { name: "Add note (N)" }).click();
     await expect(page.getByRole("form", { name: "New note" })).toContainText("target.ts:1");
   } finally { await held.release(); }
 });
@@ -202,27 +205,27 @@ test("a command-line target wins while the previous file's diff is pending", asy
     await review.selectFile("z-target.ts");
     await held.entered();
     await world.runCli(destination);
-    await expect(page.locator(".context-title")).toContainText(destination.title);
+    await expect(page.locator(".top-bar .command")).toContainText(destination.title);
     await expect(page.locator(".filehead .path")).toContainText("0-cli.ts");
     await held.release();
     // The old worker can be disposed when the command opens another repository.
     // The new target must remain selected when any held work is released.
     await expect(page.locator(".modified-in-monaco-diff-editor .line-insert").first()).toBeVisible();
-    await page.locator(".context-toolbar").getByRole("button", { name: "Add note (N)" }).click();
+    await page.getByRole("button", { name: "Add note (N)" }).click();
     await expect(page.getByRole("form", { name: "New note" })).toContainText("0-cli.ts:1");
   } finally { await held.release(); }
 });
 
 const footerCases = [
-  { state: "closed answered", label: "Next review", enabled: true, action: "next", next: true },
-  { state: "answered", label: "Confirm answered notes", enabled: true, action: "notes", next: false },
-  { state: "unsaved draft", label: "Finish review", enabled: false, action: "stay", next: false },
-  { state: "already finished", label: "Next review", enabled: true, action: "next", next: true },
-  { state: "nothing left", label: "Review finished", enabled: false, action: "stay", next: false },
-  { state: "all checked", label: "Finish review", enabled: true, action: "finish", next: false },
-  { state: "source down", label: "Finish review", enabled: false, action: "stay", next: false },
-  { state: "still opening", label: "Finish review", enabled: false, action: "stay", next: false },
-  { state: "remaining files", label: "Finish review", enabled: false, action: "stay", next: false },
+  { state: "closed answered", label: null, enabled: false, action: "stay", next: true },
+  { state: "answered", label: null, enabled: false, action: "stay", next: false },
+  { state: "unsaved draft", label: "Finish, Back to List", enabled: false, action: "stay", next: false },
+  { state: "already finished", label: "Open Next", enabled: true, action: "next", next: true },
+  { state: "nothing left", label: "Back to List", enabled: true, action: "finish", next: false },
+  { state: "all checked", label: "Finish, Back to List", enabled: true, action: "finish", next: false },
+  { state: "source down", label: null, enabled: false, action: "stay", next: false },
+  { state: "still opening", label: "Finish, Back to List", enabled: false, action: "stay", next: false },
+  { state: "remaining files", label: null, enabled: false, action: "stay", next: false },
 ] as const;
 for (const row of footerCases) for (const activation of ["click", "f"] as const) {
   test(`footer ${row.state}: ${activation} agrees with label, enabled state and action`, async ({ world }) => {
@@ -233,8 +236,7 @@ for (const row of footerCases) for (const activation of ["click", "f"] as const)
     const { page } = await world.launch();
     const review = new ReviewDriver(page);
     await review.open(first.title);
-    const footer = page.locator(".review-footer");
-    const button = footer.getByRole("button");
+    const footer = page.locator(".finish-bar");
     const drawer = page.getByRole("complementary", { name: "Notes" });
     if (["all checked", "already finished", "nothing left", "still opening", "unsaved draft"].includes(row.state)) {
       await review.checkFile("a.rb");
@@ -244,16 +246,17 @@ for (const row of footerCases) for (const activation of ["click", "f"] as const)
     try {
       if (row.state === "closed answered") {
         world.github.updatePullRequest(first.repoId, { ...first, closedAs: "merged" });
-        await review.open(first.title);
-        await expect(page.locator(".review-meta")).toContainText("Merged");
+        await review.fetchOrigin();
+        await expect(page.locator(".review-view")).toContainText("Merged");
       } else if (row.state === "unsaved draft") {
-        await page.locator(".context-toolbar").getByRole("button", { name: "Add note (N)" }).click();
+        await page.getByRole("button", { name: "Add note (N)" }).click();
         await page.getByRole("textbox", { name: "Note text" }).fill("Unsaved draft");
         await drawer.getByRole("button", { name: "Close notes" }).click();
       } else if (row.state === "already finished" || row.state === "nothing left") {
-        await button.click();
-        if (next) { await expect(page.locator(".context-title")).toContainText(next.title); await review.open(first.title); }
-        else await expect(footer).toContainText("Review finished");
+        await footer.getByRole("button", { name: next ? "Finish and Open Next" : "Finish, Back to List" }).click();
+        if (next) await expect(page.locator(".top-bar .command")).toContainText(next.title);
+        else await expect(page.locator(".pulls-view")).toBeVisible();
+        await review.open(first.title);
       } else if (row.state === "source down") {
         await world.stopService();
         await review.fetchOrigin();
@@ -263,26 +266,24 @@ for (const row of footerCases) for (const activation of ["click", "f"] as const)
         world.github.beforeDetails = (_repo, number) => number === first.number ? held : undefined;
         await review.workbench.openPullRequests();
         await review.pullRequest(first.title).click();
-        await expect(page.getByText("Opening #1…")).toBeVisible();
+        await expect(page.getByText("Checking for newer commits…")).toBeVisible();
       }
-      await expect(button).toHaveText(new RegExp(`^${row.label}\\s*f$`));
-      if (row.enabled) await expect(button).toBeEnabled(); else await expect(button).toBeDisabled();
-      if (activation === "click") await button.click({ force: !row.enabled });
-      else { await review.file("a.rb").getByRole("checkbox").focus(); await page.keyboard.press("f"); }
+      const button = row.label === null ? footer.getByRole("button") : footer.getByRole("button", { name: row.label, exact: true });
+      if (row.label === null) await expect(button).toHaveCount(0);
+      else if (row.enabled) await expect(button).toBeEnabled(); else await expect(button).toBeDisabled();
+      if (activation === "click" && row.enabled) await button.click();
+      else if (activation === "f") { await review.file("a.rb").getByRole("checkbox").focus(); await page.keyboard.press("f"); }
       if (row.action === "next") {
-        await expect(page.locator(".context-title")).toContainText(next!.title);
+        await expect(page.locator(".top-bar .command")).toContainText(next!.title);
         await expect(drawer).toHaveCount(0);
-      } else if (row.action === "notes") {
-        await expect(drawer).toBeVisible();
-        await expect(page.locator(".context-title")).toContainText(first.title);
       } else if (row.action === "finish") {
-        await expect(footer).toContainText("Review finished");
+        await expect(page.locator(".pulls-view")).toBeVisible();
         const snapshot = await page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.inboxSnapshot());
         expect(snapshot.rows.find(candidate => candidate.repoId === first.repoId)?.review?.finish).not.toBeNull();
       } else {
-        await expect(page.locator(".context-title")).toContainText(first.title);
+        await expect(page.locator(".top-bar .command")).toContainText(first.title);
         await expect(drawer).toHaveCount(0);
-        await expect(button).toBeDisabled();
+        if (row.label !== null) await expect(button).toBeDisabled();
       }
     } finally { release(); }
   });

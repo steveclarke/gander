@@ -96,8 +96,11 @@ function applyInbox(snapshot: InboxSnapshot): void {
 }
 async function readInbox(kind: "all" | "service" | "force"): Promise<void> {
   try {
-    applyInbox(await api.refreshInbox(kind));
-    if (kind !== "service") checkedAt.value = now.value = Date.now();
+    const snapshot = await api.refreshInbox(kind);
+    applyInbox(snapshot);
+    const observed = Object.values(snapshot.repositories).flatMap(source => source.observedAt === null ? [] : [source.observedAt]);
+    if (observed.length) checkedAt.value = Math.max(...observed);
+    now.value = Date.now();
   } catch (error) { store.error = readable((error as Error).message); }
 }
 watch(() => store.serviceStatus, (status, previous) => {
@@ -190,7 +193,9 @@ function toggleList(): void {
   if (isOnTop("pulls") && reviewOpen.value && (inList || listCoversReview.value)) leaveList();
   else showList();
 }
-watch(() => [openKey.value, store.selectedPath] as const, ([key, path]) => { if (key && path && store.view) rememberPath(reviewId(key), path); });
+watch(() => [openKey.value, store.selectedPath] as const, ([key, path]) => {
+  if (key && path && store.currentRepoId === key.repoId && store.view?.pr.number === key.prNumber) rememberPath(reviewId(key), path);
+});
 watch(openKey, (key, before) => {
   if (same(key, before ?? null)) return;
   quickFileOpen.value = false;
@@ -486,6 +491,7 @@ function run(command: Command): boolean {
   switch (command) {
     case "toggle-inbox": toggleList(); return true;
     case "filter-inbox": showList(true); return true;
+    case "refresh-reviews": void refreshAll(); return true;
     case "switch-review": pickerOpen.value = true; return true;
     case "go-back": go(backAt.value); return true;
     case "go-forward": go(forwardAt.value); return true;

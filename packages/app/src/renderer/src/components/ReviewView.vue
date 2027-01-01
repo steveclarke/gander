@@ -41,7 +41,7 @@ const accept = (note: Note): void => { void props.store.updateNote(note.id, { st
   <section class="review-view" aria-label="Review Files">
     <PanelHead id="review" @menu="(...a) => emit('menu', ...a)" @move="(...a) => emit('move', ...a)">
       <template v-if="store.view">
-        <button type="button" class="head-action" aria-label="Fetch origin" title="Fetch origin" :disabled="store.busy || store.openingPrNumber !== null" @click="emit('refresh')"><RefreshCw :size="15" /></button>
+        <button type="button" class="head-action" aria-label="Fetch origin" title="Fetch origin (F5)" :disabled="store.busy || store.openingPrNumber !== null" @click="emit('refresh')"><RefreshCw :size="15" /></button>
         <button type="button" class="head-action" :aria-pressed="remainingOnly" :aria-label="remainingOnly ? 'Show reviewed files' : 'Hide reviewed files'" :title="remainingOnly ? 'Show reviewed files' : 'Hide reviewed files'" @click="remainingOnly = !remainingOnly"><ListFilter :size="16" /></button>
         <button type="button" class="head-action" :disabled="!hasFullyReviewedDirectories(files)" aria-label="Fold finished folders" title="Fold finished folders" @click="collapseFullyReviewedDirectories(files)"><FolderCheck :size="16" /></button>
         <button type="button" class="head-action" :disabled="!hasFolders" :aria-label="folded ? 'Unfold all folders' : 'Fold all folders'" :title="folded ? 'Unfold all folders' : 'Fold all folders'" @click="toggleAllDirectories(files)"><component :is="folded ? ListChevronsUpDown : ListChevronsDownUp" :size="16" /></button>
