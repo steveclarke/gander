@@ -9,23 +9,54 @@ const git = promisify(execFile);
 test("warm scratch launch verifies and prepares a candidate while the global list is delayed", async ({ world }) => {
   test.setTimeout(120_000);
   const runs = Number(process.env.GANDER_INBOX_TIMING_RUNS ?? 1);
-  const repository = await world.addRepository({ repoId: "example/atlas" });
-  const second = await world.addRepository({ repoId: "example/birch" });
-  for (let i = 0; i < 10; i++) await world.addRepository({ repoId: `example/project-${i}` });
+  const owners = ["alpha", "cedar", "maple"];
+  const repository = await world.addRepository({ repoId: "alpha/atlas" });
+  const second = await world.addRepository({ repoId: "cedar/birch" });
+  const repositories = [repository, second];
+  for (let i = 0; i < 10; i++) repositories.push(await world.addRepository({ repoId: `${owners[i % 3]}/project-${i}` }));
+  const restricted = process.env.GANDER_INBOX_TIMING_BASELINE !== "1";
+  const credentials: Record<string, string> = {};
+  for (const [index, repo] of repositories.entries()) {
+    const owner = repo.repoId.split("/")[0]!;
+    const token = `fixture-${owner}`;
+    if (restricted) {
+      credentials[repo.repoId] = token;
+      world.github.requireToken(repo.repoId, token);
+      world.github.rollupDeniedTokens.add(token);
+    }
+    // Forty open pull requests; extra rows have no request to review, so they
+    // need no Git objects in the local fixture.
+    const count = index < 4 ? 4 : 3;
+    world.github.register(repo.repoId, Array.from({ length: count }, (_, number) => ({
+      number: number + 1, title: number === 0 ? repo.title : `Example ${number + 1}`,
+      headSha: number === 0 ? repo.headSha : (index * 100 + number).toString(16).padStart(40, "0"),
+      baseSha: repo.baseSha, requestedReviewers: [], checks: "SUCCESS", status: "SUCCESS", action: "success",
+    })));
+  }
   world.github.updatePullRequest(second.repoId, {
     number: second.number, title: second.title, headSha: second.headSha,
-    baseSha: second.baseSha, requestedReviewers: ["e2e-reviewer"],
+    baseSha: second.baseSha, requestedReviewers: ["e2e-reviewer"], status: "SUCCESS", action: "success",
   });
   world.github.updatePullRequest(repository.repoId, {
     number: repository.number, title: repository.title, headSha: repository.headSha,
-    baseSha: repository.baseSha, requestedReviewers: ["e2e-reviewer"],
+    baseSha: repository.baseSha, requestedReviewers: ["e2e-reviewer"], status: "SUCCESS", action: "success",
   });
   world.delayInboxReads(100);
   await world.restartService();
   world.github.beforeInboxCandidate = () => new Promise(resolve => setTimeout(resolve, 100));
-  const app = await world.launch();
+  const app = await world.launch(restricted ? { repositoryCredentials: credentials } : {});
+  const refreshStarted = performance.now();
   const first = await app.page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.refreshInbox());
   expect(first.rows[0]?.needsYou).toBe(true);
+  expect(first.rows).toHaveLength(40);
+  const initialRefresh = performance.now() - refreshStarted;
+  if (restricted) await expect.poll(async () => (await app.page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.inboxSnapshot())).rows.every(row => row.checks === "SUCCESS")).toBe(true);
+  await expect.poll(async () => (await app.page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.inboxSnapshot())).rows.every(row => row.pr.owner?.name === "Mira Quill")).toBe(true);
+  const initialRequests = world.github.githubRequests;
+  const quietStarted = performance.now();
+  await app.page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.refreshInbox());
+  if (restricted) await expect.poll(() => world.github.conditionalListRequests).toBe(12);
+  console.log(`40 PRs, three owners: first refresh ${initialRefresh.toFixed(0)} ms, ${initialRequests} GitHub total requests; quiet refresh ${(performance.now() - quietStarted).toFixed(0)} ms, ${world.github.githubRequests - initialRequests} total requests`);
   for (const repo of [repository, second]) {
     const clone = join(world.clonesPath, repo.repoId.replace("/", "__") + ".git");
     await expect.poll(async () => {
