@@ -662,7 +662,7 @@ onBeforeUnmount(() => stops.forEach(stop => stop()));
 <template>
   <div class="app">
     <TopBar
-      :project="openKey ? nameOf(openKey) : reopening ? nameOf(reopening.key) : null" :title="openPull?.title ?? reopening?.title ?? null" :review-key="openKey ? JSON.stringify([openKey.repoId, openKey.prNumber]) : null" :open="inboxCountsKnown ? openCount : null"
+      :project="openKey ? shortRepo(openKey.repoId) : reopening ? shortRepo(reopening.key.repoId) : null" :number="openKey?.prNumber ?? reopening?.key.prNumber ?? null" :title="openPull?.title ?? reopening?.title ?? null" :review-key="openKey ? JSON.stringify([openKey.repoId, openKey.prNumber]) : null" :open="inboxCountsKnown ? openCount : null"
       :back="label(backAt)" :forward="label(forwardAt)" :left-open="sideShown('left')" :right-open="sideShown('right')" :has-left="left.length > 0" :has-right="right.length > 0"
       :picker-open="pickerOpen" :integrated-title-bar="integratedTitleBar"
       @pick="pickerOpen = true" @back="go(backAt)" @forward="go(forwardAt)" @toggle-left="toggle('left')" @toggle-right="toggle('right')"

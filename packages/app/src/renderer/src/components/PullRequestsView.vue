@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PullRequestNumber from "./PullRequestNumber.vue";
 import { computed, nextTick, ref, shallowRef, watch } from "vue";
 import { ListFilter, RefreshCw, X } from "@lucide/vue";
 import type { InboxKey, InboxRow, InboxSnapshot } from "../../../inbox.js";
@@ -167,7 +168,7 @@ defineExpose({
       <button v-for="row in shown" :key="keyOf(row)" type="button" class="pull-row" :class="{ selected: keyOf(row) === selectedKey }" :data-inbox-key="keyOf(row)" :aria-current="keyOf(row) === selectedKey ? 'true' : undefined" @click="choose(row)">
         <PullRequestAvatar :owner="row.pr.owner" />
         <span class="title">{{ row.pr.title }}</span>
-        <span class="meta"><span class="identity">{{ shortRepo(row.repoId) }} #{{ row.prNumber }} · <span class="pr-owner-name" :title="row.pr.owner?.login">{{ ownerName(row) }}</span></span><span v-if="row.label" class="row-label" :class="{ consumed: row.label === 'Ready for review' && row.progress.finished }">{{ row.label }}</span></span>
+        <span class="meta"><span class="identity">{{ shortRepo(row.repoId) }} <PullRequestNumber :number="row.prNumber" /> · <span class="pr-owner-name" :title="row.pr.owner?.login">{{ ownerName(row) }}</span></span><span v-if="row.label" class="row-label" :class="{ consumed: row.label === 'Ready for review' && row.progress.finished }">{{ row.label }}</span></span>
         <PullRowStatus :row="row" />
       </button>
       <p v-if="initialReading" class="note" role="status">Loading pull requests…</p>

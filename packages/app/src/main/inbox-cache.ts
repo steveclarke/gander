@@ -7,7 +7,7 @@ import { getInboxPr, getPullRequest, getGithubAccount, listInboxByCredential, li
 import type { ServiceClient } from "./service-client.js";
 import type { GitEngine } from "./git.js";
 import { inboxContent, type InboxRevision, type PreparedInboxContent } from "./inbox-content.js";
-import { activeHandoff, pullRequestLabel, reviewProgress } from "./inbox-progress.js";
+import { pullRequestLabel, reviewProgress } from "./inbox-progress.js";
 import { orderInbox } from "./inbox-order.js";
 import { inboxKey, mapWorkers, readInbox, type InboxConnection, type InboxRead } from "./inbox-service.js";
 
@@ -208,11 +208,15 @@ export function createInboxCache(deps: InboxDeps) {
     return task;
   }
 
-  function progress(pr: GithubInboxPr, review: InboxRead | undefined, files: readonly FileIdentity[] | undefined) {
-    const key = review && inboxKey(review.entry);
-    const marker = key && legacyFinished.get(key);
-    const legacy = !!marker && marker.headSha === pr.headRefOid && marker.baseSha === pr.baseRefOid;
-    return reviewProgress(pr, review?.entry ?? null, files ?? (legacy ? [] : undefined), review?.supportsFinish ?? false, legacy);
+  /** Every authoritative review read updates the same content-based progress facts. */
+  function withReview(row: InboxRow, read: InboxRead | undefined, files: readonly FileIdentity[] | undefined): InboxRow {
+    const marker = legacyFinished.get(inboxKey(row));
+    const legacy = !!marker && marker.headSha === row.pr.headSha && marker.baseSha === row.pr.baseSha;
+    const revision = { headRefOid: row.pr.headSha, changedFiles: row.progress.total ?? undefined };
+    return {
+      ...row, review: read?.entry ?? null, supportsFinish: read?.supportsFinish ?? false,
+      progress: reviewProgress(revision, read?.entry ?? null, files ?? (legacy ? [] : undefined), read?.supportsFinish ?? false, legacy, row.progress),
+    };
   }
 
   function readStackMetadata(repoId: string, token: string, fresh = false): Promise<PrSummary[]> {
@@ -394,20 +398,20 @@ export function createInboxCache(deps: InboxDeps) {
       }
       const serviceError = nextServiceErrors.get(key);
       const service = { observedAt: read?.observedAt ?? null, error: serviceError ?? null };
-      const currentProgress = !read || serviceError || contentSource.error
-        ? (previousRow?.pr.headSha === value.pr.headRefOid && previousRow.pr.baseSha === value.pr.baseRefOid ? previousRow.progress : progress(value.pr, read, files)) : progress(value.pr, read, files);
+      const retained = (!read || serviceError || contentSource.error) && previousRow?.pr.headSha === value.pr.headRefOid && previousRow.pr.baseSha === value.pr.baseRefOid
+        ? previousRow.progress : reviewProgress(value.pr, null, undefined, false);
       const prior = previousRow?.pr;
       const enriched = enrichmentByKey.get(key);
       const match = enriched?.headSha === value.pr.headRefOid ? enriched : prior?.headSha === value.pr.headRefOid ? prior : undefined;
-      return {
+      return withReview({
         repoId: repo.repoId, prNumber: value.pr.number, state: value.pr.state,
-        label: pullRequestLabel(value.pr, read?.entry ?? null), progress: activeHandoff(value.pr.headRefOid, read?.entry ?? null) ? { ...currentProgress, finished: false } : currentProgress,
+        label: pullRequestLabel(value.pr, read?.entry ?? null), progress: retained,
         viewer: value.viewer,
         pr: summary(value.pr, match), createdAt: value.pr.createdAt ?? value.pr.updatedAt,
         checks: markFor(key, value)?.checks ?? null,
-        review: read?.entry ?? null, github: value.source, service, content: contentSource,
-        supportsFinish: read?.supportsFinish ?? false,
-      };
+        review: null, github: value.source, service, content: contentSource,
+        supportsFinish: false,
+      }, read, files);
     }
     const completed = new Map<string, InboxRow>();
     for (const { key, value } of requests) {
@@ -560,11 +564,12 @@ export function createInboxCache(deps: InboxDeps) {
     if (!review) return null;
     const prepared = await filesFor(repo, { number: key.prNumber, headRefOid: display.headSha, baseRefOid: display.baseSha, baseRefName: display.baseRef });
     if (fingerprint !== configIdentity(deps.repos())) return null;
-    if (row && row.pr.headSha === display.headSha && row.pr.baseSha === display.baseSha &&
-      (row.review?.reviewVersion ?? 0) <= review.entry.reviewVersion) {
+    const currentRow = rows.find(current => inboxKey(current) === inboxKey(key));
+    if (currentRow && currentRow.pr.headSha === display.headSha && currentRow.pr.baseSha === display.baseSha &&
+      (currentRow.review?.reviewVersion ?? 0) <= review.entry.reviewVersion) {
       reviews.set(inboxKey(key), review);
-      // Keep the reopened list stationary; the bulk refresh owns classification.
-      rows = rows.map(current => current === row ? { ...row, review: review.entry, supportsFinish: review.supportsFinish } : current);
+      // Preserve list order and label until the bulk refresh. The open review needs its live progress now.
+      rows = rows.map(current => current === currentRow ? withReview(current, review, prepared.files) : current);
       publish();
     }
     return { summary: display, viewer: details.viewer, prepared, stackPrs };
@@ -614,7 +619,7 @@ export function createInboxCache(deps: InboxDeps) {
     const files = ready?.files ?? (manifest && manifest.head === facts?.pr.headRefOid && manifest.base === facts?.pr.baseRefOid ? manifest.files : undefined)
       ?? (finishMatches ? entry.finish?.files : undefined);
     rows = orderInbox(rows.map(current => inboxKey(current) === key
-      ? { ...current, label: facts ? pullRequestLabel(facts.pr, entry) : current.label, progress: facts ? progress(facts.pr, read, files) : activeHandoff(current.pr.headSha, entry) ? { ...current.progress, finished: false } : current.progress, review: entry, service: fresh() }
+      ? withReview({ ...current, label: facts ? pullRequestLabel(facts.pr, entry) : current.label, service: fresh() }, read, files)
       : current));
     saveCandidates();
     publish();

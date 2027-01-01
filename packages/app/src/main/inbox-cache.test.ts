@@ -164,6 +164,26 @@ describe("cross-project inbox integration", () => {
     expect(row?.progress).toEqual({ done: 2, total: 2, finished: version !== "0.11.4" });
   });
 
+  it("updates finished progress on open before a list refresh sees the same-head handoff", async () => {
+    const { cache, deps, repositories, services } = await integration("0.11.4");
+    const repo = repositories[0]!;
+    const { pr } = await getInboxPr(repo.repoId, 1, github.token);
+    const { files } = await inboxContent(deps.git, repo.repoId, repo.url, pr);
+    const storage = services[0]!.storage;
+    for (const file of files) storage.putFileState(repo.repoId, 1, { ...file, checked: true, machine: "fixture" });
+    const entry = storage.getInbox({ repositories: [{ repoId: repo.repoId, prNumbers: [1] }] }).entries[0]!;
+    storage.finishReview(repo.repoId, 1, { expectedReviewVersion: entry.reviewVersion, headSha, baseSha, paths: files.map(file => file.path) });
+    const before = await cache.refresh();
+    const find = () => cache.snapshot().rows.find(row => row.repoId === repo.repoId)!;
+    expect(find().progress.finished).toBe(true);
+    storage.putHandoff(repo.repoId, 1, { expectedRevision: 0, headSha, by: "fixture-agent", message: null });
+    await cache.verify({ repoId: repo.repoId, prNumber: 1 });
+    expect(find().review?.handoffState.revision).toBe(1);
+    expect(find().progress).toEqual({ done: files.length, total: files.length, finished: false });
+    expect(find().label).toBe(before.rows.find(row => row.repoId === repo.repoId)?.label);
+    expect(cache.snapshot().rows.map(row => row.repoId)).toEqual(before.rows.map(row => row.repoId));
+  });
+
   it.each([ { opinions: [] }, { opinions: ["APPROVED"] } ])("a retained check mark clears for an active handoff even if content is unavailable ($opinions)", async ({ opinions }) => {
     const { cache, deps, repositories, services, pr } = await integration("0.11.4");
     const repo = repositories[0]!;

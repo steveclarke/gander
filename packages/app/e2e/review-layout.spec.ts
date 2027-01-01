@@ -71,6 +71,62 @@ test("plain pull request list shows facts, progress and newest creation first", 
   }
 });
 
+test("pull request numbers use only the accent and semibold weight in every theme and row state", async ({ world }, info) => {
+  const first = await world.addRepository({ repoId: "example/atlas", title: "Review search behavior" });
+  const second = await world.addRepository({ repoId: "example/beacon", title: "Review checkout behavior" });
+  const third = await world.addRepository({ repoId: "example/cedar", title: "Review notification behavior" });
+  const app = await world.launch();
+  const page = app.page;
+  const review = new ReviewDriver(page);
+  const checkNumber = async (scope: ReturnType<Page["locator"]>) => {
+    const number = scope.locator(".pull-request-number");
+    await expect(number).toHaveText("#1");
+    const style = await number.evaluate(el => {
+      const computed = getComputedStyle(el);
+      const parent = getComputedStyle(el.parentElement!);
+      const reference = document.createElement("span");
+      reference.style.color = "var(--accent)";
+      el.append(reference);
+      const accent = getComputedStyle(reference).color;
+      reference.remove();
+      return { color: computed.color, accent, weight: computed.fontWeight, size: computed.fontSize, parentSize: parent.fontSize, parentColor: parent.color };
+    });
+    expect(style.color).toBe(style.accent);
+    expect(style.weight).toBe("600");
+    expect(style.size).toBe(style.parentSize);
+    expect(style.parentColor).not.toBe(style.accent);
+  };
+  await review.open(first.title);
+  for (const theme of ["Catppuccin Mocha", "Gander Dark", "Gander Light"]) {
+    await page.getByRole("button", { name: "Editor settings" }).click();
+    await page.getByLabel("Color theme").selectOption(theme);
+    await page.getByRole("button", { name: "Close settings" }).click();
+    await checkNumber(top(page));
+    await review.workbench.openPullRequests();
+    const selected = row(page, first.repoId), hovered = row(page, second.repoId), focused = row(page, third.repoId);
+    await expect(selected).toHaveClass(/selected/);
+    const heights = await page.locator(".pull-row").evaluateAll(rows => rows.map(row => row.getBoundingClientRect().height));
+    await hovered.hover();
+    await focused.focus();
+    await expect(focused).toBeFocused();
+    for (const item of [selected, hovered, focused]) await checkNumber(item);
+    expect(await page.locator(".pull-row").evaluateAll(rows => rows.map(row => row.getBoundingClientRect().height))).toEqual(heights);
+    await capture(page, info, `number-list-${theme.replaceAll(" ", "-")}`);
+    await page.keyboard.press("Control+e");
+    const options = page.getByRole("option");
+    await expect(options).toHaveCount(3);
+    await options.nth(1).hover();
+    await expect(options.nth(1)).toHaveAttribute("aria-selected", "true");
+    await checkNumber(options.nth(1));
+    await page.keyboard.press("ArrowDown");
+    await expect(options.nth(2)).toHaveAttribute("aria-selected", "true");
+    await checkNumber(options.nth(2));
+    await capture(page, info, `number-picker-${theme.replaceAll(" ", "-")}`);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("q");
+  }
+});
+
 test("reviews forty pull requests across twelve repositories in the workbench", async ({ world }, info) => {
   test.setTimeout(180_000);
   const repositories = [];
@@ -253,6 +309,11 @@ test("a new handoff on a finished review restores Finish without discarding tick
   await expect(row(page, repo.repoId).getByRole("img", { name: "Review finished" })).toBeVisible();
   const response = await fetch(`${world.serviceUrl}/api/reviews/${encodeURIComponent(repo.repoId)}/1/handoff`, { method: "PUT", headers: { Authorization: `Bearer ${world.serviceToken}`, "Content-Type": "application/json" }, body: JSON.stringify({ expectedRevision: 0, headSha: repo.headSha, by: "fixture-agent", message: null }) });
   expect(response.ok).toBe(true);
+  // Open before a bulk refresh can read the new handoff.
+  await review.open(repo.title);
+  await expect(finish()).toBeEnabled();
+  await expect(page.locator(".finish-bar .count")).toContainText("2/2 files reviewed");
+  await review.workbench.openPullRequests();
   await page.locator(".top-bar .command").focus();
   await page.mouse.move(1000, 100);
   await refresh(page);

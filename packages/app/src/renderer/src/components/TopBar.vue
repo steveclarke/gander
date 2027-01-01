@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PullRequestNumber from "./PullRequestNumber.vue";
 import { ArrowLeft, ArrowRight, ChevronDown, GitPullRequest, PanelLeft, PanelRight } from "@lucide/vue";
 
 /**
@@ -8,7 +9,7 @@ import { ArrowLeft, ArrowRight, ChevronDown, GitPullRequest, PanelLeft, PanelRig
  * name opens the same kind of list.
  */
 defineProps<{
-  project: string | null; title: string | null; reviewKey: string | null; open: number | null;
+  project: string | null; number: number | null; title: string | null; reviewKey: string | null; open: number | null;
   back: string | null; forward: string | null;
   leftOpen: boolean; rightOpen: boolean; hasLeft: boolean; hasRight: boolean; pickerOpen: boolean; integratedTitleBar: boolean;
 }>();
@@ -23,7 +24,7 @@ const emit = defineEmits<{ pick: []; back: []; forward: []; toggleLeft: []; togg
       <button type="button" class="icon" :disabled="!forward" :aria-label="forward ? `Forward to ${forward} (Alt+Right)` : 'Forward'" :title="forward ? `Forward to ${forward} (Alt+Right)` : 'Forward'" @click="emit('forward')"><ArrowRight :size="16" /></button>
       <button type="button" class="command" :data-inbox-key="reviewKey" aria-haspopup="dialog" :aria-expanded="pickerOpen" title="Switch pull request (Ctrl+E)" @click="emit('pick')">
         <GitPullRequest :size="15" aria-hidden="true" />
-        <template v-if="title"><span class="project">{{ project }}</span><span class="title">{{ title }}</span></template>
+        <template v-if="title"><span class="project">{{ project }} <PullRequestNumber v-if="number !== null" :number="number" /></span><span class="title">{{ title }}</span></template>
         <span v-else class="title none">No pull request open</span>
         <span v-if="open !== null" class="counts">{{ open }} open</span>
         <ChevronDown :size="14" aria-hidden="true" />

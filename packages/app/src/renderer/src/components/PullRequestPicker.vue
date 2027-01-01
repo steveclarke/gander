@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PullRequestNumber from "./PullRequestNumber.vue";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import type { InboxKey, InboxRow } from "../../../inbox.js";
 import PullRowStatus from "./PullRowStatus.vue";
@@ -42,7 +43,7 @@ function close(): void { dialog.value?.close(); emit("close"); }
           @mousemove="active = index" @click="choose(row)"
         >
           <span class="title"><template v-for="(run, at) in highlight(row.pr.title, query)" :key="at"><mark v-if="run.matched">{{ run.text }}</mark><template v-else>{{ run.text }}</template></template></span>
-          <span class="meta"><span>{{ shortRepo(row.repoId) }} #{{ row.prNumber }} · {{ ownerName(row) }}</span><span v-if="row.label" class="row-label">{{ row.label }}</span></span>
+          <span class="meta"><span>{{ shortRepo(row.repoId) }} <PullRequestNumber :number="row.prNumber" /> · {{ ownerName(row) }}</span><span v-if="row.label" class="row-label">{{ row.label }}</span></span>
           <span class="status"><span v-if="isCurrent(row)" class="now">Open</span><PullRowStatus :row="row" /></span>
         </button>
         <p v-if="!matches.length" class="none">No matches</p>
