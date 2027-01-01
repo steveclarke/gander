@@ -735,7 +735,9 @@ describe("cross-project inbox integration", () => {
     github.register(repoId, open.map(pr => ({ ...pr, closedAs: "merged" })));
     const priorDetails = github.inboxCandidateRequests;
     const restarted = createInboxCache(deps);
+    expect((await restarted.hydrate()).liveRepositories).toEqual({});
     const result = await restarted.refresh();
+    expect(result.liveRepositories[repoId]).toBe(result.repositories[repoId]?.observedAt);
     expect(github.inboxCandidateRequests).toBe(priorDetails);
     expect(result.rows.filter(row => row.repoId === repoId)).toEqual([]);
     const saved = JSON.parse(readFileSync(deps.cachePath, "utf8")) as { github: Array<[string, unknown]> };

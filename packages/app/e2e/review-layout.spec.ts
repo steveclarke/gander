@@ -257,6 +257,41 @@ for (const closedAs of ["merged", "closed"] as const) {
   });
 }
 
+for (const recovery of ["open", "merged"] as const) {
+  test(`keeps the saved review through an offline restore when GitHub returns ${recovery}`, async ({ world }) => {
+    const first = await world.addRepository({ repoId: "example/offline-restore", title: "Saved review" });
+    const next = await world.addRepository({ repoId: "example/next-review", title: "Still to review" });
+    const app = await world.launch();
+    await new ReviewDriver(app.page).open(first.title);
+    await app.close(false);
+    world.github.unavailableRepositories.add(first.repoId);
+    world.github.beforeDetails = repoId => { if (repoId === first.repoId) throw new Error("GitHub unavailable"); };
+    await app.launch();
+    await expect(top(app.page)).toContainText(first.title);
+    await expect(app.page.locator(".error-banner")).toContainText(/GitHub|500/i);
+    await expect.poll(async () => (await snapshot(app.page)).repositories[first.repoId]?.error).toBeTruthy();
+    await expect(top(app.page)).toContainText(first.title);
+    if (recovery === "open") {
+      await app.page.getByRole("button", { name: "Editor settings" }).click();
+      await expect(app.page.getByRole("button", { name: "Close settings" })).toBeVisible();
+    } else {
+      world.github.updatePullRequest(first.repoId, { number: first.number, title: first.title, headSha: first.headSha, baseSha: first.baseSha, closedAs: "merged" });
+    }
+    world.github.unavailableRepositories.delete(first.repoId);
+    world.github.beforeDetails = undefined;
+    await refresh(app.page);
+    if (recovery === "open") {
+      await expect(files(app.page).getByRole("button", { name: "Fetch origin" })).toBeEnabled();
+      await expect(new ReviewDriver(app.page).file("a.rb").getByRole("checkbox")).toBeEnabled();
+      await expect(app.page.getByRole("button", { name: "Close settings" })).toBeVisible();
+      await expect(top(app.page)).toContainText(first.title);
+    } else {
+      await expect(top(app.page)).toContainText("No pull request open");
+      await expect(row(app.page, next.repoId)).toBeVisible();
+    }
+  });
+}
+
 test("a live terminal answer to the startup restore cannot replace a later explicit choice", async ({ world }) => {
   const first = await world.addRepository({ repoId: "example/startup-old", title: "Previous review" });
   const next = await world.addRepository({ repoId: "example/startup-choice", title: "Chosen review" });

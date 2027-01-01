@@ -5,7 +5,7 @@ import type { InboxSnapshot } from "../../../inbox.js";
 import PullRequestsView from "./PullRequestsView.vue";
 
 const snapshot = (overrides: Partial<InboxSnapshot> = {}): InboxSnapshot => ({
-  sequence: 0, viewer: null, rows: [], repositories: {}, ...overrides,
+  sequence: 0, viewer: null, rows: [], repositories: {}, liveRepositories: {}, ...overrides,
 });
 
 describe("Pull Requests list status", () => {

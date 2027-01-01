@@ -93,6 +93,54 @@ test("explicit file navigation switches the editor and folding or ticking leaves
     await expect(localStrip()).toBeVisible();
   });
 
+  await test.step("opening a folded folder arrives at its file before Space ticks it", async () => {
+    const folder = page.locator(".review-view .tnode.isdir").filter({ hasText: "folder" }).first();
+    const child = review.file("folder/feature.ts");
+    const check = child.getByRole("checkbox");
+    for (const fromLocal of [false, true]) {
+      await review.selectFile("a.rb");
+      if (fromLocal) await openLocal();
+      if (await child.isVisible()) await folder.click();
+      else { await folder.click(); await folder.click(); }
+      await expect(child).toHaveCount(0);
+      await page.keyboard.press("o");
+      await expectReview("folder/feature.ts");
+      await page.keyboard.press("Space");
+      await expect(check).toHaveAttribute("aria-checked", "true");
+      await expect(review.file("a.rb").getByRole("checkbox")).toHaveAttribute("aria-checked", "false");
+      await page.keyboard.press("Space");
+      await expect(check).toHaveAttribute("aria-checked", "false");
+    }
+  });
+
+  await test.step("next and previous unreviewed return from local reading even with one file left", async () => {
+    await review.checkFile("b.rb");
+    await review.checkFile("folder/feature.ts");
+    await review.selectFile("a.rb");
+    const check = review.file("a.rb").getByRole("checkbox");
+    for (const key of ["Shift+J", "Shift+K"]) {
+      await openLocal();
+      await page.locator(".editor-area .view-line").first().click();
+      await page.keyboard.press(key);
+      await expectReview("a.rb");
+      await expect(check).toHaveAttribute("aria-checked", "false");
+    }
+    await review.checkFile("a.rb");
+    await openLocal();
+    await page.locator(".editor-area .view-line").first().click();
+    for (const key of ["Shift+J", "Shift+K"]) {
+      await page.keyboard.press(key);
+      await expect(localStrip()).toBeVisible();
+    }
+    for (const path of ["a.rb", "b.rb", "folder/feature.ts"]) {
+      const tick = review.file(path).getByRole("checkbox");
+      await expect(tick).toHaveAttribute("aria-checked", "true");
+      await tick.click();
+      await expect(tick).toHaveAttribute("aria-checked", "false");
+    }
+    await review.selectFile("b.rb");
+  });
+
   await test.step("list row, Back, Forward and CLI", async () => {
     await openLocal();
     await review.open(second.title);

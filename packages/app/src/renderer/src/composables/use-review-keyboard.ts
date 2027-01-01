@@ -108,8 +108,7 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
         // inside and steps out to it, which is the way back.
         if (rowAt(files, at)?.type === "dir" && collapsedDirs.has(at)) {
           collapsedDirs.delete(at);
-          cursor.value = step(files, at, 1) ?? at;
-          return true;
+          return moveTo(step(files, at, 1));
         }
         const dir = rowAt(files, at)?.type === "dir" ? at : parentOf(files, at);
         if (dir === null) return true;
@@ -122,7 +121,7 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
         return true;
       }
       case "toggle-checked": {
-        mark(at, null);
+        if (rowAt(files, at)?.type === "dir" || at === store.selectedPath) mark(at, null);
         return true;
       }
       case "mark-and-advance":
@@ -131,8 +130,9 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
         // search would step over where the reviewer actually is.
         const next = nextUnmarked(files, at, command === "mark-and-advance" ? 1 : -1);
         // Only the file on screen is marked. From a folder this goes into it and marks nothing.
-        if (surface.mode() === "pulls" && at !== null && at === store.selectedPath) mark(at, true);
-        if (next !== null && next !== at) { unfoldTo(next); moveTo(next); }
+        const readingReview = surface.mode() === "pulls";
+        if (readingReview && at !== null && at === store.selectedPath) mark(at, true);
+        if (next !== null && (!readingReview || next !== at)) { unfoldTo(next); moveTo(next); }
         return true;
       }
       case "next-change":
@@ -167,8 +167,9 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
    */
   function moveTo(path: string | null): boolean {
     if (path === null) return true;
-    cursor.value = path;
+    // A file cursor must arrive at the displayed file, so Space cannot tick an unread file.
     if (rowAt(store.files(), path)?.type === "file") surface.openReviewFile(path);
+    else cursor.value = path;
     return true;
   }
 

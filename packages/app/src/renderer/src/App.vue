@@ -111,8 +111,13 @@ const rowFor = (key: InboxKey | null): InboxRow | null => rows.value.find(row =>
 
 function applyInbox(snapshot: InboxSnapshot): void {
   if (inbox.value && snapshot.sequence < inbox.value.sequence) return;
+  const repoId = reopening.value?.key.repoId ?? "";
+  const source = snapshot.repositories[repoId];
+  const observed = snapshot.liveRepositories[repoId];
+  const live = observed !== undefined && source?.error === null && source.observedAt === observed;
+  const retry = live && observed !== inbox.value?.liveRepositories[repoId];
   inbox.value = snapshot;
-  void reopenLast();
+  void reopenLast(live, retry);
 }
 async function readInbox(kind: "all" | "service" | "force"): Promise<void> {
   try {
@@ -151,17 +156,19 @@ const nameOf = (key: InboxKey): string => `${shortRepo(key.repoId)} #${key.prNum
 
 /** The review that was open when the window closed. It opens again by itself, with the panels as they were. */
 const reopening = shallowRef<OpenReview | null>(lastOpen());
-async function reopenLast(): Promise<void> {
+async function reopenLast(live: boolean, retry: boolean): Promise<void> {
   const saved = reopening.value;
   const row = saved && rowFor(saved.key);
-  if (!row) return;
+  if (!row) { if (live) nothingToReopen(); return; }
   if (!stillOpen(row)) { nothingToReopen(); return; }
   const key = keyOf(row);
-  if (same(openKey.value, key)) return;
-  arriveReviewFile();
+  if (same(openKey.value, key)) {
+    if (!retry || store.openingPrNumber !== null) return;
+  } else arriveReviewFile();
   await store.openInbox(key, row.pr);
   if (reopening.value !== saved) return;
   if (store.view?.closedAs) { nothingToReopen(); return; }
+  if (store.inboxPreview !== null) return;
   reopening.value = null;
   remember(key);
 }
@@ -661,7 +668,6 @@ onMounted(() => {
     if (target) await openExternalTarget(target);
     else await api.inboxSnapshot().then(applyInbox).catch(() => { /* The read below reports it. */ });
     await readInbox("all");
-    if (reopening.value && !rowFor(reopening.value.key)) nothingToReopen();
     await nextTick();
     if (isOnTop("pulls") && document.activeElement === document.body) void pullsView.value?.focus();
   });

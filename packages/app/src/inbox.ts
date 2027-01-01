@@ -29,6 +29,8 @@ export interface InboxSnapshot {
   viewer: string | null;
   rows: InboxRow[];
   repositories: Record<string, InboxSource>;
+  /** Successful repository listings in this app process, never restored from disk. */
+  liveRepositories: Record<string, number>;
 }
 
 export interface InboxPreview { key: InboxKey; view: PrView; }

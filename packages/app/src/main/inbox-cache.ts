@@ -63,6 +63,7 @@ export function createInboxCache(deps: InboxDeps) {
   let viewer: string | null = null;
   let rows: InboxRow[] = [];
   let repositories: Record<string, InboxSource> = {};
+  let liveRepositories: Record<string, number> = {};
   let github = new Map<string, GithubFacts>();
   const enrichmentByKey = new Map<string, PrSummary>();
   const enrichmentRequests = new Map<string, Promise<PrSummary[]>>();
@@ -105,7 +106,7 @@ export function createInboxCache(deps: InboxDeps) {
   } catch { /* A first launch has no saved candidate list. */ }
 
   function snapshot(): InboxSnapshot {
-    return { sequence, viewer, rows, repositories, refreshing };
+    return { sequence, viewer, rows, repositories, liveRepositories, refreshing };
   }
   function publish() {
     deps.changed(snapshot());
@@ -119,6 +120,7 @@ export function createInboxCache(deps: InboxDeps) {
     viewer = null;
     rows = [];
     repositories = {};
+    liveRepositories = {};
     github = new Map();
     enrichmentByKey.clear();
     legacyFinished.clear();
@@ -471,7 +473,11 @@ export function createInboxCache(deps: InboxDeps) {
     });
     const nextRows = [...completed.values()];
     if (!current()) return snapshot();
-    if (listed) lastList = now();
+    if (listed) {
+      lastList = now();
+      liveRepositories = Object.fromEntries(Object.entries(nextSources).flatMap(([repoId, source]) =>
+        source.error === null && source.observedAt !== null ? [[repoId, source.observedAt]] : []));
+    }
     for (const key of checkMarks.keys()) if (!nextGit.has(key)) checkMarks.delete(key);
     github = nextGit;
     publishedFacts.clear();
