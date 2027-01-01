@@ -40,8 +40,7 @@ export interface GanderApi {
   inboxSnapshot(): Promise<InboxSnapshot>;
   refreshInbox(kind?: InboxRefresh): Promise<InboxSnapshot>;
   openInboxPr(key: InboxKey, scope?: string, previewId?: number): Promise<PrView>;
-  prepareInboxPr(key: InboxKey): Promise<void>;
-  finishInbox(request: FinishInboxRequest, previewId?: number): Promise<FinishInboxResult>;
+  finishInbox(request: FinishInboxRequest): Promise<FinishInboxResult>;
   /** Takes back the reviewer's own finish on this pull request. */
   reopenInbox(key: InboxKey, reviewSessionId: string, expectedReviewVersion: number): Promise<void>;
   onInboxPreview(listener: (id: number, preview: InboxPreview) => void): () => void;

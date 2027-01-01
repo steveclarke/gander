@@ -16,12 +16,12 @@ test("opens and reviews pull requests under each repository's own GitHub account
   const page = app.page;
   for (const { repository } of accounts) {
     const row = page.locator(".pull-row").filter({ hasText: repository.title });
-    await expect(row).toContainText("You were asked to review it");
+    await expect(row.locator(".row-label")).toHaveCount(0);
     await row.click();
     await expect(page.locator(".top-bar .command")).toContainText(repository.title);
     const file = page.locator('.review-view .tnode[title="a.rb"]');
     await expect(file).toBeVisible();
-    await expect(page.getByText("Checking for newer commits…")).toHaveCount(0);
+    await expect(page.getByText("Checking commits…")).toHaveCount(0);
     await file.getByRole("checkbox").click();
     await expect(file.getByRole("checkbox")).toHaveAttribute("aria-checked", "true");
     // The fake GitHub rejects a mutation unless it uses the repository's assigned token.

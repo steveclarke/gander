@@ -1,5 +1,5 @@
 import type { InboxEntry, PrSummary, PrView, PrFile, Note } from "@gander/shared";
-import type { Eligibility } from "./main/inbox-eligibility.js";
+
 
 export interface InboxKey {
   repoId: string;
@@ -11,10 +11,15 @@ export interface InboxSource {
   error: string | null;
 }
 
-export interface InboxRow extends InboxKey, Eligibility {
+export type PullRequestLabel = "Draft" | "Changes requested" | "Approved" | "Ready for review";
+
+export interface InboxRow extends InboxKey {
+  state: "OPEN" | "CLOSED" | "MERGED";
+  createdAt: string;
+  label: PullRequestLabel | null;
+  progress: { done: number; total: number | null; finished: boolean };
   viewer?: string | null;
   pr: PrSummary;
-  updatedAt: string;
   checks: string | null | "unknown";
   review: InboxEntry | null;
   github: InboxSource;
@@ -46,14 +51,9 @@ export interface FinishInboxRequest {
   reviewVersion: number;
   handoffRevision: number;
   notes: Note[];
-  scope?: string;
-  /** A named candidate is verified in parallel with Finish; never substitute another PR. */
-  nextKey?: InboxKey;
   files: PrFile[];
 }
 
 export interface FinishInboxResult {
   finished: InboxEntry | null;
-  next: { key: InboxKey; view: PrView } | null;
-  nextError?: string;
 }

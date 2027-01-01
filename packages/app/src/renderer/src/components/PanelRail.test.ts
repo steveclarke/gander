@@ -8,9 +8,9 @@ describe("review workbench panels", () => {
   beforeEach(() => resetPanels("pulls"));
 
   it("offers the full-height list, files and local views in the left rail", async () => {
-    const wrapper = mount(PanelRail, { props: { side: "left", badge: 4, settingsOpen: false, keys: { pulls: "Q" } } });
+    const wrapper = mount(PanelRail, { props: { side: "left", settingsOpen: false, keys: { pulls: "Q" } } });
     expect(wrapper.findAll("[data-view]").map(button => button.attributes("data-view"))).toEqual(["pulls", "review", "explorer", "changes"]);
-    expect(wrapper.get('[data-view="pulls"]').attributes("aria-label")).toBe("Pull Requests (Q), 4 need you");
+    expect(wrapper.get('[data-view="pulls"]').attributes("aria-label")).toBe("Pull Requests (Q)");
     await wrapper.get('[data-view="review"]').trigger("click");
     expect(wrapper.emitted("choose")).toEqual([["review"]]);
     show("review");
@@ -20,7 +20,7 @@ describe("review workbench panels", () => {
   });
 
   it("moves a focused panel across sides and remembers the placement", async () => {
-    const wrapper = mount(PanelRail, { props: { side: "left", badge: null, keys: {} } });
+    const wrapper = mount(PanelRail, { props: { side: "left", keys: {} } });
     await wrapper.get('[data-view="pulls"]').trigger("keydown", { altKey: true, key: "ArrowRight" });
     expect(wrapper.emitted("move")).toEqual([["pulls", "right", null]]);
     moveView("pulls", "right", null, () => "review");

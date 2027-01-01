@@ -56,7 +56,7 @@ const visibleNotes = computed(() => statusFilter.value === "all"
 const noteGroups = computed(() => [
   { key: "open", label: "Open", notes: visibleNotes.value.filter((note) => note.state === "open") },
   { key: "in-progress", label: "In progress", notes: visibleNotes.value.filter((note) => note.state === "in_progress" && note.inProgressNote === null) },
-  { key: "waiting", label: "Waiting on you", notes: visibleNotes.value.filter((note) => note.state === "in_progress" && note.inProgressNote !== null) },
+  { key: "waiting", label: "Answered", notes: visibleNotes.value.filter((note) => note.state === "in_progress" && note.inProgressNote !== null) },
   { key: "addressed", label: "Addressed", notes: visibleNotes.value.filter((note) => note.state === "addressed") },
   { key: "resolved", label: "Resolved", notes: visibleNotes.value.filter((note) => note.state === "resolved") },
 ].filter((group) => group.notes.length > 0));
@@ -97,7 +97,7 @@ function noteMarkdown(note: Note): string {
     const commit = note.commitRef ? ` (${note.commitRef})` : "";
     parts.push("", `Agent update${commit}: ${note.summary ?? "Addressed"}`);
   }
-  if (note.state === "in_progress" && note.inProgressNote) parts.push("", `Waiting on reviewer: ${note.inProgressNote}`);
+  if (note.state === "in_progress" && note.inProgressNote) parts.push("", `Answered: ${note.inProgressNote}`);
   if (note.sourceContext) {
     const { startLine, lines } = note.sourceContext;
     const source = lines
@@ -137,7 +137,7 @@ async function copyAll(): Promise<void> {
       <button
         class="close dockbtn"
         :aria-label="dock === 'right' ? 'Dock notes below the diff' : 'Dock notes beside the diff'"
-        :title="dock === 'right' ? 'Dock below the diff' : 'Dock beside the diff'"
+        :title="dock === 'right' ? 'Dock below diff' : 'Dock beside diff'"
         @click="$emit('dock', dock === 'right' ? 'bottom' : 'right')"
       >
         <component :is="dock === 'right' ? PanelBottom : PanelRight" :size="15" />
@@ -168,7 +168,7 @@ async function copyAll(): Promise<void> {
     />
 
     <div v-if="notes.length === 0 && !noteDraft" class="empty">
-      <p>Capture a note about the selected file or line.</p>
+      <p>No notes</p>
       <button type="button" @click="emit('addNote')">
         <Plus :size="14" aria-hidden="true" />
         Add note <kbd>N</kbd>
@@ -176,7 +176,7 @@ async function copyAll(): Promise<void> {
     </div>
 
     <div v-else-if="notes.length > 0 && visibleNotes.length === 0" class="empty filtered-empty">
-      <p>No notes have this status.</p>
+      <p>No matching notes</p>
       <button type="button" @click="statusFilter = 'all'">Show all notes</button>
     </div>
 

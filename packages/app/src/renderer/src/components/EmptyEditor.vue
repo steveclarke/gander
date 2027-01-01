@@ -7,10 +7,10 @@ defineProps<{ opening: boolean }>();
   <div class="empty-editor">
     <p v-if="opening" role="status"><span class="spinner spin" />Opening…</p>
     <dl v-else>
-      <dt>Choose from the list</dt><dd><kbd>↑</kbd><kbd>↓</kbd><kbd>Enter</kbd></dd>
-      <dt>Find a pull request</dt><dd><kbd>Ctrl</kbd><kbd>E</kbd></dd>
-      <dt>Go to the list, and back</dt><dd><kbd>Q</kbd></dd>
-      <dt>Show every key</dt><dd><kbd>?</kbd></dd>
+      <dt>Open Pull Request</dt><dd><kbd>↑</kbd><kbd>↓</kbd><kbd>Enter</kbd></dd>
+      <dt>Go to Pull Request</dt><dd><kbd>Ctrl</kbd><kbd>E</kbd></dd>
+      <dt>Toggle Pull Requests</dt><dd><kbd>Q</kbd></dd>
+      <dt>Keyboard Shortcuts</dt><dd><kbd>?</kbd></dd>
     </dl>
   </div>
 </template>

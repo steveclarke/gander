@@ -33,7 +33,7 @@ export function answerZones(ed: editor.ICodeEditor, accept: (note: Note, accepte
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = accepted ? "Take Back" : "Accept";
-    button.title = accepted ? "Go back to not having accepted this answer" : "Accept this answer";
+    button.title = accepted ? "Undo acceptance" : "Accept answer";
     button.addEventListener("click", () => accept(note, !accepted));
     const foot = document.createElement("p");
     foot.className = "foot";

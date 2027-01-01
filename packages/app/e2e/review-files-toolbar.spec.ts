@@ -25,7 +25,7 @@ test("review file toolbar controls folder disclosure and remaining files", async
   await expect(toolbar.getByRole("button")).toHaveCount(5);
   await expect(toolbar).toBeVisible();
   const progress = app.page.locator(".finish-bar .count");
-  await expect(progress).toContainText("0 of 6 files reviewed");
+  await expect(progress).toContainText("0/6 files reviewed");
 
   await toolbar.getByRole("button", { name: "Fold all folders" }).click();
   await expect(review.file("src/main.ts")).toHaveCount(0);
@@ -53,7 +53,7 @@ test("review file toolbar controls folder disclosure and remaining files", async
   await reviewedVisibility.click();
   await expect(reviewedVisibility).toHaveAttribute("aria-pressed", "true");
   await expect(reviewedVisibility).toHaveAttribute("aria-label", "Show reviewed files");
-  await expect(progress).toContainText("2 of 6 files reviewed");
+  await expect(progress).toContainText("2/6 files reviewed");
   await expect(review.file("a.rb")).toHaveCount(0);
   await expect(review.file("src/main.ts")).toHaveCount(0);
 

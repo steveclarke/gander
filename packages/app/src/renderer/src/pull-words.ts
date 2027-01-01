@@ -1,61 +1,13 @@
 import type { InboxRow } from "../../inbox.js";
 
-/** The words a person reads for what the review server and GitHub report. */
-export type SectionId = "needs" | "waiting" | "drafts" | "finished";
-export const SECTIONS: { id: SectionId; title: string }[] = [
-  { id: "needs", title: "Needs you" },
-  { id: "waiting", title: "Waiting" },
-  { id: "drafts", title: "Drafts" },
-  // Still open on GitHub, so they count in the total; this says why they are not waiting.
-  { id: "finished", title: "Reviewed by you" },
-];
+export function stillOpen(row: InboxRow): boolean { return row.state === "OPEN"; }
 
-export function stillOpen(row: InboxRow): boolean {
-  return row.reason !== "Merged" && row.reason !== "Closed";
-}
-
-export function sectionOf(row: InboxRow): SectionId {
-  if (row.needsYou) return "needs";
-  if (row.reason === "Draft") return "drafts";
-  if (row.reason === "Reviewed" || !stillOpen(row)) return "finished";
-  return "waiting";
-}
-
-const WORDS: Record<InboxRow["reason"], string> = {
-  "Note answered": "Your note was answered",
-  "Agent handed off": "Agent says it's finished",
-  "Changed since your review": "Changed since you reviewed it",
-  "Review requested": "You were asked to review it",
-  "Waiting for current handoff": "Agent is still working on it",
-  "Handoff withdrawn": "Agent took it back to work on",
-  "Note in progress": "Your note is being worked on",
-  "Review in progress": "Ready for you to finish",
-  Waiting: "No review asked for yet",
-  Draft: "Draft",
-  Reviewed: "You finished this review",
-  Merged: "Merged",
-  Closed: "Closed",
-  "Source unavailable": "Could not be checked",
-  Refreshing: "Checking…",
-};
-
-export function reasonFor(row: InboxRow): string {
-  if (row.github.error) return "GitHub could not be reached";
-  if (row.service.error) return "Review server could not be reached";
-  if (row.content.error) return "Its changes could not be read";
-  return WORDS[row.reason];
-}
-
-/** When the reviewer pressed Finish, for a review that is finished. */
-export const finishedAt = (row: InboxRow | null): string | null => row?.reason === "Reviewed" ? row.review?.finish?.at ?? null : null;
+export const finishedAt = (row: InboxRow | null): string | null => row?.progress.finished ? row.review?.finish?.at ?? null : null;
 export const clock = (at: string): string => new Date(at).toLocaleString("en-US", { weekday: "long", month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 export const shortRepo = (repoId: string): string => repoId.split("/").at(-1) ?? repoId;
-export function ownerName(row: Pick<InboxRow, "pr" | "viewer">, viewer: string | null | undefined): string {
-  const owner = row.pr.owner;
-  if (!owner) return "Unknown";
-  const login = row.viewer ?? viewer;
-  return login && owner.login.toLowerCase() === login.toLowerCase() ? "You" : owner.name;
+export function ownerName(row: Pick<InboxRow, "pr">): string {
+  return row.pr.owner?.name ?? "Unknown";
 }
 
 export function age(at: string, now = Date.now()): string {
@@ -67,8 +19,8 @@ export function age(at: string, now = Date.now()): string {
   return days === 1 ? "yesterday" : `${days} days ago`;
 }
 
-export function matchesWords(row: InboxRow, viewer: string | null | undefined, query: string): boolean {
-  const text = `${row.pr.title} ${row.repoId} #${row.prNumber} ${ownerName(row, viewer)} ${row.pr.owner?.login ?? ""} ${reasonFor(row)}`.toLowerCase();
+export function matchesWords(row: InboxRow, query: string): boolean {
+  const text = `${row.pr.title} ${row.repoId} #${row.prNumber} ${ownerName(row)} ${row.pr.owner?.login ?? ""} ${row.label ?? ""}`.toLowerCase();
   return query.toLowerCase().split(/\s+/).filter(Boolean).every(word => text.includes(word));
 }
 

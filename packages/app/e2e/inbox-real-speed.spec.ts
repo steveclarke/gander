@@ -190,40 +190,37 @@ test("real network inbox launch, prepared clicks, revisits and Finish", async ({
     const count = await page.evaluate(async () => (await (window as unknown as { gander: GanderApi }).gander.inboxSnapshot()).rows.length);
     expect(count).toBe(40);
   }
-  await expect.poll(() => app.prepared("example/speed-1", 1), { timeout: 60_000 }).toBe(true);
-  await expect(page.getByRole("button", { name: "Add note (N)" })).toBeEnabled();
-  for (const path of ["0-first.ts", "a.rb", "b.rb"]) await new ReviewDriver(page).checkFile(path);
-  await expect(page.getByRole("button", { name: "Finish and Open Next" })).toBeEnabled();
-  started = Date.now();
-  trace("speed.finish.start");
-  await page.keyboard.press("f");
-  await firstChange(page, 1);
-  outside.finish.push(Date.now() - started);
-  const initialFinish = await insideAction(page, "finish", JSON.stringify(["example/speed-0", 1]), true, false);
-  finish.push(initialFinish.firstChange!);
-  trace("speed.finish.firstChange", { ms: finish[0], outsideMs: outside.finish[0], insideStartedAt: initialFinish.start });
-  for (let run = 1; run < 20; run++) {
+  const finishedKeys = new Set<string>();
+  for (let run = 0; run < 20; run++) {
     await expect(page.getByRole("button", { name: "Add note (N)" })).toBeEnabled({ timeout: 30_000 });
-    const selected = await page.locator(".top-bar .command").getAttribute("data-inbox-key");
+    const selected = (await page.locator(".top-bar .command").getAttribute("data-inbox-key"))!;
+    expect(finishedKeys.has(selected)).toBe(false);
+    finishedKeys.add(selected);
     const checks = page.locator(".tnode [role=checkbox]");
     for (let index = 0; index < await checks.count(); index++) {
       const checkbox = checks.nth(index);
       if (await checkbox.getAttribute("aria-checked") !== "true") await checkbox.click();
       await expect(checkbox).toHaveAttribute("aria-checked", "true");
     }
-    await expect(page.getByRole("button", { name: "Finish and Open Next" })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Finish", exact: true })).toBeEnabled();
     started = Date.now();
     trace("speed.finish.start", { run });
     await page.keyboard.press("f");
-    await expect.poll(() => page.locator(".top-bar .command").getAttribute("data-inbox-key"), { intervals: [10, 20, 50] }).not.toBe(selected);
-    const next = JSON.parse((await page.locator(".top-bar .command").getAttribute("data-inbox-key"))!) as [string, number];
-    await firstChange(page, Number(next[0].split("-").at(-1)));
+    const focused = page.locator(".pull-row:focus");
+    await expect(focused).toBeVisible();
     outside.finish.push(Date.now() - started);
-    const timing = await insideAction(page, "finish", selected!, true, false);
+    const timing = await insideAction(page, "finish", selected, true, false);
     finish.push(timing.firstChange!);
-    trace("speed.finish.firstChange", { run, ms: finish.at(-1), outsideMs: outside.finish.at(-1), insideStartedAt: timing.start });
+    trace("speed.finish.list", { run, ms: finish.at(-1), outsideMs: outside.finish.at(-1), insideStartedAt: timing.start });
+    await expect(page.locator(".top-bar .command")).toContainText("No pull request open");
+    if (run === 19) break;
+    const key = (await focused.getAttribute("data-inbox-key"))!;
+    const [repoId] = JSON.parse(key) as [string, number];
+    await focused.click();
+    await firstChange(page, Number(repoId.split("-").at(-1)));
+    const opening = await insideAction(page, "click", key, true, true);
+    expect(opening.firstChange).toBeLessThanOrEqual(200);
   }
-  await expect(page.getByRole("button", { name: "Add note (N)" })).toBeEnabled({ timeout: 30_000 });
   const response = await fetch(`${world.serviceUrl}/api/inbox`, { method: "POST", headers: { Authorization: `Bearer ${world.serviceToken}`, "Content-Type": "application/json" }, body: JSON.stringify({ repositories: Array.from({ length: 12 }, (_, index) => ({ repoId: `example/speed-${index}`, prNumbers: index < 4 ? [1, 2, 3, 4] : [1, 2, 3] })) }) });
   const { entries } = await response.json() as { entries: Array<{ finish: unknown }> };
   expect(entries.filter(entry => entry.finish)).toHaveLength(20);
@@ -262,7 +259,7 @@ for (const action of ["switch", "refuse", "refuse after switch", "quit"] as cons
     for (let index = 0; index < 3; index++) {
       const repo = await world.addRepository({ repoId: `example/finish-${index}`, title: `Finish ${index}` });
       repositories.push(repo);
-      world.github.updatePullRequest(repo.repoId, { number: 1, title: repo.title, headSha: repo.headSha, baseSha: repo.baseSha, requestedReviewers: ["e2e-reviewer"], updatedAt: `2026-01-0${index + 1}T00:00:00Z` });
+      world.github.updatePullRequest(repo.repoId, { number: 1, title: repo.title, headSha: repo.headSha, baseSha: repo.baseSha, requestedReviewers: ["e2e-reviewer"], createdAt: `2026-01-0${3 - index}T00:00:00Z`, updatedAt: `2026-01-0${index + 1}T00:00:00Z` });
     }
     const first = repositories[0]!, second = repositories[1]!, third = repositories[2]!;
     const held = gate();
@@ -282,8 +279,8 @@ for (const action of ["switch", "refuse", "refuse after switch", "quit"] as cons
     try {
       await page.keyboard.press("f");
       await held.arrived;
-      await expect(page.locator(".top-bar .command")).toContainText(second.title);
-      await expect(page.getByRole("button", { name: "Add note (N)" })).toBeDisabled();
+      await expect(page.locator(".pulls-view")).toBeVisible();
+      await expect(review.pullRequest(second.title)).toBeFocused();
       expect((await entry()).finish).toBeNull();
       if (action === "switch") await review.open(third.title);
       if (action === "refuse after switch") {
@@ -305,7 +302,7 @@ for (const action of ["switch", "refuse", "refuse after switch", "quit"] as cons
         await expect(page.locator(".error-banner")).toBeVisible();
         await expect(page.locator(".top-bar .command")).toContainText(third.title);
         await expect(page.locator(".error-banner")).toContainText(`${first.repoId}#1`);
-        await expect(page.getByText("Checking for newer commits…")).toBeVisible();
+        await expect(page.getByText("Checking commits…")).toBeVisible();
         expect((await entry()).finish).toBeNull();
         selection.release();
         await expect(page.getByRole("button", { name: "Add note (N)" })).toBeEnabled();
@@ -326,7 +323,7 @@ test("legacy work service opens a prepared PR without downloading its large revi
   const first = await world.addRepository({ repoId: "example/first-review", title: "First review" });
   const large = await world.addRepository({ repoId: "example/large-history", title: "Large work review" });
   for (const [index, repo] of [first, large].entries()) {
-    world.github.updatePullRequest(repo.repoId, { number: 1, title: repo.title, headSha: repo.headSha, baseSha: repo.baseSha, requestedReviewers: ["e2e-reviewer"], updatedAt: `2026-01-0${index + 1}T00:00:00Z` });
+    world.github.updatePullRequest(repo.repoId, { number: 1, title: repo.title, headSha: repo.headSha, baseSha: repo.baseSha, requestedReviewers: ["e2e-reviewer"], createdAt: `2026-01-0${3 - index}T00:00:00Z`, updatedAt: `2026-01-0${index + 1}T00:00:00Z` });
   }
   for (let number = 2; number < 40; number++) {
     await first.checkout.git(["update-ref", `refs/pull/${number}/head`, first.headSha]);

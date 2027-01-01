@@ -37,7 +37,6 @@ export type Command =
   | "show-changes"
   | "toggle-right"
   | "refresh-reviews"
-  | "finish-to-list"
   | "finish-review";
 
 export interface Binding {
@@ -66,8 +65,8 @@ export const BINDINGS: Binding[] = [
   { command: "dismiss", keys: ["Escape"], label: "Esc", description: "Close what is open on top", group: "Move" },
 
   { command: "toggle-checked", keys: ["m", "c", " "], label: "m / c / Space", description: "Mark or unmark this file, or the whole directory", group: "Review" },
-  { command: "mark-and-advance", keys: ["J"], label: "⇧J", description: "Mark it and go to the next unmarked file", group: "Review" },
-  { command: "mark-and-retreat", keys: ["K"], label: "⇧K", description: "Mark it and go to the previous unmarked file", group: "Review" },
+  { command: "mark-and-advance", keys: ["J"], label: "⇧J", description: "Mark and Go to Next File", group: "Review" },
+  { command: "mark-and-retreat", keys: ["K"], label: "⇧K", description: "Mark and Go to Previous File", group: "Review" },
   { command: "capture-note", keys: ["n"], label: "n", description: "Capture a note", group: "Review" },
   { command: "toggle-notes", keys: ["N"], label: "⇧N", description: "Show or hide the notes", group: "Review" },
 
@@ -75,19 +74,18 @@ export const BINDINGS: Binding[] = [
   { command: "previous-change", keys: ["["], label: "[", description: "Previous change in this file", group: "Read" },
   { command: "delta-view", keys: ["d"], label: "d", description: "Changes since your review", group: "Read" },
 
-  { command: "finish-review", keys: ["f"], label: "f", description: "Finish, and open the next one", group: "Review" },
-  { command: "finish-to-list", keys: ["l"], label: "l", description: "Finish, and go back to the list", group: "Review" },
-  { command: "toggle-inbox", keys: ["q", "Q"], label: "q", description: "Go to the pull request list, and back", group: "Panels" },
-  { command: "filter-inbox", keys: ["/"], label: "/", description: "Filter the pull request list", group: "Panels" },
-  { command: "refresh-reviews", keys: ["F5"], label: "F5", description: "Check for changes now", group: "Panels" },
-  { command: "switch-review", keys: ["e"], meta: true, label: "⌘E", description: "Switch pull request", group: "Panels" },
-  { command: "go-back", keys: ["ArrowLeft"], alt: true, label: "⌥←", description: "Back to the pull request you were in", group: "Panels" },
-  { command: "go-forward", keys: ["ArrowRight"], alt: true, label: "⌥→", description: "Forward again", group: "Panels" },
-  { command: "toggle-tree", keys: ["b"], meta: true, label: "⌘B", description: "Show or hide the left side bar", group: "Panels" },
-  { command: "toggle-right", keys: ["b"], meta: true, alt: true, label: "⌘⌥B", description: "Show or hide the right side bar", group: "Panels" },
+  { command: "finish-review", keys: ["f"], label: "f", description: "Finish review", group: "Review" },
+  { command: "toggle-inbox", keys: ["q", "Q"], label: "q", description: "Toggle Pull Requests", group: "Panels" },
+  { command: "filter-inbox", keys: ["/"], label: "/", description: "Filter Pull Requests", group: "Panels" },
+  { command: "refresh-reviews", keys: ["F5"], label: "F5", description: "Refresh", group: "Panels" },
+  { command: "switch-review", keys: ["e"], meta: true, label: "⌘E", description: "Go to Pull Request", group: "Panels" },
+  { command: "go-back", keys: ["ArrowLeft"], alt: true, label: "⌥←", description: "Go Back", group: "Panels" },
+  { command: "go-forward", keys: ["ArrowRight"], alt: true, label: "⌥→", description: "Go Forward", group: "Panels" },
+  { command: "toggle-tree", keys: ["b"], meta: true, label: "⌘B", description: "Toggle Left Side Bar", group: "Panels" },
+  { command: "toggle-right", keys: ["b"], meta: true, alt: true, label: "⌘⌥B", description: "Toggle Right Side Bar", group: "Panels" },
   { command: "show-explorer", keys: ["E"], meta: true, label: "⌘⇧E", description: "Explorer", group: "Panels" },
   { command: "show-changes", keys: ["G"], meta: true, label: "⌘⇧G", description: "Current Diff", group: "Panels" },
-  { command: "help", keys: ["?"], label: "?", description: "This list", group: "Panels" },
+  { command: "help", keys: ["?"], label: "?", description: "Keyboard Shortcuts", group: "Panels" },
 ];
 
 export const GROUPS: Binding["group"][] = ["Move", "Review", "Read", "Panels"];

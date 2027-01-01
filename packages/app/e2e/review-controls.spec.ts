@@ -77,7 +77,7 @@ for (const control of controls) for (const activation of ["Space", "Enter", "mou
       case "Finish":
         await review.checkFile("a.rb");
         await review.checkFile("b.rb");
-        button = page.getByRole("button", { name: "Finish, Back to List" });
+        button = page.getByRole("button", { name: "Finish", exact: true });
         break;
       case "Notes": button = page.getByRole("button", { name: "Notes", exact: true }); break;
       case "Inbox Q": button = page.locator('.rail-action[data-view="pulls"]'); break;
@@ -277,12 +277,12 @@ test("a command-line target wins while the previous file's diff is pending", asy
 const footerCases = [
   { state: "closed answered", label: null, enabled: false, action: "stay", next: true },
   { state: "answered", label: null, enabled: false, action: "stay", next: false },
-  { state: "unsaved draft", label: "Finish, Back to List", enabled: false, action: "stay", next: false },
-  { state: "already finished", label: "Open Next", enabled: true, action: "next", next: true },
+  { state: "unsaved draft", label: "Finish", enabled: false, action: "stay", next: false },
+  { state: "already finished", label: "Back to List", enabled: true, action: "finish", next: true },
   { state: "nothing left", label: "Back to List", enabled: true, action: "finish", next: false },
-  { state: "all checked", label: "Finish, Back to List", enabled: true, action: "finish", next: false },
+  { state: "all checked", label: "Finish", enabled: true, action: "finish", next: false },
   { state: "source down", label: null, enabled: false, action: "stay", next: false },
-  { state: "still opening", label: "Finish, Back to List", enabled: false, action: "stay", next: false },
+  { state: "still opening", label: "Finish", enabled: false, action: "stay", next: false },
   { state: "remaining files", label: null, enabled: false, action: "stay", next: false },
 ] as const;
 for (const row of footerCases) for (const activation of ["click", "f"] as const) {
@@ -311,9 +311,9 @@ for (const row of footerCases) for (const activation of ["click", "f"] as const)
         await page.getByRole("textbox", { name: "Note text" }).fill("Unsaved draft");
         await drawer.getByRole("button", { name: "Close notes" }).click();
       } else if (row.state === "already finished" || row.state === "nothing left") {
-        await footer.getByRole("button", { name: next ? "Finish and Open Next" : "Finish, Back to List" }).click();
-        if (next) await expect(page.locator(".top-bar .command")).toContainText(next.title);
-        else await expect(page.locator(".pulls-view")).toBeVisible();
+        await footer.getByRole("button", { name: "Finish", exact: true }).click();
+        await expect(page.locator(".pulls-view")).toBeVisible();
+        await expect.poll(async () => (await page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.inboxSnapshot())).rows.find(candidate => candidate.repoId === first.repoId)?.review?.finish).not.toBeNull();
         await review.open(first.title);
       } else if (row.state === "source down") {
         await world.stopService();
@@ -324,20 +324,16 @@ for (const row of footerCases) for (const activation of ["click", "f"] as const)
         world.github.beforeDetails = (_repo, number) => number === first.number ? held : undefined;
         await review.workbench.openPullRequests();
         await review.pullRequest(first.title).click();
-        await expect(page.getByText("Checking for newer commits…")).toBeVisible();
+        await expect(page.getByText("Checking commits…")).toBeVisible();
       }
       const button = row.label === null ? footer.getByRole("button") : footer.getByRole("button", { name: row.label, exact: true });
       if (row.label === null) await expect(button).toHaveCount(0);
       else if (row.enabled) await expect(button).toBeEnabled(); else await expect(button).toBeDisabled();
       if (activation === "click" && row.enabled) await button.click();
       else if (activation === "f") { await review.file("a.rb").getByRole("checkbox").focus(); await page.keyboard.press("f"); }
-      if (row.action === "next") {
-        await expect(page.locator(".top-bar .command")).toContainText(next!.title);
-        await expect(drawer).toHaveCount(0);
-      } else if (row.action === "finish") {
+      if (row.action === "finish") {
         await expect(page.locator(".pulls-view")).toBeVisible();
-        const snapshot = await page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.inboxSnapshot());
-        expect(snapshot.rows.find(candidate => candidate.repoId === first.repoId)?.review?.finish).not.toBeNull();
+        await expect.poll(async () => (await page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.inboxSnapshot())).rows.find(candidate => candidate.repoId === first.repoId)?.review?.finish).not.toBeNull();
       } else {
         await expect(page.locator(".top-bar .command")).toContainText(first.title);
         await expect(drawer).toHaveCount(0);

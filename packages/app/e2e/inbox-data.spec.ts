@@ -25,8 +25,7 @@ test("warm scratch launch verifies and prepares a candidate while the global lis
       world.github.requireToken(repo.repoId, token);
       world.github.rollupDeniedTokens.add(token);
     }
-    // Forty open pull requests; extra rows have no request to review, so they
-    // need no Git objects in the local fixture.
+    // Forty open pull requests; the two newest have local Git objects.
     const count = index < 4 ? 4 : 3;
     world.github.register(repo.repoId, Array.from({ length: count }, (_, number) => ({
       number: number + 1, title: number === 0 ? repo.title : `Example ${number + 1}`,
@@ -36,11 +35,11 @@ test("warm scratch launch verifies and prepares a candidate while the global lis
   }
   world.github.updatePullRequest(second.repoId, {
     number: second.number, title: second.title, headSha: second.headSha,
-    baseSha: second.baseSha, requestedReviewers: ["e2e-reviewer"], status: "SUCCESS", action: "success",
+    baseSha: second.baseSha, createdAt: "2026-01-02T00:00:00Z", requestedReviewers: ["e2e-reviewer"], status: "SUCCESS", action: "success",
   });
   world.github.updatePullRequest(repository.repoId, {
     number: repository.number, title: repository.title, headSha: repository.headSha,
-    baseSha: repository.baseSha, requestedReviewers: ["e2e-reviewer"], status: "SUCCESS", action: "success",
+    baseSha: repository.baseSha, createdAt: "2026-01-03T00:00:00Z", requestedReviewers: ["e2e-reviewer"], status: "SUCCESS", action: "success",
   });
   world.delayInboxReads(100);
   await world.restartService();
@@ -48,7 +47,7 @@ test("warm scratch launch verifies and prepares a candidate while the global lis
   const app = await world.launch(restricted ? { repositoryCredentials: credentials } : {});
   const refreshStarted = performance.now();
   const first = await app.page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.refreshInbox());
-  expect(first.rows[0]?.needsYou).toBe(true);
+  expect(first.rows[0]?.repoId).toBe(repository.repoId);
   expect(first.rows).toHaveLength(40);
   const initialRefresh = performance.now() - refreshStarted;
   if (restricted) await expect.poll(async () => (await app.page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.inboxSnapshot())).rows.every(row => row.checks === "SUCCESS")).toBe(true);

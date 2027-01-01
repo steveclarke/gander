@@ -8,7 +8,7 @@ import { ArrowLeft, ArrowRight, ChevronDown, GitPullRequest, PanelLeft, PanelRig
  * name opens the same kind of list.
  */
 defineProps<{
-  project: string | null; title: string | null; reviewKey: string | null; needs: number | null; open: number | null;
+  project: string | null; title: string | null; reviewKey: string | null; open: number | null;
   back: string | null; forward: string | null;
   leftOpen: boolean; rightOpen: boolean; hasLeft: boolean; hasRight: boolean; pickerOpen: boolean; integratedTitleBar: boolean;
 }>();
@@ -25,13 +25,13 @@ const emit = defineEmits<{ pick: []; back: []; forward: []; toggleLeft: []; togg
         <GitPullRequest :size="15" aria-hidden="true" />
         <template v-if="title"><span class="project">{{ project }}</span><span class="title">{{ title }}</span></template>
         <span v-else class="title none">No pull request open</span>
-        <span v-if="needs !== null" class="counts"><strong :class="{ none: needs === 0 }">{{ needs }} need{{ needs === 1 ? "s" : "" }} you</strong><span>{{ open }} open</span></span>
+        <span v-if="open !== null" class="counts">{{ open }} open</span>
         <ChevronDown :size="14" aria-hidden="true" />
       </button>
     </div>
     <div class="layout">
-      <button v-if="hasLeft" type="button" class="icon" :aria-pressed="leftOpen" :aria-label="`${leftOpen ? 'Hide' : 'Show'} the left side bar (Ctrl+B)`" :title="`${leftOpen ? 'Hide' : 'Show'} the left side bar (Ctrl+B)`" @click="emit('toggleLeft')"><PanelLeft :size="16" /></button>
-      <button v-if="hasRight" type="button" class="icon" :aria-pressed="rightOpen" :aria-label="`${rightOpen ? 'Hide' : 'Show'} the right side bar (Ctrl+Alt+B)`" :title="`${rightOpen ? 'Hide' : 'Show'} the right side bar (Ctrl+Alt+B)`" @click="emit('toggleRight')"><PanelRight :size="16" /></button>
+      <button v-if="hasLeft" type="button" class="icon" :aria-pressed="leftOpen" :aria-label="`${leftOpen ? 'Hide' : 'Show'} left sidebar (Ctrl+B)`" :title="`${leftOpen ? 'Hide' : 'Show'} left sidebar (Ctrl+B)`" @click="emit('toggleLeft')"><PanelLeft :size="16" /></button>
+      <button v-if="hasRight" type="button" class="icon" :aria-pressed="rightOpen" :aria-label="`${rightOpen ? 'Hide' : 'Show'} right sidebar (Ctrl+Alt+B)`" :title="`${rightOpen ? 'Hide' : 'Show'} right sidebar (Ctrl+Alt+B)`" @click="emit('toggleRight')"><PanelRight :size="16" /></button>
     </div>
   </header>
 </template>
@@ -52,8 +52,6 @@ const emit = defineEmits<{ pick: []; back: []; forward: []; toggleLeft: []; togg
 .title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--workbench-foreground); font-weight: 600; }
 .title.none { font-weight: 400; color: var(--muted-foreground); }
 .counts { flex: none; margin-left: auto; padding-left: 12px; display: flex; gap: 10px; font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.counts strong { font-weight: 600; color: var(--accent); }
 .icon:focus-visible, .command:focus-visible { outline: 1px solid var(--accent); outline-offset: 0; }
 .layout { display: flex; justify-content: flex-end; gap: 2px; padding-right: 10px; }
-.counts strong.none { color: var(--muted-foreground); font-weight: 400; }
 </style>

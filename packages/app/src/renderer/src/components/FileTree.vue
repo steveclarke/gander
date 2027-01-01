@@ -135,7 +135,7 @@ function jumpShortcut(path: string): string | undefined {
           :class="{ on: dirStateFor(node) === 'all', part: dirStateFor(node) === 'some' }"
           role="checkbox"
           :aria-checked="dirAriaChecked(node)"
-          :title="dirStateFor(node) === 'all' ? 'Take the ticks off everything in this folder' : 'Mark everything in this folder reviewed'"
+          :title="dirStateFor(node) === 'all' ? 'Unmark folder' : 'Mark folder reviewed'"
           tabindex="0"
           @click.stop="checkDir(node)"
           @keydown.enter.space.stop.prevent="checkDir(node)"
@@ -182,7 +182,7 @@ function jumpShortcut(path: string): string | undefined {
           :class="{ on: reviewFile(node)?.checked }"
           role="checkbox"
           :aria-checked="reviewFile(node)?.checked"
-          :title="reviewFile(node)?.checked ? 'Take the tick off' : 'Mark reviewed'"
+          :title="reviewFile(node)?.checked ? 'Unmark reviewed' : 'Mark reviewed'"
           tabindex="0"
           @click.stop="toggleFile(node.file.path, reviewFile(node)?.checked ?? false)"
           @keydown.enter.space.stop.prevent="toggleFile(node.file.path, reviewFile(node)?.checked ?? false)"
@@ -202,7 +202,7 @@ function jumpShortcut(path: string): string | undefined {
                once there is more than one. -->
           <span v-if="noteCounts.get(node.file.path)! > 1" class="note-count">{{ noteCounts.get(node.file.path) }}</span>
         </span>
-        <span v-if="reviewFile(node)?.changedSince" class="delta-mark" title="Changed since you reviewed it" />
+        <span v-if="reviewFile(node)?.changedSince" class="delta-mark" title="Changed since review" />
         <span v-if="showStatus" class="st" :class="node.file.status" :title="STATUS[node.file.status]">{{ node.file.status }}</span>
       </div>
     </template>

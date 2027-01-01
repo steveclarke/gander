@@ -37,7 +37,7 @@ Gander starts from a local Git repository and turns it into a review hub: Git su
 - Pull Requests lists open reviews across all registered repositories and separates work that needs the reviewer from waiting work, drafts, and finished reviews.
 - Choosing a pull request replaces the list with its full-height Review Files panel. Its title and the overall counts stay in the top bar. Back restores the prior review and reading position.
 - Explorer and Current Diff retain their own checkout context. Each sidebar view can move between the left and right sides, remain pinned or open temporarily, and remembers its placement across launches.
-- Completing all files and accepting answered notes enables Finish. Finish records the review and can open the named next pull request; Reopen undoes a Finish on supporting review servers.
+- Completing all files and accepting answered notes enables Finish. Finish records the review and returns to the pull request list; Reopen undoes a Finish on supporting review servers.
 - GitHub is the only forge in v1. Git and filesystem failures remain visible.
 
 ## Product Principles

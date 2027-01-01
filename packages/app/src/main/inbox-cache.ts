@@ -7,7 +7,7 @@ import { getInboxPr, getPullRequest, getGithubAccount, listInboxByCredential, li
 import type { ServiceClient } from "./service-client.js";
 import type { GitEngine } from "./git.js";
 import { inboxContent, type InboxRevision, type PreparedInboxContent } from "./inbox-content.js";
-import { deriveInboxEntry } from "./inbox-eligibility.js";
+import { pullRequestLabel, reviewProgress } from "./inbox-progress.js";
 import { orderInbox } from "./inbox-order.js";
 import { inboxKey, mapWorkers, readInbox, type InboxConnection, type InboxRead } from "./inbox-service.js";
 
@@ -25,7 +25,6 @@ export interface InboxDeps {
 
 interface CachedCandidateList {
   identity: string;
-  keys: InboxKey[];
   github?: Array<[string, GithubFacts]>;
   marks?: Array<[string, CheckMark]>;
   viewer?: string | null;
@@ -101,8 +100,7 @@ export function createInboxCache(deps: InboxDeps) {
   let candidates: CachedCandidateList | null = null;
   try {
     const parsed = JSON.parse(readFileSync(deps.cachePath, "utf8")) as CachedCandidateList;
-    if (typeof parsed.identity === "string" && Array.isArray(parsed.keys)
-      && parsed.keys.every(key => typeof key.repoId === "string" && Number.isSafeInteger(key.prNumber))) candidates = parsed;
+    if (typeof parsed.identity === "string") candidates = parsed;
   } catch { /* A first launch has no saved candidate list. */ }
 
   function snapshot(): InboxSnapshot {
@@ -149,45 +147,32 @@ export function createInboxCache(deps: InboxDeps) {
       }
       viewer = candidates.viewer ?? null;
       repositories = candidates.repositories ?? {};
-      if (Array.isArray(candidates.rows)) {
-        rows = candidates.rows.filter(row => row?.pr && github.has(inboxKey(row))).map(row => rowWithCheck({ ...row, review: null }, github));
-        for (const row of rows) if (row.reason !== "Refreshing") enrichmentByKey.set(inboxKey(row), row.pr);
-      } else {
-        // Earlier caches saved the GitHub facts and ordered candidate keys. Restore
-        // those rows too, leaving authored reasons unknown until the service answers.
-        const ready = new Set(candidates.keys.map(inboxKey));
-        rows = [...github].map(([key, fact]) => {
-          const { pr, source, viewer } = fact;
-          return {
-            repoId: key.slice(0, key.lastIndexOf("#")), prNumber: pr.number, viewer,
-            pr: summary(pr), updatedAt: pr.updatedAt, needsYou: ready.has(key), reason: pr.isDraft ? "Draft" : "Refreshing",
-            checks: markFor(key, fact)?.checks ?? null,
-            review: null, github: source, service: missing(), content: missing(), supportsFinish: false,
-          };
-        });
-        const restored = new Map(rows.map(row => [inboxKey(row), row]));
-        rows = candidates.keys.flatMap(key => restored.get(inboxKey(key)) ?? []).concat(orderInbox(rows.filter(row => !ready.has(inboxKey(row)))));
-      }
+      const savedRows = new Map((candidates.rows ?? []).map(row => [inboxKey(row), row]));
+      rows = orderInbox([...github].map(([key, fact]) => {
+        const { pr, source, viewer } = fact;
+        const prior = savedRows.get(key);
+        const display = summary(pr, prior?.pr);
+        if (prior?.pr) enrichmentByKey.set(key, display);
+        return {
+          repoId: key.slice(0, key.lastIndexOf("#")), prNumber: pr.number, viewer,
+          pr: display, state: pr.state, createdAt: pr.createdAt ?? pr.updatedAt,
+          label: prior?.label ?? pullRequestLabel(pr, null), progress: prior?.progress ?? reviewProgress(pr, null, undefined, false),
+          checks: markFor(key, fact)?.checks ?? null,
+          review: null, github: source, service: missing(), content: missing(), supportsFinish: false,
+        };
+      }));
     }
   }
 
   function saveCandidates() {
-    const ready = rows.filter(row => row.needsYou).map(({ repoId, prNumber }) => ({ repoId, prNumber }));
-    // A failed source cannot turn a previously confirmed candidate into an empty list.
-    const unknown = candidates?.identity === identity ? candidates.keys.filter(key => {
-      const row = rows.find(row => inboxKey(row) === inboxKey(key));
-      return row && row.needsYou === null;
-    }) : [];
-    const keys = [...new Map([...ready, ...unknown].map(key => [inboxKey(key), key])).values()];
     const open = [...github].filter(([, value]) => value.pr.state === "OPEN");
     const marks = open.flatMap(([key, fact]) => {
       const mark = markFor(key, fact);
       return mark ? [[key, mark] as [string, CheckMark]] : [];
     });
-    candidates = { identity, keys, github: open, marks, viewer, repositories, rows: rows.filter(row => github.get(inboxKey(row))?.pr.state === "OPEN").map(row => ({ ...row, review: null, checks: null })) };
+    candidates = { identity, github: open, marks, viewer, repositories, rows: rows.filter(row => github.get(inboxKey(row))?.pr.state === "OPEN").map(row => ({ ...row, review: null, checks: null })) };
     try { writeFileSync(deps.cachePath, JSON.stringify(candidates), { mode: 0o600 }); }
     catch (error) { console.warn("Unable to save inbox candidates", String(error)); }
-    return keys;
   }
 
   const preparedKey = (repo: RepoEntry, pr: InboxRevision) => JSON.stringify([repo.repoId, repo.url, pr.headRefOid, pr.baseRefOid]);
@@ -223,16 +208,11 @@ export function createInboxCache(deps: InboxDeps) {
     return task;
   }
 
-  function classify(pr: GithubInboxPr, account: string, review: InboxRead, files: readonly FileIdentity[]) {
-    const key = inboxKey(review.entry);
-    const marker = legacyFinished.get(key);
-    if (marker && (marker.headSha !== pr.headRefOid || marker.baseSha !== pr.baseRefOid || review.entry.addressedNoteIds.length)) legacyFinished.delete(key);
-    if (!review.supportsFinish && files.length === 0 && legacyFinished.has(key) && pr.state === "OPEN" && !pr.isDraft) return { needsYou: false, reason: "Reviewed" as const };
-    return deriveInboxEntry({
-      state: pr.state, draft: pr.isDraft, headSha: pr.headRefOid, author: pr.author?.login ?? null, viewer: account,
-      requestedReviewers: pr.reviewRequests.nodes.flatMap(node => node.requestedReviewer?.login ? [node.requestedReviewer.login] : []),
-      review: review.entry, supportsFinish: review.supportsFinish, files,
-    });
+  function progress(pr: GithubInboxPr, review: InboxRead | undefined, files: readonly FileIdentity[] | undefined) {
+    const key = review && inboxKey(review.entry);
+    const marker = key && legacyFinished.get(key);
+    const legacy = !!marker && marker.headSha === pr.headRefOid && marker.baseSha === pr.baseRefOid;
+    return reviewProgress(pr, review?.entry ?? null, files ?? (legacy ? [] : undefined), review?.supportsFinish ?? false, legacy);
   }
 
   function readStackMetadata(repoId: string, token: string, fresh = false): Promise<PrSummary[]> {
@@ -279,7 +259,6 @@ export function createInboxCache(deps: InboxDeps) {
     const nextServiceErrors = new Map<string, string>();
     const seenThisTick = new Set<string>();
     const terminalThisTick = new Set<string>();
-    const absentSinceLaunch = new Set<string>();
     let enrichment: Promise<PrSummary[][]> | null = null;
     let checkEnrichment: (() => Promise<void>) | null = null;
     let nextViewer = viewer;
@@ -318,7 +297,6 @@ export function createInboxCache(deps: InboxDeps) {
             // Only PRs observed open in this running session get a final detail read.
             // A successful fresh listing can discard absent metadata from the previous launch.
             if (!seenOpen.has(key)) {
-              absentSinceLaunch.add(key);
               nextGit.delete(key);
               nextReviews.delete(key);
               nextContent.delete(key);
@@ -342,21 +320,11 @@ export function createInboxCache(deps: InboxDeps) {
           seenThisTick.add(key);
         }
       }
-      if (current() && candidates?.identity === identity && absentSinceLaunch.size) {
-        // The successful GitHub listing already disproves these old candidate keys.
-        // Wake launch selection before waiting for slower review servers.
-        candidates = { ...candidates, keys: candidates.keys.filter(key => !absentSinceLaunch.has(inboxKey(key))) };
-      }
-      // Start the likely first candidates' immutable Git reads while the review
-      // servers are answering. Final eligibility still comes from the live join.
+      // Prepare the first two rows while the review servers answer.
       if (current()) {
-        const likely = [...nextGit.entries()].filter(([, value]) => value.pr.state === "OPEN" && !value.pr.isDraft)
-          .sort(([leftKey, left], [rightKey, right]) => {
-            const saved = candidates?.keys ?? [];
-            const rank = (key: string, value: GithubFacts) => saved.some(candidate => inboxKey(candidate) === key) ? 0 :
-              value.pr.reviewRequests.nodes.some(node => node.requestedReviewer?.login === value.viewer) ? 1 : 2;
-            return rank(leftKey, left) - rank(rightKey, right) || left.pr.updatedAt.localeCompare(right.pr.updatedAt);
-          }).slice(0, 2);
+        const likely = [...nextGit.entries()].filter(([, value]) => value.pr.state === "OPEN")
+          .sort(([leftKey, left], [rightKey, right]) => (right.pr.createdAt ?? right.pr.updatedAt).localeCompare(left.pr.createdAt ?? left.pr.updatedAt)
+            || leftKey.slice(0, leftKey.lastIndexOf("#")).localeCompare(rightKey.slice(0, rightKey.lastIndexOf("#"))) || right.pr.number - left.pr.number).slice(0, 2);
         for (const [key, value] of likely) {
           const repo = repos.find(repo => key.startsWith(repo.repoId + "#"));
           if (repo) void filesFor(repo, value.pr, true).catch(error => console.warn("Could not prepare inbox preview", String(error)));
@@ -413,7 +381,7 @@ export function createInboxCache(deps: InboxDeps) {
     async function buildRow({ repo, key, value }: typeof requests[number]): Promise<InboxRow> {
       const previousRow = previous.get(key);
       const read = nextReviews.get(key);
-      let files: ChangedFile[] = [];
+      let files: ChangedFile[] | undefined;
       let contentSource = value.pr.state !== "OPEN" ? previousRow?.content ?? missing() : missing();
       if (value.pr.state === "OPEN" && read && (read.entry.files.length || read.entry.finish)) {
         try {
@@ -426,17 +394,16 @@ export function createInboxCache(deps: InboxDeps) {
       }
       const serviceError = nextServiceErrors.get(key);
       const service = { observedAt: read?.observedAt ?? null, error: serviceError ?? null };
-      const eligibility = value.pr.state !== "OPEN" ? { needsYou: false, reason: value.pr.state === "MERGED" ? "Merged" as const : "Closed" as const }
-        : !read || serviceError || value.source.error || contentSource.error
-          ? deriveInboxEntry(null, previousRow && { needsYou: previousRow.needsYou, reason: previousRow.reason })
-          : classify(value.pr, value.viewer, read, files);
+      const currentProgress = !read || serviceError || contentSource.error
+        ? (previousRow?.pr.headSha === value.pr.headRefOid && previousRow.pr.baseSha === value.pr.baseRefOid ? previousRow.progress : progress(value.pr, read, files)) : progress(value.pr, read, files);
       const prior = previousRow?.pr;
       const enriched = enrichmentByKey.get(key);
       const match = enriched?.headSha === value.pr.headRefOid ? enriched : prior?.headSha === value.pr.headRefOid ? prior : undefined;
       return {
-        repoId: repo.repoId, prNumber: value.pr.number, ...eligibility,
+        repoId: repo.repoId, prNumber: value.pr.number, state: value.pr.state,
+        label: pullRequestLabel(value.pr, read?.entry ?? null), progress: currentProgress,
         viewer: value.viewer,
-        pr: summary(value.pr, match), updatedAt: value.pr.updatedAt,
+        pr: summary(value.pr, match), createdAt: value.pr.createdAt ?? value.pr.updatedAt,
         checks: markFor(key, value)?.checks ?? null,
         review: read?.entry ?? null, github: value.source, service, content: contentSource,
         supportsFinish: read?.supportsFinish ?? false,
@@ -603,20 +570,11 @@ export function createInboxCache(deps: InboxDeps) {
     return { summary: display, viewer: details.viewer, prepared, stackPrs };
   }
 
-  async function prepareReview(key: InboxKey): Promise<void> {
-    const repo = deps.repos().find(repo => repo.repoId === key.repoId);
-    const pr = github.get(inboxKey(key))?.pr;
-    if (!repo || !pr || pr.state !== "OPEN" || oversized.has(preparedKey(repo, pr))) return;
-    finishTrace("prepare.start", inboxKey(key));
-    const result = await filesFor(repo, pr);
-    finishTrace("prepare.end", inboxKey(key), { files: result.files.length });
-  }
-
   async function prepareCandidates(options: { scope?: string; after?: InboxKey }): Promise<void> {
     if (options !== activePreparation) return;
     const generation = preparationGeneration;
     const repos = deps.repos();
-    const next = rows.filter(row => !options.after || inboxKey(row) !== inboxKey(options.after)).map(({ repoId, prNumber }) => ({ repoId, prNumber }));
+    const next = rows.filter(row => row.state === "OPEN" && (!options.after || inboxKey(row) !== inboxKey(options.after))).map(({ repoId, prNumber }) => ({ repoId, prNumber }));
     finishTrace("prepare.batch", options.after ? inboxKey(options.after) : "startup", { keys: next.map(inboxKey), scope: options.scope });
     await mapWorkers(next, 2, async key => {
       if (generation !== preparationGeneration || options !== activePreparation) return;
@@ -655,10 +613,8 @@ export function createInboxCache(deps: InboxDeps) {
     const finishMatches = entry.finish?.headSha === row.pr.headSha && entry.finish?.baseSha === row.pr.baseSha;
     const files = ready?.files ?? (manifest && manifest.head === facts?.pr.headRefOid && manifest.base === facts?.pr.baseRefOid ? manifest.files : undefined)
       ?? (finishMatches ? entry.finish?.files : undefined);
-    const eligibility = facts && files ? classify(facts.pr, facts.viewer, read, files)
-      : finishMatches ? { needsYou: false, reason: "Reviewed" as const } : { needsYou: row.needsYou, reason: row.reason };
     rows = orderInbox(rows.map(current => inboxKey(current) === key
-      ? { ...current, ...eligibility, review: entry, service: fresh() }
+      ? { ...current, label: facts ? pullRequestLabel(facts.pr, entry) : current.label, progress: facts ? progress(facts.pr, read, files) : current.progress, review: entry, service: fresh() }
       : current));
     saveCandidates();
     publish();
@@ -669,8 +625,8 @@ export function createInboxCache(deps: InboxDeps) {
     if (!row || row.supportsFinish || row.pr.headSha !== headSha || row.pr.baseSha !== baseSha) return;
     invalidate();
     legacyFinished.set(id, { headSha, baseSha });
-    rows = orderInbox(rows.map(current => inboxKey(current) === id ? { ...current, needsYou: false, reason: "Reviewed" } : current));
+    rows = orderInbox(rows.map(current => inboxKey(current) === id ? { ...current, progress: { ...current.progress, finished: true } } : current));
     publish();
   }
-  return { snapshot, hydrate, preview, refresh, verify, prepareAfter, prepareReview, invalidate, applyEntry, applyLegacyFinish };
+  return { snapshot, hydrate, preview, refresh, verify, prepareAfter, invalidate, applyEntry, applyLegacyFinish };
 }

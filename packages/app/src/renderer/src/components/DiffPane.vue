@@ -452,8 +452,8 @@ watch(pendingReveal, (target) => { if (target !== null) reveal(); }, { flush: "p
           role="tab"
           :aria-selected="view === 'since'"
           :class="{ active: view === 'since' }"
-          aria-label="Only what changed since you reviewed it (D)"
-          title="Only what changed since you reviewed it (D)"
+          aria-label="Changed since review (D)"
+          title="Changed since review (D)"
           @click="view = 'since'"
         >
           <FileClock :size="15" />
@@ -474,7 +474,7 @@ watch(pendingReveal, (target) => { if (target !== null) reveal(); }, { flush: "p
         v-if="currentReviewFile"
         class="check"
         :class="{ on: currentReviewFile.checked }"
-        :title="currentReviewFile.checked ? 'Take the tick off (Space)' : 'Mark reviewed (Space)'"
+        :title="currentReviewFile.checked ? 'Unmark reviewed (Space)' : 'Mark reviewed (Space)'"
         @click="store.setChecked(current.path, !currentReviewFile.checked)"
       >
         <Check v-if="currentReviewFile.checked" :size="14" :stroke-width="3" />
@@ -483,7 +483,7 @@ watch(pendingReveal, (target) => { if (target !== null) reveal(); }, { flush: "p
     </header>
     <div v-if="currentReviewFile?.changedSince" class="banner">
       <TriangleAlert :size="14" />
-      <span>Changed since you reviewed it, so its tick was taken off.</span>
+      <span>Changed since review</span>
     </div>
     <div v-if="isBinary && imageLoading" class="binary-note">Loading image preview…</div>
     <div v-else-if="isBinary && imageError" class="binary-note" role="alert">Image preview failed: {{ imageError }}</div>

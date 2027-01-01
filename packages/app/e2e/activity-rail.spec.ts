@@ -77,7 +77,7 @@ test("moves a panel across the workbench and remembers its floating placement", 
   await expect(list()).toBeVisible();
   await expect(page.locator(".review-view")).toBeVisible();
   await icon().click({ button: "right" });
-  await page.getByRole("menuitemradio", { name: "Show Only While in Use" }).click();
+  await page.getByRole("menuitemradio", { name: "Auto Hide" }).click();
   await expect(list()).toHaveClass(/floating/);
   await page.locator(".filehead .path").click();
   await expect(list()).toBeHidden();

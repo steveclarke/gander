@@ -22,7 +22,7 @@ const repoId = computed(() => props.store.currentRepoId ?? props.store.targetRep
 const destination = computed(() => {
   const name = props.store.serviceStatus.serverName;
   if (!name || repoId.value === null) return name ? `${name} · ` : "";
-  return `Notes save to ${name} · `;
+  return `Notes: ${name} · `;
 });
 // The warning replaces the routine label rather than joining it, so it is never the part
 // the status bar truncates.
@@ -33,17 +33,13 @@ const label = computed(() => props.store.serviceStatus.claimLost
 const savedDiffLabel = computed(() => {
   const view = props.store.view;
   if (!view || view.serviceStateFresh !== false) return "";
-  const opening = props.store.openingPrNumber !== null;
-  const listed = props.store.inboxPreview?.pr;
-  if (listed && ((view.reviewHeadSha ?? view.pr.headSha) !== listed.headSha || view.pr.baseRef !== listed.baseRef)) {
-    return opening ? "Saved diff differs from the listed head or base branch; checking live commits." : "Saved diff differs from the listed head or base branch; live commits are unverified.";
-  }
-  if (opening) return "Showing saved diff while checking live commits.";
   if (view.closedAs) {
     const state = view.closedAs === "merged" ? "Merged" : "Closed";
-    return view.files.length ? `${state}. Showing the saved diff, read only.` : `${state}. Read only.`;
+    return `${state} · ${view.files.length ? "Saved diff" : "Read only"}`;
   }
-  return "Showing saved diff; refresh to verify live commits.";
+  const listed = props.store.inboxPreview?.pr;
+  if (listed && ((view.reviewHeadSha ?? view.pr.headSha) !== listed.headSha || view.pr.baseRef !== listed.baseRef)) return "Saved diff · Outdated";
+  return "Saved diff";
 });
 
 const serviceLabel = computed(() => {
@@ -73,7 +69,7 @@ const serviceTitle = computed(() => {
     <span
       v-else
       class="service"
-      :class="{ down: store.serviceStatus.state === 'unreachable' || store.serviceStatus.state === 'incompatible', warning: store.serviceStatus.state === 'newer' || store.serviceStatus.claimLost }"
+      :class="{ down: store.serviceStatus.state === 'unreachable' || store.serviceStatus.state === 'incompatible', warning: store.serviceStatus.claimLost }"
       :title="serviceTitle"
       role="status"
     >
@@ -81,7 +77,7 @@ const serviceTitle = computed(() => {
       <span class="service-label">{{ label }}</span>
     </span>
     <button v-if="!store.localView && repoId !== null && store.serviceStatus.serverName" type="button" class="change-server" :aria-label="`Change where ${repoId} saves notes`" @click="$emit('changeServer', repoId)">Change</button>
-    <span v-if="store.openingPrNumber !== null" class="fetch" role="status">Checking for newer commits…</span>
+    <span v-if="store.openingPrNumber !== null" class="fetch" role="status">Checking commits…</span>
     <span v-if="store.view?.diffOutdated" class="diff-status" role="status" :title="OUTDATED_TERMINAL_DIFF">{{ OUTDATED_TERMINAL_DIFF }}</span>
     <span v-else-if="savedDiffLabel" class="diff-status" :title="savedDiffLabel">{{ savedDiffLabel }}</span>
     <template v-if="store.githubViewedSync.failed > 0">

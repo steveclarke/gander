@@ -11,15 +11,15 @@ const snapshot = (overrides: Partial<InboxSnapshot> = {}): InboxSnapshot => ({
 describe("Pull Requests list status", () => {
   it("shows loading until the first empty GitHub answer arrives", async () => {
     const wrapper = shallowMount(PullRequestsView, { props: { snapshot: snapshot(), selected: null, checking: false, checkedText: "" } });
-    expect(wrapper.text()).toContain("Reading pull requests…");
-    expect(wrapper.text()).not.toContain("No open pull requests.");
+    expect(wrapper.text()).toContain("Loading pull requests…");
+    expect(wrapper.text()).not.toContain("No open pull requests");
     await wrapper.setProps({ snapshot: snapshot({ sequence: 1, refreshing: true }) });
-    expect(wrapper.text()).toContain("Reading pull requests…");
+    expect(wrapper.text()).toContain("Loading pull requests…");
     await wrapper.setProps({ snapshot: snapshot({ sequence: 1, repositories: { "example/atlas": { observedAt: 1, error: null } } }) });
-    expect(wrapper.text()).toContain("No open pull requests.");
-    expect(wrapper.text()).not.toContain("Reading pull requests…");
+    expect(wrapper.text()).toContain("No open pull requests");
+    expect(wrapper.text()).not.toContain("Loading pull requests…");
     await wrapper.setProps({ snapshot: snapshot({ sequence: 2, refreshing: true, repositories: { "example/atlas": { observedAt: 1, error: null } } }) });
-    expect(wrapper.text()).toContain("No open pull requests.");
+    expect(wrapper.text()).toContain("No open pull requests");
     wrapper.unmount();
   });
 
@@ -28,7 +28,7 @@ describe("Pull Requests list status", () => {
     const wrapper = shallowMount(PullRequestsView, { props: { snapshot: failed, selected: null, checking: false, checkedText: "" } });
     expect(wrapper.get(".problem").text()).toContain("Sign in to GitHub for atlas.");
     expect(wrapper.get(".problem p").attributes("title")).toContain("No GitHub token. Add one in Settings");
-    expect(wrapper.text()).not.toContain("No open pull requests.");
+    expect(wrapper.text()).not.toContain("No open pull requests");
     wrapper.unmount();
   });
 
@@ -39,7 +39,7 @@ describe("Pull Requests list status", () => {
       sequence: 1, repositories: { "example/atlas": source, "example/beacon": { observedAt: null, error: "Repository forbidden" } },
       rows: [{
         repoId: "example/atlas", prNumber: 1, pr: { githubId: "PR_fixture_1", number: 1, title: "Review a fixture change", body: "", draft: false, baseRef: "main", headRef: "feature", baseSha: "a", headSha: "b", stack: null, owner: null },
-        updatedAt: "2026-01-01T00:00:00Z", needsYou: null, reason: "Refreshing", checks: null, review: null, github: source, service: { observedAt: 1, error: serviceError }, content: source, supportsFinish: true,
+        createdAt: "2026-01-01T00:00:00Z", state: "OPEN", label: null, progress: { done: 0, total: 2, finished: false }, checks: null, review: null, github: source, service: { observedAt: 1, error: serviceError }, content: source, supportsFinish: true,
       }],
     });
     const wrapper = shallowMount(PullRequestsView, { props: { snapshot: failed, selected: null, checking: false, checkedText: "" } });

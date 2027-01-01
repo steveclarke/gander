@@ -8,7 +8,7 @@ import type { EffectiveTreeTypography } from "../../../settings.js";
 import type { Store } from "../store.js";
 import type { JumpTarget } from "../tree-jump.js";
 import type { Side, ViewId } from "../panels.js";
-import { ownerName, reasonFor } from "../pull-words.js";
+import { ownerName } from "../pull-words.js";
 import { basename } from "../paths.js";
 import { allDirectoriesCollapsed, collapseFullyReviewedDirectories, hasFullyReviewedDirectories, remainingOnly, toggleAllDirectories } from "../tree-nav.js";
 import FileTree from "./FileTree.vue";
@@ -16,7 +16,7 @@ import OverlayScroll from "./OverlayScroll.vue";
 import PanelHead from "./PanelHead.vue";
 
 /** The files of the pull request under review, at the full height of the side bar. */
-const props = defineProps<{ store: Store; opening: boolean; checking: boolean; row: InboxRow | null; viewer: string | null; iconTheme: FileIconThemeId; typography: EffectiveTreeTypography; jumpTargets: ReadonlyMap<string, JumpTarget> }>();
+const props = defineProps<{ store: Store; opening: boolean; checking: boolean; row: InboxRow | null; iconTheme: FileIconThemeId; typography: EffectiveTreeTypography; jumpTargets: ReadonlyMap<string, JumpTarget> }>();
 const emit = defineEmits<{
   list: [];
   refresh: [];
@@ -29,7 +29,7 @@ const emit = defineEmits<{
 const files = computed(() => props.store.view?.files ?? []);
 const folded = computed(() => allDirectoriesCollapsed(files.value));
 const hasFolders = computed(() => files.value.some(file => file.path.includes("/")));
-const handoff = computed(() => props.row?.reason === "Agent handed off" ? props.row.review?.handoffState.handoff ?? null : null);
+const handoff = computed(() => props.row?.label === "Ready for review" ? props.row.review?.handoffState.handoff ?? null : null);
 
 // A note the author answered is one more thing to read, beside the files. Accepting it is the
 // reviewer's own act: ticking the file it is on does not do it. Once accepted it stays here.
@@ -49,10 +49,10 @@ const accept = (note: Note): void => { void props.store.updateNote(note.id, { st
     </PanelHead>
     <template v-if="store.view || store.inboxPreview">
       <div v-if="row" class="about">
-        <p v-if="row.needsYou" class="why">{{ reasonFor(row) }}</p>
+        <p v-if="row.label" class="why">{{ row.label }}</p>
         <p v-if="handoff?.message" class="message">{{ handoff.message }}</p>
         <p class="facts">
-          <span>By {{ ownerName(row, viewer).replace("You", "you") }}</span>
+          <span>By {{ ownerName(row) }}</span>
           <span v-if="store.view?.closedAs">{{ store.view.closedAs === "merged" ? "Merged" : "Closed" }} <a v-if="store.currentRepoId" :href="`https://github.com/${store.currentRepoId}/pull/${store.view.pr.number}`" target="_blank" rel="noopener">GitHub</a></span>
           <span v-else-if="store.view?.pr.draft">Draft</span>
           <span v-if="row.checks === 'SUCCESS'"><Check :size="13" class="ok" />Checks passed</span>
@@ -62,8 +62,8 @@ const accept = (note: Note): void => { void props.store.updateNote(note.id, { st
       </div>
       <div v-if="answered.length" class="answers" role="group" aria-label="Answers to your notes">
         <div v-for="note in answered" :key="note.id" class="answer" :class="{ done: note.state === 'resolved' }">
-          <span class="cb" :class="{ on: note.state === 'resolved' }" role="checkbox" tabindex="0" :aria-checked="note.state === 'resolved'" :aria-label="note.state === 'resolved' ? 'You accepted this answer' : 'Accept this answer'" :title="note.state === 'resolved' ? 'You accepted this answer' : 'Accept this answer'" @click="accept(note)" @keydown.enter.space.prevent.stop="accept(note)"><Check :size="12" :stroke-width="3" /></span>
-          <button type="button" title="Go to its line" @click="emit('openNote', note)">
+          <span class="cb" :class="{ on: note.state === 'resolved' }" role="checkbox" tabindex="0" :aria-checked="note.state === 'resolved'" :aria-label="note.state === 'resolved' ? 'Answer accepted' : 'Accept answer'" :title="note.state === 'resolved' ? 'Answer accepted' : 'Accept answer'" @click="accept(note)" @keydown.enter.space.prevent.stop="accept(note)"><Check :size="12" :stroke-width="3" /></span>
+          <button type="button" title="Go to line" @click="emit('openNote', note)">
             <span class="ask">You: {{ note.text }}</span>
             <span class="reply">Answer: {{ note.summary ?? "Done" }}</span>
             <span v-if="note.path" class="where">{{ basename(note.path) }}{{ note.line ? ` line ${note.line}` : "" }}</span>
@@ -71,10 +71,10 @@ const accept = (note: Note): void => { void props.store.updateNote(note.id, { st
         </div>
       </div>
       <div v-if="store.view && !(remainingOnly && files.every(file => file.checked))" class="scroll-host"><FileTree :store="store" :icon-theme="iconTheme" :typography="typography" :jump-targets="jumpTargets" @select="emit('read', $event)" /><OverlayScroll /></div>
-      <p v-else-if="store.view" class="note">Every file is reviewed.</p>
+      <p v-else-if="store.view" class="note">All files reviewed</p>
     </template>
     <div v-else-if="!opening" class="welcome">
-      <p>No pull request is open.</p>
+      <p>No pull request open</p>
       <button type="button" @click="emit('list')">Choose a Pull Request</button>
     </div>
   </section>

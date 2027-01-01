@@ -65,11 +65,13 @@ describe("StatusBar", () => {
     mutableStore.serviceStatus = { state: "incompatible", serviceVersion: "0.0.9", supportedVersion: "0.1.0", reason: "update service" };
     await wrapper.vm.$nextTick();
     expect(wrapper.get(".service").text()).toContain("too old · update to 0.1.0");
+    expect(wrapper.get(".service").classes()).toContain("down");
 
     mutableStore.serviceStatus = { state: "newer", serviceVersion: "0.2.0", supportedVersion: "0.1.0" };
     await wrapper.vm.$nextTick();
     expect(wrapper.get(".service").text()).toContain("newer · app supports 0.1.0");
-    expect(wrapper.get(".service").classes()).toContain("warning");
+    expect(wrapper.get(".service").classes()).not.toContain("warning");
+    expect(wrapper.get(".service").classes()).not.toContain("down");
 
     wrapper.unmount();
   });
@@ -121,7 +123,7 @@ describe("StatusBar", () => {
     }) as unknown as Store;
     const wrapper = mount(StatusBar, { props: { store: routed, treeVisible: true, isDevelopment: false, worktreeLabel: null, zoomLevel: 0 } });
 
-    expect(wrapper.get(".service-label").text()).toBe("Notes save to Team · Service connected · 0.11.0");
+    expect(wrapper.get(".service-label").text()).toBe("Notes: Team · Service connected · 0.11.0");
     await wrapper.get(".change-server").trigger("click");
     expect(wrapper.emitted("changeServer")).toEqual([["acme/harbor"]]);
 

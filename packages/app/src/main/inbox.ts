@@ -20,15 +20,11 @@ export class Inbox {
   applyEntry(entry: InboxEntry) { this.#cache.applyEntry(entry); }
   applyLegacyFinish(key: InboxKey, headSha: string, baseSha: string) { this.#cache.applyLegacyFinish(key, headSha, baseSha); }
   prepareAfter(scope: string | undefined, key: InboxKey) { this.#cache.prepareAfter(scope, key); }
-  prepareReview(key: InboxKey) { return this.#cache.prepareReview(key); }
 
-  async #open(key: InboxKey, approved?: Promise<unknown>): Promise<PrView | null> {
+  async #open(key: InboxKey): Promise<PrView | null> {
     const credentialIdentity = this.deps.credentialIdentity();
     const verified = await this.#cache.verify(key);
     if (!verified) return null;
-    // Opening records context and can reconcile stale ticks. The next candidate may
-    // be read and checked speculatively, but these writes wait for Finish to commit.
-    if (approved) await approved;
     if (verified.closedAs) return this.deps.terminal?.(key, verified.summary, verified.closedAs) ?? null;
     if (credentialIdentity !== this.deps.credentialIdentity()) return null;
     const view = await this.deps.open(key, { headSha: verified.summary.headSha, baseSha: verified.summary.baseSha }, verified.prepared, verified.summary, verified.viewer, verified.stackPrs, credentialIdentity);
@@ -45,11 +41,11 @@ export class Inbox {
     } catch (error) { console.warn("Could not prepare inbox preview", String(error)); }
   }
 
-  async openPr(key: InboxKey, preview?: Preview, approved?: Promise<unknown>): Promise<PrView> {
+  async openPr(key: InboxKey, preview?: Preview): Promise<PrView> {
     let active = true;
     void this.#showPreview(key, preview, () => active);
     const identity = JSON.stringify([key.repoId, key.prNumber, this.deps.connection(key.repoId), this.deps.credentialIdentity()]);
-    let pending = approved ? this.#open(key, approved) : this.#opening.get(identity);
+    let pending = this.#opening.get(identity);
     if (!pending) {
       pending = this.#open(key).finally(() => this.#opening.delete(identity));
       this.#opening.set(identity, pending);

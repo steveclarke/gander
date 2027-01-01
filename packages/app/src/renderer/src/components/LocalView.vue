@@ -47,12 +47,12 @@ function openProjects(event: MouseEvent): void {
     <PanelHead :id="mode" :detail="mode === 'changes' && store.localView ? `${changed} changed` : undefined" @menu="(...a) => emit('menu', ...a)" @move="(...a) => emit('move', ...a)">
       <button type="button" class="head-action" aria-label="Refresh local changes" title="Refresh local changes" :disabled="!store.localView || store.busy" @click="store.fetchNow()"><RefreshCw :size="15" /></button>
     </PanelHead>
-    <button type="button" class="project" aria-haspopup="menu" title="Show another project" @click="openProjects"><FolderGit2 :size="14" /><strong>{{ store.targetRepoId ? shortRepo(store.targetRepoId) : 'Open Repository…' }}</strong><span>{{ branch }}</span><ChevronDown :size="13" /></button>
+    <button type="button" class="project" aria-haspopup="menu" title="Projects" @click="openProjects"><FolderGit2 :size="14" /><strong>{{ store.targetRepoId ? shortRepo(store.targetRepoId) : 'Open Repository…' }}</strong><span>{{ branch }}</span><ChevronDown :size="13" /></button>
     <div ref="root" class="files" data-own-keys @keydown="onArrows">
-      <p v-if="!store.localView && store.targetRepoId && !store.busy" class="note">{{ store.targetWorktreePath ? "This checkout is no longer available." : "No checkout is available." }} Choose another checkout from Projects.</p>
+      <p v-if="!store.localView && store.targetRepoId && !store.busy" class="note">{{ store.targetWorktreePath ? "Checkout unavailable" : "No checkout" }}</p>
       <template v-else-if="mode === 'explorer'"><LocalFileTree :store="store" :entries="store.localFiles" :icon-theme="iconTheme" :typography="typography" @select="emit('read', $event)" /><OverlayScroll /></template>
       <template v-else-if="changed"><FileTree :store="store" :files="store.localView?.files ?? []" :icon-theme="iconTheme" :typography="typography" @select="emit('read', $event)" /><OverlayScroll /></template>
-      <p v-else-if="store.localView" class="note">Nothing differs from {{ store.localView.defaultBranch ?? "the main branch" }}.</p>
+      <p v-else-if="store.localView" class="note">No changes</p>
     </div>
   </section>
 </template>

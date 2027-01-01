@@ -192,6 +192,8 @@ reverting the fix.
 
 ## Conventions
 
+Interface text is labels, not sentences. Use the words established products use: "Draft", "Changes requested", "Sign out". Before showing a screen, compare its text with a real product’s. Sentences are for errors, confirmations and help. The list states facts and never guesses who should act.
+
 - Comments explain *why*, especially where the code looks wrong without the
   reason (Monaco's hidden textarea, retained snapshots, connection-time config).
   Match that density; don't narrate what the code already says.

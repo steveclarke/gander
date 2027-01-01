@@ -27,8 +27,11 @@ export function createE2eTiming(processStartedAt: number, measureLaunch: boolean
     }
     if (action && now - action.start < 30_000) {
       const key = selectedKey();
-      const selected = key !== null && (action.kind === "click" ? key === action.key : key !== action.key);
-      if (selected && key) {
+      if (action.kind === "finish") {
+        const focused = document.activeElement?.closest<HTMLElement>(".pull-row");
+        if (action.firstChange === null && focused?.getBoundingClientRect().height) action.firstChange = now - action.start;
+        if (action.unlock === null && key === null) action.unlock = now - action.start;
+      } else if (key === action.key) {
         if (action.firstChange === null && firstChangeVisible(key)) action.firstChange = now - action.start;
         const note = document.querySelector<HTMLButtonElement>('button[aria-label="Add note (N)"]');
         if (action.unlock === null && note && !note.disabled) action.unlock = now - action.start;
@@ -60,6 +63,7 @@ export function createE2eTiming(processStartedAt: number, measureLaunch: boolean
     const key = selectedKey();
     if (event.key === "f" && key) start("finish", key);
   }, true);
+  document.addEventListener("focusin", observe);
   if (measureLaunch) watchChanges();
   return () => ({ launch: { ...launch }, action: action && { ...action } });
 }

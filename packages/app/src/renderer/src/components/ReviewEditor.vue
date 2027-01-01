@@ -27,14 +27,14 @@ defineExpose({
 <template>
   <div class="review-editor" :class="notesDock">
     <div v-if="store.view && !store.view.files.length" class="empty">
-      <div v-if="store.view.closedAs"><p>{{ store.view.closedAs === "merged" ? "Merged pull request" : "Closed pull request" }}</p><span>No saved diff is available in this session.</span></div>
+      <div v-if="store.view.closedAs"><p>{{ store.view.closedAs === "merged" ? "Merged pull request" : "Closed pull request" }}</p><span>No saved diff</span></div>
       <p v-else>No changed files</p>
     </div>
     <DiffPane v-else ref="diffPane" :store="store" :editor-settings="editorSettings" class="diff" @add-note="emit('addNote', $event)">
       <template #actions>
         <span class="notes">
           <button type="button" aria-label="Add note (N)" title="Add a note (N)" :disabled="store.openingPrNumber !== null || store.view?.serviceStateFresh === false || store.view?.diffOutdated || store.writingReview" @click="emit('addNote')"><Plus :size="14" />Note</button>
-          <button type="button" :aria-pressed="drawerOpen" aria-label="Notes" title="Show or hide the notes (Shift+N)" @click="emit('update:drawerOpen', !drawerOpen)"><MessageSquare :size="14" />{{ count }}</button>
+          <button type="button" :aria-pressed="drawerOpen" aria-label="Notes" title="Toggle notes (Shift+N)" @click="emit('update:drawerOpen', !drawerOpen)"><MessageSquare :size="14" />{{ count }}</button>
         </span>
       </template>
     </DiffPane>

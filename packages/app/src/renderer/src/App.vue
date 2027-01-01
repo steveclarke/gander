@@ -18,7 +18,7 @@ import {
   RAIL_WIDTH, resetPanels, setKeep, setWidth, show, toggleSide, VIEW_IDS, VIEW_LABEL, viewsOn, type Side, type ViewId, type SettingsCategory,
 } from "./panels.js";
 import { drag } from "./panel-drag.js";
-import { age, clock, finishedAt, sectionOf, shortRepo, stillOpen } from "./pull-words.js";
+import { age, clock, finishedAt, shortRepo, stillOpen } from "./pull-words.js";
 import { lastOpen, rememberOpen, rememberPath, reviewId, type OpenReview } from "./resume.js";
 import { cursor, remainingOnly, revealReviewFile } from "./tree-nav.js";
 import ContextMenu, { type MenuItem } from "./components/ContextMenu.vue";
@@ -103,8 +103,6 @@ const checkedText = computed(() => {
 const rows = computed(() => inbox.value?.rows ?? []);
 const inboxCountsKnown = computed(() => rows.value.length > 0 || Object.values(inbox.value?.repositories ?? {}).some(source => source.observedAt !== null));
 const openCount = computed(() => rows.value.filter(stillOpen).length);
-const needsRows = computed(() => rows.value.filter(row => sectionOf(row) === "needs"));
-const viewer = computed(() => inbox.value?.viewer ?? null);
 const same = (a: InboxKey | null, b: InboxKey | null): boolean => !!a && !!b && a.repoId === b.repoId && a.prNumber === b.prNumber;
 const keyOf = (row: InboxKey): InboxKey => ({ repoId: row.repoId, prNumber: row.prNumber });
 const rowFor = (key: InboxKey | null): InboxRow | null => rows.value.find(row => same(row, key)) ?? null;
@@ -286,25 +284,6 @@ function go(at: number | null): void {
 }
 
 // ---- Finishing -------------------------------------------------------------------------
-const id = (key: InboxKey): string => reviewId(key);
-/** The order of what needs him as it stood while this review was in it. */
-let order: string[] = [];
-watch([needsRows, openKey], ([needs, key]) => {
-  const ids = needs.map(id);
-  if (!key || ids.includes(id(key))) order = ids;
-}, { immediate: true });
-/** The next one down the list, going round to the top after the last. */
-const nextRow = computed<InboxRow | null>(() => {
-  const key = openKey.value;
-  const waiting = needsRows.value.filter(row => !same(row, key));
-  if (!key || !waiting.length) return waiting[0] ?? null;
-  const from = order.indexOf(id(key));
-  const after = [...order.slice(from + 1), ...order.slice(0, Math.max(0, from))];
-  return after.map(name => waiting.find(row => id(row) === name)).find(row => row !== undefined) ?? waiting[0] ?? null;
-});
-watch(() => nextRow.value && id(nextRow.value), () => {
-  if (nextRow.value) void api.prepareInboxPr(keyOf(nextRow.value)).catch(error => { console.warn("Could not prepare named next review", readable((error as Error).message)); });
-});
 const answersLeft = computed(() => store.view?.notes.filter(note => note.state === "addressed").length ?? 0);
 const complete = computed(() => !!store.view && store.view.files.every(file => file.checked) && answersLeft.value === 0);
 const handoffRevision = computed(() => openRow.value?.review?.handoffState.revision ?? 0);
@@ -321,44 +300,34 @@ function reopenFinished(): void {
   if (canReopen.value && version !== undefined) void store.reopenReview(version);
 }
 const blocked = computed(() => {
-  if (store.view?.closedAs) return store.view.closedAs === "merged" ? "This pull request was merged" : "This pull request was closed";
+  if (store.view?.closedAs) return "Read only";
   if (finished.value) return "";
-  if (noteDraft.value) return "Save or discard your note first";
-  if (store.serviceStatus.state === "unreachable" || store.serviceStatus.state === "incompatible") return "The review server cannot be reached";
+  if (noteDraft.value) return "Unsaved note";
+  if (store.serviceStatus.state === "unreachable" || store.serviceStatus.state === "incompatible") return "Review server unavailable";
   return "";
 });
 const working = computed(() => store.openingPrNumber !== null || store.busy || store.writingReview);
 const attention = ref(0);
-async function finish(then: "next" | "list"): Promise<void> {
+async function finish(): Promise<void> {
   const view = store.view, key = openKey.value;
   if (!view || !key || reading.value !== "review") return;
   if (!complete.value) { attention.value += 1; return; }
   if (blocked.value || store.openingPrNumber !== null || store.writingReview) return;
-  const next = then === "next" ? nextRow.value : null;
+  hide("review");
+  show("pulls");
+  void pullsView.value?.focusAfter(key);
   if (!finished.value) {
     const done = await store.finishInbox({
       key, reviewSessionId: view.reviewSessionId!, headSha: headSha.value, baseSha: view.pr.baseSha,
-      ...(next ? { nextKey: keyOf(next) } : {}),
       reviewVersion: openRow.value?.review?.reviewVersion ?? 0, handoffRevision: handoffRevision.value,
       notes: JSON.parse(JSON.stringify(view.notes)), files: JSON.parse(JSON.stringify(view.files)),
     });
-    if (!done) { await store.refresh(); void readInbox("service"); return; }
-    void readInbox("service");
-    if (next) {
-      if (same(openKey.value, keyOf(next))) {
-        remember(keyOf(next));
-        if (!isOnTop("pulls")) enterReview();
-      }
-      return;
-    }
-    if (!same(openKey.value, key)) return;
+    if (!done) { if (same(openKey.value, key)) { enterReview(); await store.refresh(); } void readInbox("service"); return; }
+    void readInbox("service").then(() => pullsView.value?.updateRow(key));
+    pullsView.value?.updateRow(key);
   }
-  if (next) { await openReview(next); return; }
-  store.leaveReview();
-  hide("review");
-  showList();
+  if (same(openKey.value, key)) store.leaveReview();
 }
-
 // ---- Notes -----------------------------------------------------------------------------
 const noteDrafts = shallowReactive(new Map<string, NoteDraft>());
 const draftRecords = new Map<string, { captured: string; target: NoteTarget; text: string }>();
@@ -377,7 +346,7 @@ const noteFocusRequest = shallowRef(0);
 const draftKey = computed(() => {
   const key = openKey.value, view = store.view;
   return key && view?.reviewServerKey && store.currentRepoId === key.repoId && view.pr.number === key.prNumber
-    ? JSON.stringify([id(key), view.reviewServerKey]) : null;
+    ? JSON.stringify([reviewId(key), view.reviewServerKey]) : null;
 });
 const noteDraft = computed(() => draftKey.value ? noteDrafts.get(draftKey.value) ?? null : null);
 watch(noteDraft, draft => { if (draft) drawerOpen.value = true; });
@@ -496,7 +465,7 @@ async function openProjects(at: { x: number; y: number }, keyboard: boolean): Pr
     }
     if (!worktrees.length) checkouts.push({ kind: "item", label: "No checkouts found", disabled: true, run: () => {} });
   } catch (error) {
-    checkouts.push({ kind: "item", label: "Git could not list the checkouts", title: readable((error as Error).message), disabled: true, run: () => {} });
+    checkouts.push({ kind: "item", label: "Unable to list checkouts", title: readable((error as Error).message), disabled: true, run: () => {} });
   }
   if (menu.value !== pending) return;
   if (local.targetRepoId !== current) { void openProjects(at, keyboard); return; }
@@ -535,7 +504,7 @@ function openMenu(view: ViewId, at: { x: number; y: number }, keyboard: boolean)
     { kind: "item", label: to === "right" ? "Move to Right Side" : "Move to Left Side", run: () => move(view, to, null) },
     { kind: "separator" },
     { kind: "item", label: "Keep Open", checked: panels.keep[view], run: () => setKeep(view, true) },
-    { kind: "item", label: "Show Only While in Use", checked: !panels.keep[view], run: () => setKeep(view, false) },
+    { kind: "item", label: "Auto Hide", checked: !panels.keep[view], run: () => setKeep(view, false) },
     { kind: "separator" },
     { kind: "item", label: "Reset Panel Layout", run: reset },
   ] };
@@ -586,8 +555,7 @@ function run(command: Command): boolean {
     case "toggle-right": toggle("right"); return true;
     case "show-explorer": showLocal("explorer"); return true;
     case "show-changes": showLocal("changes"); return true;
-    case "finish-review": void finish(nextRow.value ? "next" : "list"); return true;
-    case "finish-to-list": void finish("list"); return true;
+    case "finish-review": void finish(); return true;
     default: return false;
   }
 }
@@ -679,7 +647,7 @@ onBeforeUnmount(() => stops.forEach(stop => stop()));
 <template>
   <div class="app">
     <TopBar
-      :project="openKey ? nameOf(openKey) : reopening ? nameOf(reopening.key) : null" :title="openPull?.title ?? reopening?.title ?? null" :review-key="openKey ? JSON.stringify([openKey.repoId, openKey.prNumber]) : null" :needs="inboxCountsKnown ? needsRows.length : null" :open="inboxCountsKnown ? openCount : null"
+      :project="openKey ? nameOf(openKey) : reopening ? nameOf(reopening.key) : null" :title="openPull?.title ?? reopening?.title ?? null" :review-key="openKey ? JSON.stringify([openKey.repoId, openKey.prNumber]) : null" :open="inboxCountsKnown ? openCount : null"
       :back="label(backAt)" :forward="label(forwardAt)" :left-open="sideShown('left')" :right-open="sideShown('right')" :has-left="left.length > 0" :has-right="right.length > 0"
       :picker-open="pickerOpen" :integrated-title-bar="integratedTitleBar"
       @pick="pickerOpen = true" @back="go(backAt)" @forward="go(forwardAt)" @toggle-left="toggle('left')" @toggle-right="toggle('right')"
@@ -687,13 +655,13 @@ onBeforeUnmount(() => stops.forEach(stop => stop()));
 
     <main class="body">
       <PanelRail
-        side="left" :style="{ order: 0 }" :badge="needsRows.length || null" :settings-open="settingsOpen" :keys="railKeys"
+        side="left" :style="{ order: 0 }" :settings-open="settingsOpen" :keys="railKeys"
         @choose="chooseView" @menu="openMenu" @move="move" @settings="settingsOpen ? (settingsOpen = false) : openSettings()"
       />
 
       <div v-for="view in VIEW_IDS" v-show="shown(view)" :key="view" class="view-host" :class="[panels.side[view], { floating: isFloating(view) }]" :style="hostStyle(view)" :data-host="view">
         <PullRequestsView v-if="view === 'pulls'" :ref="(el) => { pullsView = el as InstanceType<typeof PullRequestsView> | null; }" :snapshot="inbox" :selected="openKey" :checking="checking" :checked-text="checkedText" @open="openReview($event)" @refresh="refreshAll" @leave="leaveList() || dismissFloating()" @menu="openMenu" @move="move" />
-        <ReviewView v-else-if="view === 'review'" :store="store" :opening="reopening !== null" :checking="checking" :row="displayedReviewRow" :viewer="viewer" :icon-theme="iconTheme" :typography="treeTypography" :jump-targets="treeJump.targetsByPath.value" @list="showList()" @refresh="refreshAll" @read="arriveReviewFile($event)" @open-note="goToNote" @menu="openMenu" @move="move" />
+        <ReviewView v-else-if="view === 'review'" :store="store" :opening="reopening !== null" :checking="checking" :row="displayedReviewRow" :icon-theme="iconTheme" :typography="treeTypography" :jump-targets="treeJump.targetsByPath.value" @list="showList()" @refresh="refreshAll" @read="arriveReviewFile($event)" @open-note="goToNote" @menu="openMenu" @move="move" />
         <LocalView v-else :ref="(el) => { localViews[view as 'explorer' | 'changes'] = el as InstanceType<typeof LocalView> | null; }" :store="local" :mode="view" :icon-theme="iconTheme" :typography="treeTypography" @read="arriveLocalFile(view, $event)" @project="openProjects" @menu="openMenu" @move="move" />
         <Splitter class="edge" orientation="vertical" :model-value="panels.width[panels.side[view]] ?? defaultWidth()" :min="MIN_WIDTH" :max="maxWidth()" :inverted="panels.side[view] === 'right'" title="Drag to resize, double-click to reset" @update:model-value="setWidth(panels.side[view], $event)" @dblclick="setWidth(panels.side[view], null)" />
       </div>
@@ -703,7 +671,7 @@ onBeforeUnmount(() => stops.forEach(stop => stop()));
         <template v-if="reading === 'review'">
           <ReviewEditor v-if="store.view" ref="editor" v-model:drawer-open="drawerOpen" :store="store" :editor-settings="editorSettings.settings.editor" :note-draft="noteDraft" :note-focus-request="noteFocusRequest" @add-note="openNote" @navigate="arriveReviewFile($event.path, $event.line, true)" />
           <EmptyEditor v-else :opening="reviewOpen || reopening !== null" />
-          <FinishBar v-if="store.view" :done="store.progress().done" :total="store.progress().total" :notes-left="answersLeft" :finished="finished" :can-reopen="canReopen" :blocked="blocked" :working="working" :attention="attention" :next="nextRow && { title: nextRow.pr.title, where: nameOf(nextRow) }" @next="finish('next')" @list="finish('list')" @reopen="reopenFinished" />
+          <FinishBar v-if="store.view" :done="store.progress().done" :total="store.progress().total" :notes-left="answersLeft" :finished="finished" :can-reopen="canReopen" :blocked="blocked" :working="working" :attention="attention" @finish="finish" @reopen="reopenFinished" />
         </template>
         <template v-else>
           <div class="local-strip">
@@ -719,7 +687,7 @@ onBeforeUnmount(() => stops.forEach(stop => stop()));
         </div>
       </section>
 
-      <PanelRail v-if="right.length" side="right" :style="{ order: 4 }" :badge="needsRows.length || null" :keys="railKeys" @choose="chooseView" @menu="openMenu" @move="move" />
+      <PanelRail v-if="right.length" side="right" :style="{ order: 4 }" :keys="railKeys" @choose="chooseView" @menu="openMenu" @move="move" />
 
       <template v-if="drag.id">
         <div v-if="drag.side && drag.index === null" class="drop" :style="{ [drag.side]: drag.side === 'right' && !right.length ? '0' : `${RAIL_WIDTH}px`, width: `${panels.width[drag.side] ?? defaultWidth()}px` }" aria-hidden="true" />
@@ -730,7 +698,7 @@ onBeforeUnmount(() => stops.forEach(stop => stop()));
     <StatusBar :store="store" :zoom-level="zoomLevel" :is-development="api.initialWindowState.isDevelopment" :worktree-label="api.initialWindowState.worktreeLabel" @change-zoom="changeZoom" @open-zoom-settings="openSettings('workbench')" @change-server="changeServer" />
     <ContextMenu v-if="menu" :key="`${menu.label}${menu.at.x}${menu.at.y}`" v-bind="menu" @close="menu = null" />
     <KeymapHelp v-if="helpOpen" @close="helpOpen = false" />
-    <PullRequestPicker v-if="pickerOpen" :rows="rows" :current="openKey" :next="nextRow" :viewer="viewer" @choose="pickerOpen = false; openReview($event)" @close="pickerOpen = false" />
+    <PullRequestPicker v-if="pickerOpen" :rows="rows" :current="openKey" @choose="pickerOpen = false; openReview($event)" @close="pickerOpen = false" />
     <QuickFilePicker v-if="quickFileOpen && store.view" :files="store.view.files" :selected-path="store.selectedPath" :icon-theme="iconTheme" @select="selectQuickFile" @close="quickFileOpen = false" />
     <HoverName />
     <ServerChoiceDialog />

@@ -378,31 +378,15 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     recordInboxOpen(event.sender.id, generation, key, scope);
     return view;
   });
-  ipcMain.handle("gander:prepareInboxPr", (_event, key: InboxKey) => inbox.prepareReview(key));
-  ipcMain.handle("gander:finishInbox", async (event, request: FinishInboxRequest, previewId?: number): Promise<FinishInboxResult> => {
-    const { key, scope } = request;
+  ipcMain.handle("gander:finishInbox", async (event, request: FinishInboxRequest): Promise<FinishInboxResult> => {
+    const { key } = request;
     const traceKey = `${key.repoId}#${key.prNumber}`;
     finishTrace("ipc.start", traceKey);
-    const generation = nextOpenGeneration(event.sender.id);
     const senderId = event.sender.id;
     if (pendingFinishes.has(senderId)) throw new Error("A review is already being finished.");
     const write = withReviewSession(routing, key.repoId,
       reviewer => reviewer.finishReview(request), requireSession(request.reviewSessionId));
     pendingFinishes.set(senderId, write);
-    // Start the next live check and preview while the current review is being saved.
-    // The next view remains read only until both operations have succeeded.
-    const approved = write.then(() => {
-      if (reviewOpenGenerations.get(senderId) !== generation) throw new Error("Next review superseded.");
-    });
-    // The candidate search can take longer than the write. Attach a rejection handler
-    // immediately; opening still awaits its actual result.
-    void approved.catch(() => {});
-    const preview = sendInboxPreview(event.sender, generation, previewId);
-    const named = request.nextKey;
-    const nextRead = (named
-      ? inbox.openPr(named, preview, approved).then(view => ({ key: named, view }))
-      : Promise.resolve(null))
-      .then(next => ({ next }), error => ({ next: null, nextError: (error as Error).message }));
     let finished;
     try { ({ result: finished } = await write); }
     finally { pendingFinishes.delete(senderId); }
@@ -410,11 +394,8 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     if (finished) inbox.applyEntry(finished);
     else if (request.files.length === 0) inbox.applyLegacyFinish(key, request.headSha, request.baseSha);
     void inbox.refresh("service").catch(error => console.warn("Inbox refresh failed", String(error)));
-    if (reviewOpenGenerations.get(senderId) !== generation) return { finished, next: null };
-    const result = await nextRead;
-    if (result.next) recordInboxOpen(senderId, generation, result.next.key, scope);
     finishTrace("ipc.send", traceKey);
-    return { finished, ...result };
+    return { finished };
   });
   ipcMain.handle("gander:reopenInbox", async (_e, key: InboxKey, sessionId: string, expectedReviewVersion: number): Promise<void> => {
     if (!Number.isSafeInteger(expectedReviewVersion) || expectedReviewVersion < 0) throw new Error("Invalid review version.");

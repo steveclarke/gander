@@ -24,7 +24,7 @@ export class ReviewDriver {
     await this.pullRequest(title).click();
     await expect(this.page.locator(".top-bar .command")).toContainText(title);
     await expect(this.page.locator(".review-view .tnode").first()).toBeVisible();
-    await expect(this.page.getByText("Checking for newer commits…")).toHaveCount(0);
+    await expect(this.page.getByText("Checking commits…")).toHaveCount(0);
   }
 
   async selectFile(path: string): Promise<void> {
@@ -39,7 +39,7 @@ export class ReviewDriver {
   }
 
   async fetchOrigin(): Promise<void> {
-    if (await this.page.locator(".pulls-view").isVisible()) await this.page.getByRole("button", { name: "Check for changes now" }).click();
+    if (await this.page.locator(".pulls-view").isVisible()) await this.page.getByRole("button", { name: "Refresh" }).click();
     else await this.page.getByRole("button", { name: "Fetch origin" }).click();
   }
 
@@ -60,7 +60,6 @@ export class ReviewDriver {
 
   async expectProgress(done: number, total: number): Promise<void> {
     const progress = this.page.locator(".finish-bar .count");
-    if (done === total) await expect(progress).toContainText(/Both files reviewed|All \d+ files reviewed|The one file is reviewed|You finished this review/);
-    else await expect(progress).toContainText(`${done} of ${total} file`);
+    await expect(progress).toContainText(done === total ? new RegExp(`${done}/${total} files reviewed|Review finished`) : `${done}/${total} files reviewed`);
   }
 }

@@ -217,9 +217,9 @@ describe("NotesDrawer", () => {
 
     expect(wrapper.findAll(".group-heading").map((heading) => heading.text())).toEqual([
       "In progress 1",
-      "Waiting on you 1",
+      "Answered 1",
     ]);
-    expect(wrapper.get("[data-note-id='4'] [aria-label='Waiting on reviewer']").text()).toContain("Choose whether this should retry.");
+    expect(wrapper.get("[data-note-id='4'] [aria-label='Answered']").text()).toContain("Choose whether this should retry.");
   });
 
   it("filters note groups by lifecycle status while keeping both in-progress groups", async () => {
@@ -255,7 +255,7 @@ describe("NotesDrawer", () => {
     expect(wrapper.findAll("[data-note-id]").map((note) => note.attributes("data-note-id"))).toEqual(["3", "4"]);
     expect(wrapper.findAll(".group-heading").map((heading) => heading.text())).toEqual([
       "In progress 1",
-      "Waiting on you 1",
+      "Answered 1",
     ]);
 
     await filter.setValue("resolved");
@@ -267,7 +267,7 @@ describe("NotesDrawer", () => {
     const wrapper = mount(NotesDrawer, { props: { store: store(notes), dock: "right" } });
     await wrapper.get("select[aria-label='Filter notes by status']").setValue("resolved");
 
-    expect(wrapper.get(".filtered-empty").text()).toContain("No notes have this status.");
+    expect(wrapper.get(".filtered-empty").text()).toContain("No matching notes");
     await wrapper.get(".filtered-empty button").trigger("click");
     expect((wrapper.get("select[aria-label='Filter notes by status']").element as HTMLSelectElement).value).toBe("all");
     expect(wrapper.findAll("[data-note-id]")).toHaveLength(2);

@@ -6,7 +6,7 @@ import { drag, beginDrag } from "../panel-drag.js";
 import { isOnTop, nudge, other, VIEW_LABEL, viewsOn, type Side, type ViewId } from "../panels.js";
 
 /** The strip of icons on one edge of the window: which view its side bar shows. */
-const props = withDefaults(defineProps<{ side: Side; badge: number | null; settingsOpen?: boolean; keys: Partial<Record<ViewId, string>> }>(), { settingsOpen: undefined });
+const props = withDefaults(defineProps<{ side: Side; settingsOpen?: boolean; keys: Partial<Record<ViewId, string>> }>(), { settingsOpen: undefined });
 const emit = defineEmits<{
   choose: [id: ViewId];
   menu: [id: ViewId, at: { x: number; y: number }, keyboard: boolean];
@@ -22,8 +22,7 @@ const gapBefore = computed<ViewId | "end" | null>(() => {
 });
 function title(id: ViewId): string {
   const key = props.keys[id];
-  const count = id === "pulls" && props.badge ? `, ${props.badge} need you` : "";
-  return `${VIEW_LABEL[id]}${key ? ` (${key})` : ""}${count}`;
+  return `${VIEW_LABEL[id]}${key ? ` (${key})` : ""}`;
 }
 function onKeydown(event: KeyboardEvent, id: ViewId | null): void {
   if (id !== null && event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) nudge(id, event.key === "ArrowUp" ? -1 : 1);
@@ -54,7 +53,6 @@ function onKeydown(event: KeyboardEvent, id: ViewId | null): void {
       @keydown="onKeydown($event, id)"
     >
       <component :is="icon[id]" :size="22" :stroke-width="1.75" />
-      <span v-if="id === 'pulls' && badge" class="badge" aria-hidden="true">{{ badge }}</span>
     </button>
     <span class="spacer" :class="{ 'gap-end': gapBefore === 'end' }" />
     <button v-if="settingsOpen !== undefined" class="rail-action" type="button" :class="{ active: settingsOpen }" aria-label="Editor settings" title="Settings (Ctrl+,)" @click="emit('settings')" @keydown="onKeydown($event, null)"><Settings :size="21" :stroke-width="1.75" /></button>
@@ -72,5 +70,4 @@ function onKeydown(event: KeyboardEvent, id: ViewId | null): void {
 .rail-action:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 .gap-before::after, .gap-end::after { content: ""; position: absolute; top: -1px; left: 6px; right: 6px; height: 2px; background: var(--accent); }
 .spacer { position: relative; flex: 1; }
-.badge { position: absolute; right: 6px; bottom: 8px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--accent); color: var(--accent-foreground); font: 600 9.5px/16px system-ui, sans-serif; text-align: center; font-variant-numeric: tabular-nums; }
 </style>

@@ -434,17 +434,17 @@ export function createGithubTokenResolver(execute: ExecFileFn = runCredential) {
 }
 
 const inboxPageInfo = z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() });
-const inboxRequests = z.object({
+const inboxReviews = z.object({
   pageInfo: inboxPageInfo,
-  nodes: z.array(z.object({ requestedReviewer: z.object({ login: z.string().optional() }).nullable() })),
+  nodes: z.array(z.object({ state: z.string() })),
 });
 export const InboxGithubPrSchema = z.object({
   id: z.string(), number: z.number().int(), title: z.string(), body: z.string().optional(),
   headRefOid: z.string(), baseRefOid: z.string(), headRefName: z.string(), baseRefName: z.string(),
-  state: z.enum(["OPEN", "CLOSED", "MERGED"]), isDraft: z.boolean(), updatedAt: z.string(),
+  state: z.enum(["OPEN", "CLOSED", "MERGED"]), isDraft: z.boolean(), updatedAt: z.string(), createdAt: z.string().optional(), changedFiles: z.number().int().nonnegative().optional(),
   author: z.object({ login: z.string(), __typename: z.string(), name: z.string().nullable().optional(), avatarUrl: z.string().optional() }).nullable(),
   assignees: z.object({ nodes: z.array(z.object({ login: z.string(), name: z.string().nullable(), avatarUrl: z.string() })) }),
-  reviewRequests: inboxRequests,
+  latestOpinionatedReviews: inboxReviews.optional(),
   commits: z.object({ nodes: z.array(z.object({ commit: z.object({
     oid: z.string(), statusCheckRollup: z.object({ state: z.string() }).nullish(),
     status: z.object({ state: z.string(), contexts: z.array(z.object({ state: z.string() })) }).nullish(),
@@ -468,10 +468,10 @@ function inboxGraphqlError(errors: Array<{ message: string }>, token: string) {
   return new GithubApiError(detail, retryableGraphqlError(detail), !retryableGraphqlError(detail) && /forbidden|resource not accessible|bad credentials|could not resolve|not authorized/i.test(detail));
 }
 
-const inboxFields = `id number title body headRefOid baseRefOid headRefName baseRefName state isDraft updatedAt
+const inboxFields = `id number title body headRefOid baseRefOid headRefName baseRefName state isDraft updatedAt createdAt changedFiles
   author { login __typename avatarUrl ... on User { name } }
   assignees(first: 1) { nodes { login name avatarUrl } }
-  reviewRequests(first: 20) { pageInfo { hasNextPage endCursor } nodes { requestedReviewer { ... on User { login } ... on Team { slug } } } }
+  latestOpinionatedReviews(first: 20) { pageInfo { hasNextPage endCursor } nodes { state } }
 `;
 const inboxCommitFields = (checks: string) => checks ? `commits(last: 1) { nodes { commit { oid ${checks} } } }` : "";
 
@@ -518,7 +518,7 @@ export function inboxListingQuery(repoIds: readonly string[], cursor: string | n
     variables[`name${i}`] = name;
     declarations.push(`$owner${i}: String!, $name${i}: String!`);
     return `r${i}: repository(owner: $owner${i}, name: $name${i}) {
-      pullRequests(first: 100, states: OPEN, after: $cursor) {
+      pullRequests(first: 100, states: OPEN, orderBy: {field: CREATED_AT, direction: DESC}, after: $cursor) {
         totalCount pageInfo { hasNextPage endCursor } nodes { ${inboxFields} ${inboxCommitFields(checks)} }
       }
     }`;
@@ -676,19 +676,19 @@ export async function listInboxPrs(repoIds: readonly string[], token: string, fe
     if (errors?.length) throw inboxGraphqlError(errors, token);
     return inboxPrPage.parse(response.data?.[alias]).pullRequests;
   }
-  async function completeRequests(pr: GithubInboxPr) {
-    while (pr.reviewRequests.pageInfo.hasNextPage) {
+  async function completeReviews(pr: GithubInboxPr) {
+    while (pr.latestOpinionatedReviews?.pageInfo.hasNextPage) {
       requireBudget();
-      const response = await inboxGraphql(`query InboxReviewRequests($id: ID!, $cursor: String) {
-        node(id: $id) { ... on PullRequest { reviewRequests(first: 20, after: $cursor) {
-          pageInfo { hasNextPage endCursor } nodes { requestedReviewer { ... on User { login } ... on Team { slug } } }
+      const response = await inboxGraphql(`query InboxOpinionatedReviews($id: ID!, $cursor: String) {
+        node(id: $id) { ... on PullRequest { latestOpinionatedReviews(first: 20, after: $cursor) {
+          pageInfo { hasNextPage endCursor } nodes { state }
         } } } rateLimit { cost remaining resetAt }
-      }`, { id: pr.id, cursor: pr.reviewRequests.pageInfo.endCursor }, token, fetchImpl);
+      }`, { id: pr.id, cursor: pr.latestOpinionatedReviews.pageInfo.endCursor }, token, fetchImpl);
       recordRate(response.data);
       if (response.errors?.length) throw inboxGraphqlError(response.errors, token);
-      const page = z.object({ reviewRequests: inboxRequests }).parse(response.data?.node).reviewRequests;
-      pr.reviewRequests.nodes.push(...page.nodes);
-      pr.reviewRequests.pageInfo = page.pageInfo;
+      const page = z.object({ latestOpinionatedReviews: inboxReviews }).parse(response.data?.node).latestOpinionatedReviews;
+      pr.latestOpinionatedReviews.nodes.push(...page.nodes);
+      pr.latestOpinionatedReviews.pageInfo = page.pageInfo;
     }
   }
   for (let start = 0; start < repoIds.length; start += 12) {
@@ -703,7 +703,7 @@ export async function listInboxPrs(repoIds: readonly string[], token: string, fe
             page = readPage(await requestPage([repoId], page.pageInfo.endCursor), "r0");
             for (const pr of page.nodes) prs.set(pr.id, pr);
           }
-          for (const pr of prs.values()) await completeRequests(pr);
+          for (const pr of prs.values()) await completeReviews(pr);
           listing.repositories[repoId] = { prs: [...prs.values()], observedAt: Date.now() };
         } catch (error) {
           listing.repositories[repoId] = { error: String(error), credentialRejected: error instanceof GithubApiError && error.credentialRejected };
@@ -734,18 +734,18 @@ export async function getInboxPr(repoId: string, number: number, token: string, 
   if (response.errors?.length) throw inboxGraphqlError(response.errors, token);
   const parsed = z.object({ viewer: z.object({ login: z.string() }), repository: z.object({ pullRequest: InboxGithubPrSchema }) }).parse(response.data);
   const pr = parsed.repository.pullRequest;
-  while (pr.reviewRequests.pageInfo.hasNextPage) {
+  while (pr.latestOpinionatedReviews?.pageInfo.hasNextPage) {
     requireInboxBudget(rateState, 1);
-    const response = await inboxGraphql(`query InboxReviewRequests($id: ID!, $cursor: String) {
-      node(id: $id) { ... on PullRequest { reviewRequests(first: 20, after: $cursor) {
-        pageInfo { hasNextPage endCursor } nodes { requestedReviewer { ... on User { login } ... on Team { slug } } }
+    const response = await inboxGraphql(`query InboxOpinionatedReviews($id: ID!, $cursor: String) {
+      node(id: $id) { ... on PullRequest { latestOpinionatedReviews(first: 20, after: $cursor) {
+        pageInfo { hasNextPage endCursor } nodes { state }
       } } } rateLimit { cost remaining resetAt }
-    }`, { id: pr.id, cursor: pr.reviewRequests.pageInfo.endCursor }, token, fetchImpl);
+    }`, { id: pr.id, cursor: pr.latestOpinionatedReviews.pageInfo.endCursor }, token, fetchImpl);
     recordInboxRate(rateState, response.data);
     if (response.errors?.length) throw inboxGraphqlError(response.errors, token);
-    const page = z.object({ reviewRequests: inboxRequests }).parse(response.data?.node).reviewRequests;
-    pr.reviewRequests.nodes.push(...page.nodes);
-    pr.reviewRequests.pageInfo = page.pageInfo;
+    const page = z.object({ latestOpinionatedReviews: inboxReviews }).parse(response.data?.node).latestOpinionatedReviews;
+    pr.latestOpinionatedReviews.nodes.push(...page.nodes);
+    pr.latestOpinionatedReviews.pageInfo = page.pageInfo;
   }
   return { viewer: parsed.viewer.login, pr };
 }

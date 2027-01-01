@@ -123,7 +123,7 @@ test("keeps a failed first repository listing separate from a successful one", a
   expect(firstRead.rows.map(row => [row.repoId, row.pr.title])).toEqual([[first.repoId, first.title]]);
   await expect(review.pullRequest(second.title)).toHaveCount(0);
   world.github.unavailableRepositories.delete(second.repoId);
-  await page.getByRole("button", { name: "Check for changes now" }).click();
+  await page.getByRole("button", { name: "Refresh" }).click();
   await page.locator(".top-bar").hover();
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await expect(review.pullRequest(second.title)).toBeVisible();

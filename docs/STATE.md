@@ -93,10 +93,9 @@ and Current Diff. Each panel can move to either side and remembers its placement
 
 On a normal launch, Pull Requests lists open pull requests across registered repositories,
 or the last open review returns to its file and reading position. Choosing a pull request
-replaces the list with Review Files. The top bar identifies the review and shows how many
-open requests need attention. Q returns to the list with its filter and scroll position;
-Back and Forward return to previously opened reviews. Finish records the review and can
-open the named next request. Reopen reverses Finish on service 0.11.4 and later patches.
+replaces the list with Review Files. The top bar identifies the review and shows the number
+of open requests. The list is ordered by creation time, newest first, and shows factual review labels and file progress. Q returns to the list with its filter and scroll position;
+Back and Forward return to previously opened reviews. Finish records the review and returns to the list with the following row focused. Reopen reverses Finish on service 0.11.4 and later patches.
 An explicit command-line target still opens the requested review.
 
 Every registered repository has a local checkout. Gander derives its repository ID and

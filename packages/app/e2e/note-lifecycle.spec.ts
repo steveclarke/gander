@@ -61,7 +61,7 @@ test("carries a reviewer note through MCP addressing and reviewer resolution", a
     await agent.markInProgress(pickedUp.notes[0]!.id, "Need the reviewer to choose the intended behavior");
     await review.fetchOrigin();
     await expect(note.getByRole("combobox", { name: "Status for note" })).toHaveValue("in_progress");
-    await expect(note.getByRole("region", { name: "Waiting on reviewer" })).toContainText("choose the intended behavior");
+    await expect(note.getByRole("region", { name: "Answered" })).toContainText("choose the intended behavior");
     expect((await agent.notes(repository.repoId, "feature", pickedUp.lastNoteId!)).notes).toEqual([]);
 
     await agent.markAddressed(pickedUp.notes[0]!.id, "The reviewer confirmed the branch is required");
@@ -69,7 +69,7 @@ test("carries a reviewer note through MCP addressing and reviewer resolution", a
     await review.fetchOrigin();
     await expect(note.getByRole("combobox", { name: "Status for note" })).toHaveValue("addressed");
     await expect(note.getByRole("region", { name: "Agent update" })).toContainText("The reviewer confirmed the branch is required");
-    await expect(note.getByRole("region", { name: "Waiting on reviewer" })).toHaveCount(0);
+    await expect(note.getByRole("region", { name: "Answered" })).toHaveCount(0);
 
     const noteFilter = app.page.getByRole("combobox", { name: "Filter notes by status" });
     await noteFilter.selectOption("addressed");

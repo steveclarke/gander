@@ -87,7 +87,7 @@ describe("cross-project inbox integration", () => {
   it.each(["0.11.2", "0.11.3", "0.11.4"])("reads only repositories assigned to each service (%s) and prepares without writes", async version => {
     const { cache, repositories, services } = await integration(version);
     const snapshot = await cache.refresh();
-    expect(snapshot.rows.map(row => row.needsYou)).toEqual([true, true]);
+    expect(snapshot.rows.map(row => row.label)).toEqual([null, null]);
     for (const [i, service] of services.entries()) {
       const repo = repositories[i]!;
       if (version !== "0.11.2") {
@@ -161,8 +161,7 @@ describe("cross-project inbox integration", () => {
     for (const file of files.files) services[0]!.storage.putFileState(repo.repoId, 1, { ...file, checked: true, machine: "fixture" });
     const row = (await cache.refresh()).rows.find(row => row.repoId === repo.repoId);
     expect(row?.supportsFinish).toBe(version === "0.11.4");
-    expect(row?.needsYou).toBe(version === "0.11.4");
-    expect(row?.reason).toBe(version === "0.11.4" ? "Review requested" : "Reviewed");
+    expect(row?.progress).toEqual({ done: 2, total: 2, finished: version !== "0.11.4" });
   });
 
   it("groups three restricted credentials, uses each viewer, falls back to checks, and refreshes immediately", async () => {
@@ -228,13 +227,13 @@ describe("cross-project inbox integration", () => {
     const pending = cache.refresh();
     try {
       await vi.waitFor(() => expect(cache.snapshot().rows).toHaveLength(2));
-      expect(cache.snapshot().rows.every(row => row.checks === null && row.github.error === null && row.needsYou)).toBe(true);
+      expect(cache.snapshot().rows.every(row => row.checks === null && row.github.error === null && row.state === "OPEN")).toBe(true);
     } finally { release(); await pending; }
     await vi.waitFor(() => expect(cache.snapshot().rows.find(row => row.repoId === repositories[0]!.repoId)?.checks).toBe("FAILURE"));
     const refused = repositories[1]!.repoId;
     const detail = await getInboxPr(refused, 1, github.token);
     await enrichInboxChecks(refused, [detail.pr], github.token);
-    expect(cache.snapshot().rows.find(row => row.repoId === refused)).toMatchObject({ checks: null, needsYou: true, github: { error: null } });
+    expect(cache.snapshot().rows.find(row => row.repoId === refused)).toMatchObject({ checks: null, state: "OPEN", github: { error: null } });
   });
 
   it("does not repeat refused check permissions and keeps a PR whose checks are unavailable", async () => {
@@ -525,7 +524,7 @@ describe("cross-project inbox integration", () => {
     });
     deps.withToken = (repoId, operation) => resolver.run(repoId, undefined, operation);
     const cache = createInboxCache(deps);
-    expect((await cache.refresh()).rows.every(row => row.needsYou)).toBe(true);
+    expect((await cache.refresh()).rows.every(row => row.state === "OPEN")).toBe(true);
     expect(github.inboxListRequests).toBe(1);
   });
 
@@ -647,7 +646,7 @@ describe("cross-project inbox integration", () => {
     deps.withToken = (repoId, operation) => operation(`fixture-token-${repoIds.indexOf(repoId)}`);
     const cache = createInboxCache(deps);
     const snapshot = await cache.refresh();
-    expect(snapshot.rows.map(row => [row.repoId, row.needsYou])).toEqual(expect.arrayContaining([[repoIds[0], true], [repoIds[1], false], [repoIds[2], true]]));
+    expect(snapshot.rows.map(row => [row.repoId, row.viewer, row.label])).toEqual(expect.arrayContaining(repoIds.map((repoId, index) => [repoId, `viewer-${index}`, null])));
     expect((await cache.verify({ repoId: repoIds[1]!, prNumber: 1 }))?.viewer).toBe("viewer-1");
   });
 
@@ -656,7 +655,7 @@ describe("cross-project inbox integration", () => {
     const first = await cache.refresh();
     await services[0]!.server.close();
     const next = await cache.refresh("service");
-    expect(next.rows.map(row => row.needsYou)).toEqual([true, true]);
+    expect(next.rows.map(row => row.state)).toEqual(["OPEN", "OPEN"]);
     expect(next.rows[0]?.service.observedAt).toBe(first.rows[0]?.service.observedAt);
     expect(next.rows[0]?.service.error).toBeTruthy();
     expect(next.rows[1]?.service.error).toBeNull();
@@ -669,7 +668,7 @@ describe("cross-project inbox integration", () => {
     let completed = false;
     const firstRow = new Promise<void>(resolve => {
       deps.changed = snapshot => {
-        if (snapshot.rows.some(row => row.repoId === repositories[1]!.repoId && row.needsYou)) resolve();
+        if (snapshot.rows.some(row => row.repoId === repositories[1]!.repoId && row.state === "OPEN")) resolve();
       };
     });
     const pending = cache.refresh().finally(() => { completed = true; });
@@ -689,7 +688,7 @@ describe("cross-project inbox integration", () => {
     advancePoll();
     const next = await cache.refresh();
     const retained = next.rows.find(row => row.repoId === repoId);
-    expect(retained?.needsYou).toBe(true);
+    expect(retained?.state).toBe("OPEN");
     expect(retained?.github.observedAt).toBe(first.rows.find(row => row.repoId === repoId)?.github.observedAt);
     expect(retained?.github.error).toBeTruthy();
     expect(next.rows.find(row => row.repoId !== repoId)?.github.error).toBeNull();
@@ -719,7 +718,7 @@ describe("cross-project inbox integration", () => {
     try {
       const current = await cache.refresh();
       expect(current.rows.find(row => row.repoId === repositories[0]!.repoId)?.pr.title).toBe("Newer");
-      expect(current.rows.find(row => row.repoId === repositories[0]!.repoId)?.needsYou).toBe(false);
+      expect(current.rows.find(row => row.repoId === repositories[0]!.repoId)?.label).toBe("Draft");
     } finally { release(); await stale; }
     expect(cache.snapshot().rows.find(row => row.repoId === repositories[0]!.repoId)?.pr.title).toBe("Newer");
   });
@@ -751,11 +750,11 @@ describe("cross-project inbox integration", () => {
     github.updatePullRequest(repoId, { ...pr, closedAs: "merged" });
     advancePoll();
     const closed = await cache.refresh();
-    expect(closed.rows.find(row => row.repoId === repoId)?.reason).toBe("Merged");
+    expect(closed.rows.find(row => row.repoId === repoId)?.state).toBe("MERGED");
     expect(github.inboxCandidateRequests).toBe(1);
     const previousReads = services[0]!.reads.length;
     advancePoll();
-    expect((await cache.refresh()).rows.find(row => row.repoId === repoId)?.reason).toBe("Merged");
+    expect((await cache.refresh()).rows.find(row => row.repoId === repoId)?.state).toBe("MERGED");
     expect(github.inboxCandidateRequests).toBe(1);
     expect(services[0]!.reads).toHaveLength(previousReads);
     const saved = JSON.parse(readFileSync(deps.cachePath, "utf8")) as { github: Array<[string, unknown]> };
@@ -784,19 +783,19 @@ describe("cross-project inbox integration", () => {
     expect(view.files).toHaveLength(2);
   });
 
-  it("paginates repositories and requests, retaining independent successful repository results", async () => {
+  it("paginates repositories and latest opinionated reviews, retaining independent successful repository results", async () => {
     const { pr } = await integration();
     github.register("example/many", Array.from({ length: 101 }, (_, i) => ({
-      ...pr, number: i + 1, requestedReviewers: i === 100 ? [...Array.from({ length: 20 }, (_, j) => "other" + j), "e2e-reviewer"] : [],
+      ...pr, number: i + 1, opinionatedReviews: i === 100 ? [...Array.from({ length: 20 }, () => "APPROVED"), "CHANGES_REQUESTED"] : [],
     })));
     github.unavailableRepositories.add("example/first");
     const listing = await listInboxPrs(["example/first", "example/many"], github.token);
     expect(listing.repositories["example/first"]).toHaveProperty("error");
     const many = listing.repositories["example/many"];
     expect(many && "prs" in many && many.prs.length).toBe(101);
-    if (many && "prs" in many) expect(many.prs.at(-1)?.reviewRequests.nodes.at(-1)?.requestedReviewer?.login).toBe("e2e-reviewer");
+    if (many && "prs" in many) expect(many.prs.at(-1)?.latestOpinionatedReviews?.nodes.at(-1)?.state).toBe("CHANGES_REQUESTED");
     const targeted = await getInboxPr("example/many", 101, github.token);
-    expect(targeted.pr.reviewRequests.nodes).toHaveLength(21);
+    expect(targeted.pr.latestOpinionatedReviews?.nodes).toHaveLength(21);
   });
 });
 

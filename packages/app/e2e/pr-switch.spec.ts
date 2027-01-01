@@ -114,13 +114,13 @@ test("selects immediately, shows cached files while refreshing, and keeps the la
     expect(selectedMs).toBeLessThan(100);
     expect(await firstRow.evaluate(row => getComputedStyle(row).backgroundColor)).not.toBe(unselectedBackground);
     await expect.poll(() => world.github.detailRequestsFor(first.repoId, first.number)).toBe(detailsCalls + 1);
-    await expect(page.getByText("Checking for newer commits…")).toBeVisible();
+    await expect(page.getByText("Checking commits…")).toBeVisible();
     await expect(page.locator(".top-bar .command")).toContainText(first.title);
     await expect(review.file("second.txt")).toHaveCount(0);
     await review.workbench.openPullRequests();
     await secondRow.click();
     await expect(review.file("second.txt")).toBeVisible();
-    await expect(page.getByText("Checking for newer commits…")).toHaveCount(0);
+    await expect(page.getByText("Checking commits…")).toHaveCount(0);
     firstGate.release();
     await expect.poll(() => page.evaluate(async ({ repoId, number }) => {
       const api = (window as unknown as { gander: GanderApi }).gander;
@@ -137,7 +137,7 @@ test("selects immediately, shows cached files while refreshing, and keeps the la
     await review.workbench.openPullRequests();
     const cachedMs = await timeFromClick(firstRow, '.tnode .fname', 'a.rb');
     expect(cachedMs).toBeLessThan(200);
-    await expect(page.getByText("Checking for newer commits…")).toBeVisible();
+    await expect(page.getByText("Checking commits…")).toBeVisible();
     await expect(page.getByRole("button", { name: "Add note (N)" })).toBeDisabled();
     const checkbox = review.file("a.rb").getByRole("checkbox");
     await expect(checkbox).toHaveAttribute("aria-checked", "true");
@@ -158,7 +158,7 @@ test("selects immediately, shows cached files while refreshing, and keeps the la
     }));
     const before = await rows();
     repeatGate.release();
-    await expect(page.getByText("Checking for newer commits…")).toHaveCount(0);
+    await expect(page.getByText("Checking commits…")).toHaveCount(0);
     await expect(page.locator(".pulls-view")).toBeVisible();
     expect(await rows()).toEqual(before);
     await expect(review.file("a.rb").getByRole("checkbox", { includeHidden: true })).toHaveAttribute("aria-checked", "false");
@@ -181,7 +181,7 @@ test("a held open cannot close a full inbox reopened by the reviewer", async ({ 
   try {
     await review.workbench.openPullRequests();
     await review.pullRequest(first.title).click();
-    await expect(page.getByText("Checking for newer commits…")).toBeVisible();
+    await expect(page.getByText("Checking commits…")).toBeVisible();
     await review.workbench.openPullRequests();
     await review.pullRequest(second.title).hover();
     const rows = () => page.locator(".pull-row").evaluateAll(elements => elements.map(element => {
@@ -190,7 +190,7 @@ test("a held open cannot close a full inbox reopened by the reviewer", async ({ 
     }));
     const before = await rows();
     gate.release();
-    await expect(page.getByText("Checking for newer commits…")).toHaveCount(0);
+    await expect(page.getByText("Checking commits…")).toHaveCount(0);
     await expect(page.locator(".pulls-view")).toBeVisible();
     expect(await rows()).toEqual(before);
   } finally { gate.release(); }
@@ -208,7 +208,7 @@ test("a held Finish cannot close a full inbox reopened by the reviewer", async (
   world.github.beforeDetails = (_repo, number) => number === first.number ? gate.wait : undefined;
   try {
     await review.workbench.openPullRequests();
-    await page.getByRole("button", { name: "Finish, Back to List" }).click();
+    await page.getByRole("button", { name: "Finish", exact: true }).click();
     await expect.poll(() => world.github.detailRequestsFor(first.repoId, first.number)).toBeGreaterThan(details);
     await review.workbench.openPullRequests();
     await review.pullRequest(second.title).hover();
@@ -252,7 +252,7 @@ test("keeps separate drafts across cached failures, modes, and command-line targ
   try {
     await review.workbench.openPullRequests();
     await row.click();
-    await expect(page.getByText("Checking for newer commits…")).toBeVisible();
+    await expect(page.getByText("Checking commits…")).toBeVisible();
     await expect(title).toContainText(second.title);
     await expect(composer).toHaveCount(0);
 
@@ -352,7 +352,7 @@ for (const closedAs of ["merged", "closed"] as const) {
     await page.reload();
     const review = new ReviewDriver(page);
     await review.open(pr.title);
-    await expect(page.getByText("Checking for newer commits…")).toHaveCount(0);
+    await expect(page.getByText("Checking commits…")).toHaveCount(0);
     const count = world.github.detailRequestsFor(pr.repoId, pr.number);
     if (closedAs === "merged") {
       await world.rewritePullRequest(pr, { "a.rb": "class A\n  def final_revision; end\nend\n" });
@@ -402,11 +402,11 @@ test("inbox keyboard focus opens rows without mutating the active review", async
   await expect(page.locator(".top-bar .command")).toContainText(first.title);
   await row.press("Space");
   await expect(page.locator(".top-bar .command")).toContainText(second.title);
-  await expect(page.getByText("Checking for newer commits…")).toHaveCount(0);
+  await expect(page.getByText("Checking commits…")).toHaveCount(0);
   await review.workbench.openPullRequests();
   await review.pullRequest(first.title).press("Enter");
   await expect(page.locator(".top-bar .command")).toContainText(first.title);
-  await expect(page.getByText("Checking for newer commits…")).toHaveCount(0);
+  await expect(page.getByText("Checking commits…")).toHaveCount(0);
   await expect(review.file("a.rb").getByRole("checkbox")).toHaveAttribute("aria-checked", "false");
 });
 
@@ -419,13 +419,13 @@ test("opens terminal pull requests read only, including those without a saved di
   world.github.updatePullRequest(first.repoId, { ...second, closedAs: "closed" });
   await review.open(first.title);
   await expect(page.locator(".review-view .facts")).toContainText("Merged");
-  await expect(page.locator("footer")).toContainText("Merged. Showing the saved diff, read only.");
+  await expect(page.locator("footer")).toContainText("Merged · Saved diff");
   await expect(review.file("a.rb")).toBeVisible();
   await expect(page.getByRole("button", { name: "Add note (N)" })).toBeDisabled();
   await review.workbench.openPullRequests();
   await review.pullRequest(second.title).click();
   await expect(page.getByText("Closed pull request", { exact: true })).toBeVisible();
-  await expect(page.locator("footer")).toContainText("Closed. Read only.");
+  await expect(page.locator("footer")).toContainText("Closed · Read only");
   await expect(page.getByRole("link", { name: "GitHub" })).toHaveAttribute("href", /pull\/2$/);
   await expect(page.locator(".error-banner")).toHaveCount(0);
 });
@@ -457,7 +457,7 @@ test("Since uses the saved content of the current PR even when the file path is 
   await checkout.git(["checkout", "main"]);
   world.github.updatePullRequest(first.repoId, second);
   await review.fetchOrigin();
-  const since = page.getByRole("tab", { name: "Only what changed since you reviewed it (D)" });
+  const since = page.getByRole("tab", { name: "Changed since review (D)" });
   await expect(since).toBeVisible();
   await review.open(first.title);
   await review.selectFile("a.rb");
@@ -516,7 +516,7 @@ test("a selected closed PR retains its verified merge base and refreshes to the 
   world.github.updatePullRequest(first.repoId, { ...first, baseSha, closedAs: "closed" });
   await review.open(first.title);
   await expect(page.locator(".review-view .facts")).toContainText("Closed");
-  await expect(page.locator("footer")).toContainText("Closed. Showing the saved diff, read only.");
+  await expect(page.locator("footer")).toContainText("Closed · Saved diff");
   await expect(page.locator("footer")).not.toContainText("The final head or base branch differs from the displayed diff.");
   await expect(page.getByRole("button", { name: "Add note (N)" })).toBeDisabled();
 
@@ -547,16 +547,16 @@ test("a saved click preview remains visibly unverified until the live check succ
   try {
     await review.workbench.openPullRequests();
     await review.pullRequest(first.title).click();
-    await expect(page.locator("footer")).toContainText("Showing saved diff while checking live commits.");
+    await expect(page.locator("footer")).toContainText("Saved diff");
     await expect(page.locator(".modified-in-monaco-diff-editor")).toContainText("def go");
     failed.release();
     await expect(page.locator(".error-banner")).toContainText("Could not verify the current commits");
-    await expect(page.locator("footer")).toContainText("Showing saved diff; refresh to verify live commits.");
+    await expect(page.locator("footer")).toContainText("Saved diff");
     await expect(page.getByRole("button", { name: "Add note (N)" })).toBeDisabled();
     world.github.beforeDetails = undefined;
     await review.open(first.title);
     await expect(page.locator(".modified-in-monaco-diff-editor")).toContainText("live_revision");
-    await expect(page.locator("footer")).not.toContainText("Showing saved diff");
+    await expect(page.locator("footer")).not.toContainText("Saved diff");
     await expect(page.getByRole("button", { name: "Add note (N)" })).toBeEnabled();
   } finally { failed.release(); }
 });

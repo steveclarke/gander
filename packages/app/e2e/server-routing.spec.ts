@@ -110,7 +110,7 @@ for (const openReview of [false, true]) {
       const { page } = await world.launch({ connectionFromEnvironment: false });
       const review = new ReviewDriver(page);
       const row = review.pullRequest(repo.title);
-      const refresh = page.getByRole("button", { name: "Check for changes now" });
+      const refresh = page.getByRole("button", { name: "Refresh" });
       await review.workbench.openPullRequests();
       await expect(row).toBeVisible();
       if (openReview) {
@@ -173,7 +173,7 @@ test("adds a tested server while existing repositories keep their migrated serve
   await expect(restarted.repository(repo.repoId)).toContainText("Notes save to Review server");
 });
 
-test("keeps a local checkout readable through review server changes and Finish and Next", async ({ world }) => {
+test("keeps a local checkout readable through review server changes and Finish", async ({ world }) => {
   const repo = await world.addLocalRepository({ repoId: "example/checkout-review", title: "Review beside the checkout" });
   const next = await world.addRepository({ repoId: "example/next-review", title: "Read the next review" });
   world.github.updatePullRequest(next.repoId, { ...next, requestedReviewers: ["e2e-reviewer"] });
@@ -198,12 +198,13 @@ test("keeps a local checkout readable through review server changes and Finish a
     await expect(page.locator(".editor-area .view-lines")).toContainText("changed_locally");
     await review.open(repo.title);
     await page.evaluate(async repoId => (window as unknown as { gander: GanderApi }).gander.setRepoServer(repoId, "destination"), repo.repoId);
-    await expect(page.locator("footer")).toContainText("Notes save to Replacement");
+    await expect(page.locator("footer")).toContainText("Notes: Replacement");
     await expect(page.getByRole("button", { name: "Add note (N)" })).toBeEnabled();
     await review.checkFile("a.rb");
     await review.checkFile("b.rb");
-    await page.getByRole("button", { name: "Finish and Open Next" }).click();
-    await expect(page.locator(".top-bar .command")).toContainText(next.title);
+    await page.getByRole("button", { name: "Finish", exact: true }).click();
+    await expect(page.locator(".pulls-view")).toBeVisible();
+    await review.open(next.title);
     await expect(page.getByRole("button", { name: "Add note (N)" })).toBeEnabled();
     await page.locator('.rail-action[data-view="explorer"]').click();
     await expect(explorer.locator(".project strong")).toHaveText("checkout-review");
@@ -256,7 +257,7 @@ for (const inFlight of [false, true]) {
       async function route(serverId: string, name: string): Promise<void> {
         await page.evaluate(({ repoId, serverId }) =>
           (window as unknown as { gander: GanderApi }).gander.setRepoServer(repoId, serverId), { repoId: repo.repoId, serverId });
-        await expect(page.locator("footer")).toContainText(`Notes save to ${name}`);
+        await expect(page.locator("footer")).toContainText(`Notes: ${name}`);
         await expect(page.getByRole("button", { name: "Fetch origin" })).toBeEnabled();
       }
 

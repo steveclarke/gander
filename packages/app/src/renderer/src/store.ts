@@ -306,22 +306,9 @@ export function createStore(api: GanderApi): Store {
         const previous = store.view!;
         const path = store.selectedPath;
         store.openingPrNumber = request.key.prNumber;
-        const unsubscribe = watchInboxPreview(generation);
         try {
-          const result = await api.finishInbox(request, generation);
-          if ((window as unknown as { ganderTraceFinish?: boolean }).ganderTraceFinish) console.log("FINISH_TRACE", JSON.stringify({ at: Date.now(), stage: "renderer.reply", key: `${request.key.repoId}#${request.key.prNumber}` }));
-          finished = true;
-          if (generation !== localContextGeneration) return;
-          if (result.next) {
-            announceCheckedView(result.next.key, result.next.view);
-            applyInboxView(result.next.key, result.next.view, store.selectedPath);
-          } else {
-            if (store.inboxPreview && (store.currentRepoId !== request.key.repoId || store.view?.pr.number !== request.key.prNumber)) {
-              store.error = "The next pull request could not be confirmed as ready. Your review was finished.";
-            }
-            applyInboxView(request.key, previous, path);
-          }
-          if (result.nextError) store.error = result.nextError;
+          await api.finishInbox(request);
+          finished = generation === localContextGeneration;
         } catch (error) {
           // A refused write returns the reader only if they have not since navigated.
           if (generation === localContextGeneration) {
@@ -332,7 +319,6 @@ export function createStore(api: GanderApi): Store {
           }
           store.error = `Could not finish ${request.key.repoId}#${request.key.prNumber}: ${readable((error as Error).message)}`;
         } finally {
-          unsubscribe();
           if (generation === localContextGeneration) store.openingPrNumber = null;
         }
       }));
@@ -681,7 +667,6 @@ export function createStore(api: GanderApi): Store {
       const same = store.currentRepoId === key.repoId && store.view?.pr.number === key.prNumber;
       const path = (same ? store.selectedPath : null) ?? lastPath(key);
       if (store.targetRepoId !== key.repoId) store.targetWorktreePath = null;
-      if (store.inboxPreview && (store.inboxPreview.key.repoId !== key.repoId || store.inboxPreview.key.prNumber !== key.prNumber)) store.error = "The previous pull request could not be confirmed as ready. Checking the next one.";
       store.inboxPreview = { key, pr: view.pr };
       store.currentRepoId = store.targetRepoId = key.repoId;
       store.selectedPrNumber = store.openingPrNumber = key.prNumber;
@@ -694,11 +679,7 @@ export function createStore(api: GanderApi): Store {
 
   function announceCheckedView(key: InboxKey, view: PrView): void {
     const preview = store.view;
-    if (!preview || !store.inboxPreview) return;
-    if (store.currentRepoId !== key.repoId || preview.pr.number !== key.prNumber) {
-      store.error = "The previous pull request could not be confirmed as ready. Showing the next one.";
-      return;
-    }
+    if (!preview || !store.inboxPreview || store.currentRepoId !== key.repoId || preview.pr.number !== key.prNumber) return;
     if (view.closedAs) return;
     if ((preview.reviewHeadSha ?? preview.pr.headSha) !== (view.reviewHeadSha ?? view.pr.headSha) || preview.pr.baseRef !== view.pr.baseRef ||
       preview.files.length !== view.files.length || preview.files.some(file => !view.files.some(current => current.path === file.path && current.baseHash === file.baseHash && current.headHash === file.headHash))) {

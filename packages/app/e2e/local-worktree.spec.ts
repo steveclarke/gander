@@ -55,7 +55,7 @@ test("the project menu discovers new and deleted Git worktrees without reading p
   await repository.checkout.git(["worktree", "add", later, "added-later"]);
   await workbench.selectWorktree("added-later");
   await repository.checkout.git(["worktree", "remove", later]);
-  await expect(page.locator('.local-view[aria-label="Explorer"]')).toContainText("This checkout is no longer available. Choose another checkout from Projects.");
+  await expect(page.locator('.local-view[aria-label="Explorer"]')).toContainText("Checkout unavailable");
   await expect(page.locator(".error-banner")).toContainText("This checkout is gone");
   await workbench.selectWorktree("main");
   await expect(page.locator('.local-view[aria-label="Explorer"] .tnode').first()).toBeVisible();
@@ -73,7 +73,7 @@ test("offers locating and removing a repository whose checkout is missing", asyn
     const project = page.locator('.local-view[aria-label="Explorer"] .project');
     await expect(project).toContainText("missing-checkout");
     await project.click();
-    await expect(page.getByRole("menuitem", { name: "Git could not list the checkouts" })).toBeDisabled();
+    await expect(page.getByRole("menuitem", { name: "Unable to list checkouts" })).toBeDisabled();
     await expect(page.getByRole("menuitem", { name: "Locate Checkout…" })).toBeVisible();
     await page.getByRole("menuitem", { name: "Remove Repository…" }).click();
     await page.getByRole("dialog", { name: "Remove repository?" }).getByRole("button", { name: "Remove", exact: true }).click();
