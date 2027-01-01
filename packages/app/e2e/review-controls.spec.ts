@@ -224,8 +224,8 @@ test("scrolling before Monaco finishes preserves the reading location", async ({
     const editor = page.locator(".modified-in-monaco-diff-editor");
     const visibleLines = () => editor.locator(".view-line").evaluateAll(elements => elements.filter(element => {
       const rect = element.getBoundingClientRect();
-      const viewport = element.closest(".monaco-editor")!.getBoundingClientRect();
-      return rect.top >= viewport.top && rect.bottom <= viewport.bottom;
+      const viewport = element.closest(".monaco-editor")?.getBoundingClientRect();
+      return element.isConnected && !!viewport && rect.height > 0 && rect.top >= viewport.top && rect.bottom <= viewport.bottom;
     }).map(element => element.textContent?.replace(/\s+/g, " ").trim() ?? ""));
     const before = await visibleLines();
     await editor.hover();
