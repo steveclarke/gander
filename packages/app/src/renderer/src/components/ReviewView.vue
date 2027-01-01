@@ -21,7 +21,7 @@ const emit = defineEmits<{
   list: [];
   refresh: [];
   /** A file was chosen here, so the editor area shows the review. */
-  read: [];
+  read: [path: string];
   openNote: [note: Note];
   menu: [id: ViewId, at: { x: number; y: number }, keyboard: boolean];
   move: [id: ViewId, side: Side, index: number | null];
@@ -70,7 +70,7 @@ const accept = (note: Note): void => { void props.store.updateNote(note.id, { st
           </button>
         </div>
       </div>
-      <div v-if="store.view && !(remainingOnly && files.every(file => file.checked))" class="scroll-host"><FileTree :store="store" :icon-theme="iconTheme" :typography="typography" :jump-targets="jumpTargets" @click.capture="emit('read')" /><OverlayScroll /></div>
+      <div v-if="store.view && !(remainingOnly && files.every(file => file.checked))" class="scroll-host"><FileTree :store="store" :icon-theme="iconTheme" :typography="typography" :jump-targets="jumpTargets" @select="emit('read', $event)" /><OverlayScroll /></div>
       <p v-else-if="store.view" class="note">Every file is reviewed.</p>
     </template>
     <div v-else-if="!opening" class="welcome">

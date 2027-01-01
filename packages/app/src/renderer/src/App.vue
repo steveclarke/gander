@@ -18,9 +18,9 @@ import {
   RAIL_WIDTH, resetPanels, setKeep, setWidth, show, toggleSide, VIEW_IDS, VIEW_LABEL, viewsOn, type Side, type ViewId, type SettingsCategory,
 } from "./panels.js";
 import { drag } from "./panel-drag.js";
-import { age, clock, finishedAt, sectionOf, shortRepo } from "./pull-words.js";
+import { age, clock, finishedAt, sectionOf, shortRepo, stillOpen } from "./pull-words.js";
 import { lastOpen, rememberOpen, rememberPath, reviewId, type OpenReview } from "./resume.js";
-import { remainingOnly, revealReviewFile } from "./tree-nav.js";
+import { cursor, remainingOnly, revealReviewFile } from "./tree-nav.js";
 import ContextMenu, { type MenuItem } from "./components/ContextMenu.vue";
 import ConfirmDialog from "./components/ConfirmDialog.vue";
 import DiffPane from "./components/DiffPane.vue";
@@ -70,6 +70,25 @@ const helpOpen = ref(false);
 const quickFileOpen = shallowRef(false);
 const pickerOpen = shallowRef(false);
 
+function arriveReviewFile(path?: string | null, line?: number | null, reveal = false): void {
+  settingsOpen.value = false;
+  reading.value = "review";
+  if (path === undefined || path === null) return;
+  reopening.value = null;
+  if (reveal) revealReviewFile(path);
+  else cursor.value = path;
+  store.select(path);
+  if (line !== undefined && line !== null) revealLine(path, line);
+}
+
+function arriveLocalFile(view: "explorer" | "changes", path?: string): void {
+  reopening.value = null;
+  settingsOpen.value = false;
+  reading.value = view;
+  local.localSurface = view;
+  if (path !== undefined) local.select(path);
+}
+
 // ---- The list ---------------------------------------------------------------------------
 const inbox = shallowRef<InboxSnapshot | null>(null);
 const checking = ref(false);
@@ -82,9 +101,8 @@ const checkedText = computed(() => {
   return new Date(checkedAt.value).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 });
 const rows = computed(() => inbox.value?.rows ?? []);
-const registeredRepoIds = computed(() => local.repos.map(repo => repo.repoId));
 const inboxCountsKnown = computed(() => rows.value.length > 0 || Object.values(inbox.value?.repositories ?? {}).some(source => source.observedAt !== null));
-const openCount = computed(() => rows.value.filter(row => row.reason !== "Merged" && row.reason !== "Closed").length);
+const openCount = computed(() => rows.value.filter(stillOpen).length);
 const needsRows = computed(() => rows.value.filter(row => sectionOf(row) === "needs"));
 const viewer = computed(() => inbox.value?.viewer ?? null);
 const same = (a: InboxKey | null, b: InboxKey | null): boolean => !!a && !!b && a.repoId === b.repoId && a.prNumber === b.prNumber;
@@ -134,15 +152,23 @@ const nameOf = (key: InboxKey): string => `${shortRepo(key.repoId)} #${key.prNum
 /** The review that was open when the window closed. It opens again by itself, with the panels as they were. */
 const reopening = shallowRef<OpenReview | null>(lastOpen());
 async function reopenLast(): Promise<void> {
-  const row = reopening.value && rowFor(reopening.value.key);
+  const saved = reopening.value;
+  const row = saved && rowFor(saved.key);
   if (!row) return;
+  if (!stillOpen(row)) { nothingToReopen(); return; }
+  const key = keyOf(row);
+  if (same(openKey.value, key)) return;
+  arriveReviewFile();
+  await store.openInbox(key, row.pr);
+  if (reopening.value !== saved) return;
+  if (store.view?.closedAs) { nothingToReopen(); return; }
   reopening.value = null;
-  remember(keyOf(row));
-  await store.openInbox(keyOf(row), row.pr);
+  remember(key);
 }
 /** It was merged or closed meanwhile, so the list is where to go on from. */
 function nothingToReopen(): void {
   if (!reopening.value) return;
+  if (same(openKey.value, reopening.value.key)) store.leaveReview();
   reopening.value = null;
   rememberOpen(null);
   hide("review");
@@ -152,8 +178,7 @@ function nothingToReopen(): void {
 async function openReview(row: InboxRow, via: "choice" | "history" = "choice"): Promise<void> {
   const key = keyOf(row);
   reopening.value = null;
-  settingsOpen.value = false;
-  reading.value = "review";
+  arriveReviewFile();
   if (via === "choice") remember(key);
   if (same(key, openKey.value) && via === "history") { enterReview(); return; }
   // A note that was being written comes back with its review; the drawer opens for it.
@@ -164,19 +189,20 @@ async function openReview(row: InboxRow, via: "choice" | "history" = "choice"): 
 }
 async function openExternalTarget(target: OpenTarget): Promise<void> {
   reopening.value = null;
+  const repos = await api.listRepos().catch(error => { store.error = readable((error as Error).message); return []; });
+  if (!repos.some(repo => repo.repoId === target.repoId)) return;
   if (target.prNumber === null) {
     if (localOpening) await localOpening;
-    if (!local.repos.some(repo => repo.repoId === target.repoId)) await local.loadRepos();
     const worktrees = await api.listWorktrees(target.repoId).catch(() => []);
     if (worktrees.length) {
       await openCheckout(target.repoId);
       if (local.currentRepoId === target.repoId && local.targetWorktreePath && local.localView?.worktree.path === local.targetWorktreePath) {
-        reading.value = "explorer";
+        arriveLocalFile("explorer");
         showLocal("explorer");
         return;
       }
     }
-    reading.value = "review";
+    arriveReviewFile();
     await api.inboxSnapshot().then(applyInbox).catch(() => { /* The force read below reports failures. */ });
     pullsView.value?.clearHeld();
     pullsView.value?.filterRepository(target.repoId);
@@ -188,9 +214,12 @@ async function openExternalTarget(target: OpenTarget): Promise<void> {
   const row = rowFor(key);
   if (row) { await openReview(row); return; }
   remember(key);
-  reading.value = "review";
+  arriveReviewFile();
   enterReview();
   await store.openInbox(key);
+  // A CLI open can have just registered the repository. The targeted review
+  // opens independently, then the inbox reads the current registration set.
+  void readInbox("all");
 }
 /** The list steps aside and the files take the side bar, wherever each of them lives. */
 function enterReview(): void {
@@ -393,17 +422,13 @@ function restoreDraft(key: string, record: { captured: string; target: NoteTarge
 for (const [key, record] of draftRecords) restoreDraft(key, record);
 /** An answer is shown at its line. Only a note on the whole pull request needs the drawer. */
 function goToNote(note: Note): void {
-  if (note.path === null) { drawerOpen.value = true; return; }
-  reading.value = "review";
-  revealReviewFile(note.path);
-  store.select(note.path);
-  if (note.line !== null) revealLine(note.path, note.line);
+  reopening.value = null;
+  arriveReviewFile(note.path, note.line, true);
+  if (note.path === null) drawerOpen.value = true;
 }
 function selectQuickFile(path: string): void {
   quickFileOpen.value = false;
-  reading.value = "review";
-  revealReviewFile(path);
-  store.select(path);
+  arriveReviewFile(path, null, true);
 }
 
 // ---- Checkouts on this machine ----------------------------------------------------------
@@ -429,14 +454,24 @@ async function confirmRemoveRepo(): Promise<void> {
 function ensureLocal(): void {
   if (local.targetRepoId || localOpening) return;
   localOpening = (async () => {
-    if (!local.repos.length) await local.loadRepos();
-    const wanted = local.repos.find(repo => repo.repoId === store.currentRepoId) ?? local.repos[0];
+    const repos = await api.listRepos();
+    const wanted = repos.find(repo => repo.repoId === store.currentRepoId) ?? repos[0];
     if (wanted) await openCheckout(wanted.repoId);
-  })().finally(() => { localOpening = null; });
+  })().catch(error => { local.error = readable((error as Error).message); }).finally(() => { localOpening = null; });
 }
 async function openProjects(at: { x: number; y: number }, keyboard: boolean): Promise<void> {
+  const loading = { at, keyboard, label: "Projects", items: [{ kind: "item" as const, label: "Finding repositories…", disabled: true, run: () => {} }] };
+  menu.value = loading;
+  const items: MenuItem[] = [];
+  let repos: Awaited<ReturnType<typeof api.listRepos>> = [];
+  try {
+    repos = await api.listRepos();
+  } catch (error) {
+    items.push({ kind: "item", label: "Could not list repositories", title: readable((error as Error).message), disabled: true, run: () => {} });
+  }
+  if (menu.value !== loading) return;
   const current = local.targetRepoId;
-  const items: MenuItem[] = local.repos.map(repo => ({ kind: "item", label: shortRepo(repo.repoId), checked: repo.repoId === current, run: () => { if (repo.repoId !== current) { reading.value = "review"; void openCheckout(repo.repoId); } } }));
+  items.push(...repos.map((repo): MenuItem => ({ kind: "item", label: shortRepo(repo.repoId), checked: repo.repoId === current, run: () => { if (repo.repoId !== current) void openCheckout(repo.repoId); } })));
   items.push({ kind: "separator" }, { kind: "item", label: "Open Repository…", run: () => { void chooseRepo(); } });
   if (current) items.push({ kind: "item", label: "Locate Checkout…", run: () => { void chooseRepo(current); } }, { kind: "item", label: "Remove Repository…", run: () => { repoPendingRemoval.value = current; } });
   const opened = { items, at, keyboard, label: "Projects" };
@@ -448,7 +483,7 @@ async function openProjects(at: { x: number; y: number }, keyboard: boolean): Pr
     const worktrees = await api.listWorktrees(current);
     for (const tree of worktrees) {
       checkouts.push({ kind: "item", label: tree.branch ?? tree.headSha.slice(0, 8), checked: tree.path === local.targetWorktreePath, run: () => { void local.openLocal(tree.path); } });
-      for (const row of rows.value.filter(row => row.repoId === current && tree.branch !== null && row.pr.headRef === tree.branch && row.reason !== "Merged" && row.reason !== "Closed")) {
+      for (const row of rows.value.filter(row => row.repoId === current && tree.branch !== null && row.pr.headRef === tree.branch && stillOpen(row))) {
         checkouts.push({ kind: "item", label: `#${row.prNumber} ${row.pr.title}`, hint: tree.branch ?? "", run: () => { void openReview(row); } });
       }
     }
@@ -456,7 +491,9 @@ async function openProjects(at: { x: number; y: number }, keyboard: boolean): Pr
   } catch (error) {
     checkouts.push({ kind: "item", label: "Git could not list the checkouts", title: readable((error as Error).message), disabled: true, run: () => {} });
   }
-  if (menu.value === pending && local.targetRepoId === current) menu.value = { ...opened, items: [...items, { kind: "separator" }, ...checkouts] };
+  if (menu.value !== pending) return;
+  if (local.targetRepoId !== current) { void openProjects(at, keyboard); return; }
+  menu.value = { ...opened, items: [...items, { kind: "separator" }, ...checkouts] };
 }
 
 // ---- Panels ----------------------------------------------------------------------------
@@ -515,12 +552,12 @@ async function changeServer(repoId: string): Promise<void> {
   try { await api.changeRepoServer(repoId); }
   catch (error) { store.error = readable((error as Error).message); }
 }
-async function onConnected(): Promise<void> { await store.checkService(); await local.loadRepos(); void readInbox("force"); }
+async function onConnected(): Promise<void> { await store.checkService(); void readInbox("force"); }
 
 // ---- Keys and commands -----------------------------------------------------------------
 function backToReview(): boolean {
   if (reading.value === "review") return false;
-  reading.value = "review";
+  arriveReviewFile();
   return true;
 }
 function dismiss(): boolean {
@@ -564,6 +601,7 @@ const treeJump = useReviewKeyboard({
   diff: () => editor.value,
   captureNote: () => { void openNote(); },
   openQuickFile: () => { if (store.view) quickFileOpen.value = true; },
+  openReviewFile: path => arriveReviewFile(path),
   run,
   dismissPanel: dismiss,
 });
@@ -600,7 +638,6 @@ onMounted(() => {
   void editorSettings.load();
   void store.checkService();
   void store.loadGithubViewedSync();
-  void local.loadRepos();
   stops.push(api.onInboxChanged(applyInbox), api.onOpenTarget(target => { void openExternalTarget(target); }), api.onOpenSettings(() => openSettings()), api.onCommand(onMenuCommand), api.onServersChanged(() => {
     // A person's routing change supersedes the old server's held publication.
     pullsView.value?.clearHeld();
@@ -624,7 +661,7 @@ onMounted(() => {
     if (target) await openExternalTarget(target);
     else await api.inboxSnapshot().then(applyInbox).catch(() => { /* The read below reports it. */ });
     await readInbox("all");
-    nothingToReopen();
+    if (reopening.value && !rowFor(reopening.value.key)) nothingToReopen();
     await nextTick();
     if (isOnTop("pulls") && document.activeElement === document.body) void pullsView.value?.focus();
   });
@@ -648,16 +685,16 @@ onBeforeUnmount(() => stops.forEach(stop => stop()));
       />
 
       <div v-for="view in VIEW_IDS" v-show="shown(view)" :key="view" class="view-host" :class="[panels.side[view], { floating: isFloating(view) }]" :style="hostStyle(view)" :data-host="view">
-        <PullRequestsView v-if="view === 'pulls'" :ref="(el) => { pullsView = el as InstanceType<typeof PullRequestsView> | null; }" :snapshot="inbox" :selected="openKey" :checking="checking" :checked-text="checkedText" :repo-ids="registeredRepoIds" @open="openReview($event)" @refresh="refreshAll" @leave="leaveList() || dismissFloating()" @menu="openMenu" @move="move" />
-        <ReviewView v-else-if="view === 'review'" :store="store" :opening="reopening !== null" :checking="checking" :row="displayedReviewRow" :viewer="viewer" :icon-theme="iconTheme" :typography="treeTypography" :jump-targets="treeJump.targetsByPath.value" @list="showList()" @refresh="refreshAll" @read="reading = 'review'" @open-note="goToNote" @menu="openMenu" @move="move" />
-        <LocalView v-else :ref="(el) => { localViews[view as 'explorer' | 'changes'] = el as InstanceType<typeof LocalView> | null; }" :store="local" :mode="view" :icon-theme="iconTheme" :typography="treeTypography" @read="reading = view as 'explorer' | 'changes'" @project="openProjects" @menu="openMenu" @move="move" />
+        <PullRequestsView v-if="view === 'pulls'" :ref="(el) => { pullsView = el as InstanceType<typeof PullRequestsView> | null; }" :snapshot="inbox" :selected="openKey" :checking="checking" :checked-text="checkedText" @open="openReview($event)" @refresh="refreshAll" @leave="leaveList() || dismissFloating()" @menu="openMenu" @move="move" />
+        <ReviewView v-else-if="view === 'review'" :store="store" :opening="reopening !== null" :checking="checking" :row="displayedReviewRow" :viewer="viewer" :icon-theme="iconTheme" :typography="treeTypography" :jump-targets="treeJump.targetsByPath.value" @list="showList()" @refresh="refreshAll" @read="arriveReviewFile($event)" @open-note="goToNote" @menu="openMenu" @move="move" />
+        <LocalView v-else :ref="(el) => { localViews[view as 'explorer' | 'changes'] = el as InstanceType<typeof LocalView> | null; }" :store="local" :mode="view" :icon-theme="iconTheme" :typography="treeTypography" @read="arriveLocalFile(view, $event)" @project="openProjects" @menu="openMenu" @move="move" />
         <Splitter class="edge" orientation="vertical" :model-value="panels.width[panels.side[view]] ?? defaultWidth()" :min="MIN_WIDTH" :max="maxWidth()" :inverted="panels.side[view] === 'right'" title="Drag to resize, double-click to reset" @update:model-value="setWidth(panels.side[view], $event)" @dblclick="setWidth(panels.side[view], null)" />
       </div>
 
       <section class="editor-area" aria-label="Editor">
         <SettingsPane v-if="settingsOpen" :store="editorSettings" :initial-category="settingsCategory" @connected="onConnected" @close="settingsOpen = false" />
         <template v-if="reading === 'review'">
-          <ReviewEditor v-if="store.view" ref="editor" v-model:drawer-open="drawerOpen" :store="store" :editor-settings="editorSettings.settings.editor" :note-draft="noteDraft" :note-focus-request="noteFocusRequest" @add-note="openNote" />
+          <ReviewEditor v-if="store.view" ref="editor" v-model:drawer-open="drawerOpen" :store="store" :editor-settings="editorSettings.settings.editor" :note-draft="noteDraft" :note-focus-request="noteFocusRequest" @add-note="openNote" @navigate="arriveReviewFile($event.path, $event.line, true)" />
           <EmptyEditor v-else :opening="reviewOpen || reopening !== null" />
           <FinishBar v-if="store.view" :done="store.progress().done" :total="store.progress().total" :notes-left="answersLeft" :finished="finished" :can-reopen="canReopen" :blocked="blocked" :working="working" :attention="attention" :next="nextRow && { title: nextRow.pr.title, where: nameOf(nextRow) }" @next="finish('next')" @list="finish('list')" @reopen="reopenFinished" />
         </template>

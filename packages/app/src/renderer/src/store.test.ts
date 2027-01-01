@@ -144,7 +144,6 @@ describe("store", () => {
 
   it("opens a target naming a repository and pull request", async () => {
     const store = createStore(fakeApi());
-    await store.loadRepos();
     await store.openTarget({ repoId: "acme/atlas", prNumber: 1 });
     expect(store.currentRepoId).toBe("acme/atlas");
     expect(store.view?.files).toHaveLength(2);
@@ -161,7 +160,6 @@ describe("store", () => {
         { repoId: "acme/beacon", url: "u2", localPath: "/tmp/beacon" },
       ],
     }));
-    await store.loadRepos();
     await store.openTarget({ repoId: "acme/beacon", prNumber: 1 });
     expect(store.currentRepoId).toBe("acme/beacon");
 
@@ -189,7 +187,6 @@ describe("store", () => {
         release = () => reject(new Error("/tmp/beacon is not the open local worktree"));
       }),
     }));
-    await store.loadRepos();
     await store.selectRepo("acme/beacon");
     await store.openLocal("/tmp/beacon");
 
@@ -204,7 +201,6 @@ describe("store", () => {
 
   it("opens a target naming only a repository", async () => {
     const store = createStore(fakeApi());
-    await store.loadRepos();
     await store.openTarget({ repoId: "acme/atlas", prNumber: null });
     expect(store.targetRepoId).toBe("acme/atlas");
     expect(store.currentRepoId).toBeNull();
@@ -213,7 +209,6 @@ describe("store", () => {
 
   it("refuses a command-line target that has not been opened from disk", async () => {
     const store = createStore(fakeApi({ listRepos: async () => [] }));
-    await store.loadRepos();
     await store.openTarget({ repoId: "acme/new", prNumber: null });
     expect(store.targetRepoId).toBeNull();
     expect(store.error).toBe("acme/new is not registered. Open one of its checkout folders first.");
@@ -222,12 +217,11 @@ describe("store", () => {
   // bin/gander registers a repository in the main process as it opens one, which happens
   // after the renderer last read the list. Without the re-read, the first open of a
   // checkout the app has not seen always failed.
-  it("re-reads the repository list before refusing a target", async () => {
+  it("reads the registered repositories at the time of the target", async () => {
     let registered = false;
     const store = createStore(fakeApi({
       listRepos: async () => (registered ? [{ repoId: "acme/atlas", url: "u", localPath: "/p" }] : []),
     }));
-    await store.loadRepos();
     registered = true;
 
     await store.openTarget({ repoId: "acme/atlas", prNumber: null });
@@ -238,7 +232,6 @@ describe("store", () => {
 
   it("loads repos, selects one, opens a PR, tracks progress", async () => {
     const store = createStore(fakeApi());
-    await store.loadRepos();
     await store.selectRepo("acme/atlas");
     await store.openPr(1);
     expect(store.view?.files).toHaveLength(2);
@@ -256,7 +249,6 @@ describe("store", () => {
         githubError: `${path} saved as reviewed in Gander, but GitHub did not mirror 1 file`,
       }),
     }));
-    await store.loadRepos();
     await store.selectRepo("acme/atlas");
     await store.openPr(1);
 
@@ -287,14 +279,12 @@ describe("store", () => {
         ? [{ repoId: "acme/atlas", url: "u", localPath: "/tmp/atlas" }]
         : [],
     }));
-    await store.loadRepos();
     await store.selectRepo("acme/atlas");
     await store.openLocal(opened.worktree.path);
 
     await store.removeRepo("acme/atlas");
 
     expect(removed).toBe("acme/atlas");
-    expect(store.repos).toEqual([]);
     expect(store.targetRepoId).toBeNull();
     expect(store.localView).toBeNull();
   });
@@ -353,7 +343,6 @@ describe("store", () => {
       listWorktrees: async () => [opened.worktree],
       openLocal: async () => opened,
     }));
-    await store.loadRepos();
     await store.selectRepo("acme/atlas");
     await store.openLocal(opened.worktree.path);
     store.showLocalSurface("changes");
@@ -475,7 +464,6 @@ describe("store", () => {
 
   it("captures errors into store.error instead of throwing", async () => {
     const store = createStore(fakeApi({ listWorktrees: async () => { throw new Error("Git could not read the checkout"); } }));
-    await store.loadRepos();
     await store.selectRepo("acme/atlas");
     expect(store.error).toMatch(/Git could not read the checkout/);
   });
@@ -492,7 +480,6 @@ describe("store", () => {
 
   it("refresh replaces the view but keeps the selected path", async () => {
     const store = createStore(fakeApi());
-    await store.loadRepos();
     await store.selectRepo("acme/atlas");
     await store.openPr(1);
     store.select("b.rb");
@@ -506,7 +493,6 @@ describe("store", () => {
     const store = createStore(fakeApi({
       openInboxPr: () => new Promise((resolve) => { resolveOpen = () => resolve(prView()); }),
     }));
-    await store.loadRepos();
     await store.selectRepo("acme/atlas");
     expect(store.busy).toBe(false);
 
@@ -524,7 +510,6 @@ describe("store", () => {
   describe("restoreLastReview", () => {
     it("reopens the last reviewed pull request", async () => {
       const store = createStore(fakeApi({ lastReview: async () => ({ repoId: "acme/atlas", prNumber: 1 }) }));
-      await store.loadRepos();
       await store.restoreLastReview();
       expect(store.currentRepoId).toBe("acme/atlas");
       expect(store.view?.pr.number).toBe(1);
@@ -532,7 +517,6 @@ describe("store", () => {
 
     it("does nothing when there is no last review", async () => {
       const store = createStore(fakeApi());
-      await store.loadRepos();
       await store.restoreLastReview();
       expect(store.currentRepoId).toBeNull();
       expect(store.view).toBeNull();
@@ -540,7 +524,6 @@ describe("store", () => {
 
     it("skips a repository that is no longer registered", async () => {
       const store = createStore(fakeApi({ lastReview: async () => ({ repoId: "acme/removed", prNumber: 1 }) }));
-      await store.loadRepos();
       await store.restoreLastReview();
       expect(store.currentRepoId).toBeNull();
       expect(store.error).toBeNull();
@@ -553,7 +536,6 @@ describe("store", () => {
         lastReview: async () => ({ repoId: "acme/atlas", prNumber: 1 }),
         openInboxPr: async () => { throw new Error("git rev-parse refs/gander/pr/1 failed"); },
       }));
-      await store.loadRepos();
       await store.restoreLastReview();
       expect(store.view).toBeNull();
       expect(store.error).toBeNull();
@@ -566,7 +548,6 @@ describe("store", () => {
       const store = createStore(fakeApi({
         refreshPr: async () => { if (fail) throw new Error("Gander service unreachable"); return prView(); },
       }));
-      await store.loadRepos();
       await store.selectRepo("acme/atlas");
       await store.openPr(1);
 
@@ -587,7 +568,6 @@ describe("store", () => {
       const store = createStore(fakeApi({
         refreshPr: async () => { if (fail) throw new Error("Gander service unreachable"); return prView(); },
       }));
-      await store.loadRepos();
       await store.selectRepo("acme/atlas");
       await store.openPr(1);
       await store.refresh();
@@ -604,7 +584,6 @@ describe("store", () => {
       const store = createStore(fakeApi({
         listWorktrees: async () => { if (fail) throw new Error("Git could not read the checkout"); return []; },
       }));
-      await store.loadRepos();
       await store.selectRepo("acme/atlas");
       expect(store.error).toContain("Git could not read the checkout");
 
@@ -615,7 +594,6 @@ describe("store", () => {
 
     it("records when the pull request was last fetched", async () => {
       const store = createStore(fakeApi());
-      await store.loadRepos();
       await store.selectRepo("acme/atlas");
       expect(store.lastFetchAt).toBeNull();
       await store.openPr(1);
@@ -666,7 +644,6 @@ describe("store", () => {
           ? { state: "connected", serviceVersion: "0.1.0", supportedVersion: "0.1.0" }
           : { state: "unreachable", reason: "network down" },
       }));
-      await store.loadRepos();
       await store.selectRepo("acme/atlas");
       await store.openPr(1);
 
@@ -681,7 +658,6 @@ describe("store", () => {
       const store = createStore(fakeApi({
         refreshPr: async () => cached ? { ...prView(), serviceStateFresh: false } : prView(),
       }));
-      await store.loadRepos();
       await store.selectRepo("acme/atlas");
       await store.openPr(1);
 
@@ -727,7 +703,7 @@ it("discards an old server's delayed refresh after the server changes", async ()
     openInboxPr: async () => ({ ...prView(), reviewSessionId: newServer ? "B" : "A", notes: [] }),
     refreshPr: async () => delayed,
   }));
-  await store.loadRepos(); await store.selectRepo("acme/atlas"); await store.openPr(1);
+  await store.selectRepo("acme/atlas"); await store.openPr(1);
   const pending = store.refresh();
   newServer = true;
   await store.reloadReviewServer();

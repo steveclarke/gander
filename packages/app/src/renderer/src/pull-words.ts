@@ -10,10 +10,14 @@ export const SECTIONS: { id: SectionId; title: string }[] = [
   { id: "finished", title: "Reviewed by you" },
 ];
 
+export function stillOpen(row: InboxRow): boolean {
+  return row.reason !== "Merged" && row.reason !== "Closed";
+}
+
 export function sectionOf(row: InboxRow): SectionId {
   if (row.needsYou) return "needs";
   if (row.reason === "Draft") return "drafts";
-  if (row.reason === "Reviewed" || row.reason === "Merged" || row.reason === "Closed") return "finished";
+  if (row.reason === "Reviewed" || !stillOpen(row)) return "finished";
   return "waiting";
 }
 

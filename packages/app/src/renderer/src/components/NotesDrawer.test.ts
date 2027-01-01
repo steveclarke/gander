@@ -315,11 +315,12 @@ describe("NotesDrawer", () => {
     collapsedDirs.add("src");
 
     await open.get("button[data-note-location]").trigger("click");
-    expect(select).toHaveBeenCalledWith("src/a-very-long-file-name.ts");
-    expect(cursor.value).toBe("src/a-very-long-file-name.ts");
-    expect(remainingOnly.value).toBe(false);
-    expect(collapsedDirs.has("src")).toBe(false);
-    expect(pendingReveal.value).toEqual({ path: "src/a-very-long-file-name.ts", line: 37 });
+    expect(wrapper.emitted("navigate")).toEqual([[{ path: "src/a-very-long-file-name.ts", line: 37 }]]);
+    expect(select).not.toHaveBeenCalled();
+    expect(cursor.value).toBeNull();
+    expect(remainingOnly.value).toBe(true);
+    expect(collapsedDirs.has("src")).toBe(true);
+    expect(pendingReveal.value).toBeNull();
 
     await open.get("button[aria-label='Delete note 1']").trigger("click");
     // The click opens the confirmation; nothing is deleted until it is answered.

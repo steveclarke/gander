@@ -11,7 +11,7 @@ import Splitter from "./Splitter.vue";
 
 /** The file under review, with its notes beside or below it. */
 const props = defineProps<{ store: Store; editorSettings: EditorSettings; drawerOpen: boolean; noteDraft: NoteDraft | null; noteFocusRequest: number }>();
-const emit = defineEmits<{ addNote: [target?: NoteTarget]; "update:drawerOpen": [open: boolean] }>();
+const emit = defineEmits<{ addNote: [target?: NoteTarget]; "update:drawerOpen": [open: boolean]; navigate: [target: NoteTarget] }>();
 const diffPane = ref<InstanceType<typeof DiffPane> | null>(null);
 const count = computed(() => props.store.view?.notes.length ?? 0);
 const size = computed({
@@ -44,6 +44,7 @@ defineExpose({
         class="drawer" :store="store" :dock="notesDock" :note-draft="noteDraft" :note-focus-request="noteFocusRequest"
         :style="notesDock === 'right' ? { width: `${notesWidth}px` } : { height: `${notesHeight}px` }"
         @dock="notesDock = $event" @close="emit('update:drawerOpen', false)" @add-note="emit('addNote')"
+        @navigate="emit('navigate', $event)"
       />
     </template>
   </div>

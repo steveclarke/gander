@@ -23,6 +23,7 @@ const props = withDefaults(defineProps<{
   showStatus?: boolean;
   jumpTargets?: ReadonlyMap<string, JumpTarget>;
 }>(), { showStatus: true });
+const emit = defineEmits<{ select: [path: string] }>();
 
 const STATUS: Record<string, string> = { M: "Changed", A: "New", D: "Deleted", R: "Renamed" };
 const depth = computed(() => props.depth ?? 0);
@@ -160,6 +161,7 @@ function jumpShortcut(path: string): string | undefined {
         :depth="depth + 1"
         :show-status="showStatus"
         :jump-targets="jumpTargets"
+        @select="emit('select', $event)"
       />
       <div
         v-if="node.type === 'file'"
@@ -170,8 +172,8 @@ function jumpShortcut(path: string): string | undefined {
         :title="node.file.path"
         role="button"
         tabindex="0"
-        @click="local || (cursor = node.file.path); store.select(node.file.path)"
-        @keydown.enter.space.prevent="store.select(node.file.path)"
+        @click="emit('select', node.file.path)"
+        @keydown.enter.space.prevent="emit('select', node.file.path)"
       >
         <span class="hierarchy-slot" aria-hidden="true" />
         <span

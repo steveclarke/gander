@@ -14,7 +14,7 @@ import PanelHead from "./PanelHead.vue";
 /** A checkout on this machine: every file in it, or only what differs from the main branch. */
 const props = defineProps<{ store: Store; mode: "explorer" | "changes"; iconTheme: FileIconThemeId; typography: EffectiveTreeTypography }>();
 const emit = defineEmits<{
-  read: [];
+  read: [path: string];
   project: [at: { x: number; y: number }, keyboard: boolean];
   menu: [id: ViewId, at: { x: number; y: number }, keyboard: boolean];
   move: [id: ViewId, side: Side, index: number | null];
@@ -22,14 +22,6 @@ const emit = defineEmits<{
 const root = ref<HTMLElement | null>(null);
 const changed = computed(() => props.store.localView?.files.length ?? 0);
 const branch = computed(() => props.store.localView?.worktree.branch ?? "");
-/** Reading a file here puts it in the editor area; opening a folder does not. */
-function onUse(event: Event): void {
-  const row = (event.target as HTMLElement).closest(".tnode");
-  if (!row || row.classList.contains("isdir")) return;
-  if (event instanceof KeyboardEvent && event.key !== "Enter" && event.key !== " ") return;
-  props.store.localSurface = props.mode;
-  emit("read");
-}
 /** Arrows move through the rows and fold them, as in any file tree. */
 function onArrows(event: KeyboardEvent): void {
   const row = (event.target as HTMLElement).closest<HTMLElement>(".tnode");
@@ -56,10 +48,10 @@ function openProjects(event: MouseEvent): void {
       <button type="button" class="head-action" aria-label="Refresh local changes" title="Refresh local changes" :disabled="!store.localView || store.busy" @click="store.fetchNow()"><RefreshCw :size="15" /></button>
     </PanelHead>
     <button type="button" class="project" aria-haspopup="menu" title="Show another project" @click="openProjects"><FolderGit2 :size="14" /><strong>{{ store.targetRepoId ? shortRepo(store.targetRepoId) : 'Open Repository…' }}</strong><span>{{ branch }}</span><ChevronDown :size="13" /></button>
-    <div ref="root" class="files" data-own-keys @keydown="onArrows" @click.capture="onUse" @keydown.capture="onUse">
+    <div ref="root" class="files" data-own-keys @keydown="onArrows">
       <p v-if="!store.localView && store.targetRepoId && !store.busy" class="note">{{ store.targetWorktreePath ? "This checkout is no longer available." : "No checkout is available." }} Choose another checkout from Projects.</p>
-      <template v-else-if="mode === 'explorer'"><LocalFileTree :store="store" :entries="store.localFiles" :icon-theme="iconTheme" :typography="typography" /><OverlayScroll /></template>
-      <template v-else-if="changed"><FileTree :store="store" :files="store.localView?.files ?? []" :icon-theme="iconTheme" :typography="typography" /><OverlayScroll /></template>
+      <template v-else-if="mode === 'explorer'"><LocalFileTree :store="store" :entries="store.localFiles" :icon-theme="iconTheme" :typography="typography" @select="emit('read', $event)" /><OverlayScroll /></template>
+      <template v-else-if="changed"><FileTree :store="store" :files="store.localView?.files ?? []" :icon-theme="iconTheme" :typography="typography" @select="emit('read', $event)" /><OverlayScroll /></template>
       <p v-else-if="store.localView" class="note">Nothing differs from {{ store.localView.defaultBranch ?? "the main branch" }}.</p>
     </div>
   </section>

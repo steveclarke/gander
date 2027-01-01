@@ -3,7 +3,7 @@ import type { NoteTarget } from "./selection.js";
 import { reactive, ref } from "vue";
 import { isUnreachableReason } from "@gander/shared";
 import { isReviewConnectionError, OUTDATED_TERMINAL_DIFF, STALE_SERVICE_DATA_WRITE_ERROR, UNSAVED_CHANGE } from "../../service-errors.js";
-import type { ChangedFile, LocalFile, LocalFileEntry, LocalView, LocalWorktree, NoteState, OpenTarget, PrFile, PrSummary, PrView, RepoEntry } from "@gander/shared";
+import type { ChangedFile, LocalFile, LocalFileEntry, LocalView, LocalWorktree, NoteState, OpenTarget, PrFile, PrSummary, PrView } from "@gander/shared";
 import type { GanderApi } from "./api.js";
 import type { GithubViewedSyncStatus, ImagePreview, ServiceStatus } from "../../api.js";
 import { parentDirectory } from "./paths.js";
@@ -11,7 +11,6 @@ import { lastPath } from "./resume.js";
 import { buildTree, type TreeNode } from "./tree.js";
 
 export interface Store {
-  repos: RepoEntry[];
   currentRepoId: string | null;
   /** Repository the workbench modes operate on, independent of whichever view is loaded. */
   targetRepoId: string | null;
@@ -43,7 +42,6 @@ export interface Store {
   finishInbox(request: FinishInboxRequest): Promise<boolean>;
   /** Takes back the finish on the open review. Its ticks and notes stay as they are. */
   reopenReview(expectedReviewVersion: number): Promise<void>;
-  loadRepos(): Promise<void>;
   loadGithubViewedSync(): Promise<void>;
   /** Send the failed GitHub Viewed marks again. */
   retryGithubViewedSync(): Promise<void>;
@@ -130,7 +128,6 @@ export function createStore(api: GanderApi): Store {
   }
 
   const store: Store = reactive({
-    repos: [],
     currentRepoId: null,
     targetRepoId: null,
     targetWorktreePath: null,
@@ -151,11 +148,6 @@ export function createStore(api: GanderApi): Store {
     get writingReview() { return reviewWrites.value > 0; },
     get busy() { return busyActions.value > 0 || this.openingPrNumber !== null; },
 
-    async loadRepos() {
-      await guard(async () => {
-        store.repos = await api.listRepos();
-      });
-    },
     async loadGithubViewedSync() {
       applyGithubViewedSync(await api.githubViewedSyncStatus());
     },
@@ -194,7 +186,7 @@ export function createStore(api: GanderApi): Store {
       // A repository can be removed from the config, or a pull request merged and its
       // refs gone, between one launch and the next. Neither is an error worth a banner
       // on startup — the app just opens on the empty state instead.
-      if (!store.repos.some((r) => r.repoId === last.repoId)) return;
+      if (!(await api.listRepos()).some((r) => r.repoId === last.repoId)) return;
       await store.selectRepo(last.repoId);
       if (store.error) { store.error = null; return; }
       await store.openPr(last.prNumber);
@@ -206,7 +198,6 @@ export function createStore(api: GanderApi): Store {
         const entry = await api.chooseLocalRepo(expectedRepoId);
         if (!entry) return;
         chosen = true;
-        store.repos = await api.listRepos();
         await activateRepo(entry.repoId);
         store.selectedPrNumber = null;
       })));
@@ -221,16 +212,11 @@ export function createStore(api: GanderApi): Store {
           store.targetWorktreePath = null;
           store.selectedPrNumber = null;
         }
-        store.repos = await api.listRepos();
       })));
     },
     async openTarget(target: OpenTarget) {
       await userAction(() => withBusy(() => guard(async () => {
-        // bin/gander can register a repository as it opens one, which happens in the main
-        // process after this list was last read. Re-read before refusing, or the first
-        // open of a checkout the app has not seen always fails.
-        if (!store.repos.some((r) => r.repoId === target.repoId)) store.repos = await api.listRepos();
-        if (!store.repos.some((r) => r.repoId === target.repoId)) {
+        if (!(await api.listRepos()).some((r) => r.repoId === target.repoId)) {
           throw new Error(`${target.repoId} is not registered. Open one of its checkout folders first.`);
         }
         // The bodies of selectRepo and openPr, called without their busy wrappers: nesting
@@ -645,8 +631,7 @@ export function createStore(api: GanderApi): Store {
     return store.localFiles.find((entry) => entry.kind === "file")?.path ?? null;
   }
 
-  function preferredWorktreePath(repoId: string, worktrees: LocalWorktree[]): string | null {
-    const registered = store.repos.find((repo) => repo.repoId === repoId)?.localPath;
+  function preferredWorktreePath(registered: string | undefined, worktrees: LocalWorktree[]): string | null {
     return worktrees.find((worktree) => worktree.path === store.targetWorktreePath)?.path
       ?? worktrees.find((worktree) => worktree.path === registered)?.path
       ?? worktrees[0]?.path
@@ -739,8 +724,8 @@ export function createStore(api: GanderApi): Store {
   async function activateRepo(repoId: string): Promise<void> {
     await prepareTargetRepo(repoId);
     const generation = ++localContextGeneration;
-    const worktrees = await api.listWorktrees(repoId);
-    if (generation === localContextGeneration && store.targetRepoId === repoId) store.targetWorktreePath = preferredWorktreePath(repoId, worktrees);
+    const [repos, worktrees] = await Promise.all([api.listRepos(), api.listWorktrees(repoId)]);
+    if (generation === localContextGeneration && store.targetRepoId === repoId) store.targetWorktreePath = preferredWorktreePath(repos.find(repo => repo.repoId === repoId)?.localPath, worktrees);
   }
 
   /** Opens a pull request and lands the view on it, unless a later open superseded this one. */

@@ -27,7 +27,6 @@ interface Calls {
 function fakeStore(view: PrView): { store: Store; calls: Calls } {
   const calls: Calls = { setChecked: [], setCheckedMany: [] };
   const store: Store = reactive({
-    repos: [],
     currentRepoId: "acme/atlas",
     targetRepoId: "acme/atlas",
     targetWorktreePath: null,
@@ -51,7 +50,6 @@ function fakeStore(view: PrView): { store: Store; calls: Calls } {
     async reopenReview() {},
     async openInbox() {},
     leaveReview() {},
-    async loadRepos() {},
     async loadGithubViewedSync() {},
     async retryGithubViewedSync() {},
     async dismissGithubViewedSync() {},

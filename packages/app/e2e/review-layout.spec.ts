@@ -241,3 +241,45 @@ test("resumes the same line and unfolded diff context after switching reviews an
   await page.locator(".filehead").getByRole("button", { name: "Add note (N)" }).click();
   await expect(page.getByRole("form", { name: "New note" })).toContainText(`${path}:26`);
 });
+
+for (const closedAs of ["merged", "closed"] as const) {
+  test(`returns to the list when the last review was ${closedAs} while Gander was closed`, async ({ world }) => {
+    const first = await world.addRepository({ repoId: "example/last-review", title: "Last open review" });
+    const next = await world.addRepository({ repoId: "example/still-open", title: "Review still open" });
+    const app = await world.launch();
+    await new ReviewDriver(app.page).open(first.title);
+    await app.close(false);
+    world.github.updatePullRequest(first.repoId, { number: first.number, title: first.title, headSha: first.headSha, baseSha: first.baseSha, closedAs });
+    await app.launch();
+    await expect(top(app.page)).toContainText("No pull request open");
+    await expect(row(app.page, next.repoId)).toBeVisible();
+    await expect(app.page.locator(".review-editor")).toHaveCount(0);
+  });
+}
+
+test("a live terminal answer to the startup restore cannot replace a later explicit choice", async ({ world }) => {
+  const first = await world.addRepository({ repoId: "example/startup-old", title: "Previous review" });
+  const next = await world.addRepository({ repoId: "example/startup-choice", title: "Chosen review" });
+  const app = await world.launch();
+  await new ReviewDriver(app.page).open(first.title);
+  await app.close(false);
+  world.github.updatePullRequest(first.repoId, { number: first.number, title: first.title, headSha: first.headSha, baseSha: first.baseSha, closedAs: "merged" });
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  world.github.beforeDetails = repoId => repoId === first.repoId ? pending : undefined;
+  world.github.beforeInboxList = () => pending;
+  try {
+    await app.launch();
+    await expect(top(app.page)).toContainText(first.title);
+    await new ReviewDriver(app.page).open(next.title);
+    release();
+    await expect(top(app.page)).toContainText(next.title);
+    await expect(app.page.locator(".review-view .tnode").first()).toBeVisible();
+    await expect.poll(async () => {
+      const inbox = await snapshot(app.page);
+      const previous = inbox.rows.find(row => row.repoId === first.repoId);
+      return !inbox.refreshing && (!previous || previous.reason === "Merged");
+    }).toBe(true);
+    await expect(top(app.page)).toContainText(next.title);
+  } finally { release(); }
+});

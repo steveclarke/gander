@@ -3,13 +3,14 @@ import { computed, nextTick, ref, shallowRef, watch } from "vue";
 import { ChevronDown, ChevronRight, CircleX, Clock, ListFilter, RefreshCw, X } from "@lucide/vue";
 import type { InboxKey, InboxRow, InboxSnapshot } from "../../../inbox.js";
 import type { Side, ViewId } from "../panels.js";
-import { age, clock, finishedAt, matchesWords, ownerName, reasonFor, SECTIONS, sectionOf, shortRepo, type SectionId } from "../pull-words.js";
+import { age, clock, finishedAt, matchesWords, ownerName, reasonFor, SECTIONS, sectionOf, shortRepo, stillOpen, type SectionId } from "../pull-words.js";
+import { api } from "../api.js";
 import OverlayScroll from "./OverlayScroll.vue";
 import PanelHead from "./PanelHead.vue";
 import PullRequestAvatar from "./PullRequestAvatar.vue";
 
 /** Every open pull request, in sections, at the full height of the side bar. */
-const props = defineProps<{ snapshot: InboxSnapshot | null; selected: InboxKey | null; checking: boolean; checkedText: string; repoIds?: readonly string[] }>();
+const props = defineProps<{ snapshot: InboxSnapshot | null; selected: InboxKey | null; checking: boolean; checkedText: string }>();
 const emit = defineEmits<{
   open: [row: InboxRow];
   refresh: [];
@@ -32,7 +33,7 @@ const viewer = computed(() => props.snapshot?.viewer);
 // Rows do not move under a resting pointer: a background read waits until it leaves.
 const held = shallowRef<InboxSnapshot | null>(null);
 const live = computed(() => props.snapshot?.rows ?? []);
-const openCount = computed(() => live.value.filter(row => row.reason !== "Merged" && row.reason !== "Closed").length);
+const openCount = computed(() => live.value.filter(stillOpen).length);
 const rows = computed(() => held.value?.rows ?? live.value);
 function hold(): void { if (!held.value && live.value.length) held.value = props.snapshot; }
 const pointerInside = ref(false);
@@ -40,10 +41,17 @@ function release(): void {
   if (!pointerInside.value && !list.value?.closest(".pulls-view")?.contains(document.activeElement)) held.value = null;
 }
 
-const repositoryQuery = computed(() => {
-  const name = query.value.trim().toLowerCase();
-  return (props.repoIds ?? Object.keys(props.snapshot?.repositories ?? {})).some(repoId => repoId.toLowerCase() === name) ? name : null;
-});
+const repositoryQuery = ref<string | null>(null);
+async function updateRepositoryQuery(value = query.value): Promise<void> {
+  const name = value.trim().toLowerCase();
+  repositoryQuery.value = Object.keys(props.snapshot?.repositories ?? {}).some(repoId => repoId.toLowerCase() === name) ? name : null;
+  if (!name.includes("/") || !api) return;
+  try {
+    const repos = await api.listRepos();
+    if (query.value === value) repositoryQuery.value = repos.some(repo => repo.repoId.toLowerCase() === name) ? name : null;
+  } catch { /* The inbox still has its last known repository names. */ }
+}
+watch(query, value => { void updateRepositoryQuery(value); });
 const sections = computed(() => SECTIONS.map(section => {
   const all = rows.value.filter(row => sectionOf(row) === section.id);
   const shown = query.value ? all.filter(row => repositoryQuery.value ? row.repoId.toLowerCase() === repositoryQuery.value : matchesWords(row, viewer.value, query.value)) : all;
@@ -138,6 +146,7 @@ watch(selectedKey, key => { if (list.value?.offsetParent) seenWith = key; });
 defineExpose({
   /** Puts the keyboard on the review that is open, or on the first row. */
   async focus(): Promise<void> {
+    void updateRepositoryQuery();
     await nextTick();
     const place = parked ?? kept;
     if (list.value && list.value.scrollTop !== place) list.value.scrollTop = place;
@@ -153,7 +162,7 @@ defineExpose({
       if (own.top < box.top + HEAD || own.bottom > box.bottom - HEAD) row.scrollIntoView({ block: "nearest" });
     }
   },
-  focusFilter(): void { void nextTick(() => { filter.value?.focus(); filter.value?.select(); }); },
+  focusFilter(): void { void updateRepositoryQuery(); void nextTick(() => { filter.value?.focus(); filter.value?.select(); }); },
   filterRepository(repoId: string): void { query.value = repoId; },
   clearHeld(): void { held.value = null; },
 });

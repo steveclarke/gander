@@ -4,8 +4,6 @@ import type { Note, NoteState } from "@gander/shared";
 import { MessageSquare, PanelBottom, PanelRight, Plus, X } from "@lucide/vue";
 import type { Store } from "../store.js";
 import type { NoteDraft, NoteTarget } from "../selection.js";
-import { revealLine } from "../selection.js";
-import { revealReviewFile } from "../tree-nav.js";
 import NoteCapture from "./NoteCapture.vue";
 import NoteItem from "./NoteItem.vue";
 import NotesToolbar, { type NoteStatusFilter } from "./NotesToolbar.vue";
@@ -19,7 +17,7 @@ const props = withDefaults(defineProps<{
   noteDraft: null,
   noteFocusRequest: 0,
 });
-const emit = defineEmits<{ close: []; dock: ["right" | "bottom"]; addNote: [] }>();
+const emit = defineEmits<{ close: []; dock: ["right" | "bottom"]; addNote: []; navigate: [target: NoteTarget] }>();
 
 const notes = computed(() => props.store.view?.notes ?? []);
 // Disclosure belongs to the drawer so bulk actions include notes hidden by a filter.
@@ -78,10 +76,7 @@ function countNotes(state: NoteState): number {
 }
 
 function goTo(q: { path: string | null; line: number | null }): void {
-  if (q.path === null) return;
-  revealReviewFile(q.path);
-  props.store.select(q.path);
-  if (q.line !== null) revealLine(q.path, q.line);
+  emit("navigate", { path: q.path, line: q.line });
 }
 
 function lineMayHaveMoved(note: Note): boolean {

@@ -23,6 +23,7 @@ export interface KeyboardSurface {
   diff: () => DiffCommands | null;
   captureNote: () => void;
   openQuickFile: () => void;
+  openReviewFile: (path?: string) => void;
   dismissPanel: () => boolean;
   /** Commands that belong to the window rather than to the tree or the diff. */
   run: (command: Command) => boolean;
@@ -107,7 +108,8 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
         // inside and steps out to it, which is the way back.
         if (rowAt(files, at)?.type === "dir" && collapsedDirs.has(at)) {
           collapsedDirs.delete(at);
-          return moveTo(step(files, at, 1));
+          cursor.value = step(files, at, 1) ?? at;
+          return true;
         }
         const dir = rowAt(files, at)?.type === "dir" ? at : parentOf(files, at);
         if (dir === null) return true;
@@ -129,7 +131,7 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
         // search would step over where the reviewer actually is.
         const next = nextUnmarked(files, at, command === "mark-and-advance" ? 1 : -1);
         // Only the file on screen is marked. From a folder this goes into it and marks nothing.
-        if (at !== null && at === store.selectedPath) mark(at, true);
+        if (surface.mode() === "pulls" && at !== null && at === store.selectedPath) mark(at, true);
         if (next !== null && next !== at) { unfoldTo(next); moveTo(next); }
         return true;
       }
@@ -146,7 +148,10 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
         surface.captureNote();
         return true;
       case "toggle-notes":
-        surface.drawerOpen.value = !surface.drawerOpen.value;
+        if (surface.mode() !== "pulls") {
+          surface.openReviewFile();
+          surface.drawerOpen.value = true;
+        } else surface.drawerOpen.value = !surface.drawerOpen.value;
         return true;
       case "help":
         surface.helpOpen.value = !surface.helpOpen.value;
@@ -163,7 +168,7 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
   function moveTo(path: string | null): boolean {
     if (path === null) return true;
     cursor.value = path;
-    if (rowAt(store.files(), path)?.type === "file") store.select(path);
+    if (rowAt(store.files(), path)?.type === "file") surface.openReviewFile(path);
     return true;
   }
 
@@ -237,10 +242,12 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
     const binding = bindingFor(event, pending);
     pending = null;
     if (binding === null) return;
-    // Everything but the panel toggles is about a pull request under review; in the local
-    // viewer there is no checkoff, no note, and no delta to reach.
-    const reviewing = store.view !== null && surface.mode() === "pulls";
-    if (!reviewing && binding.group !== "Panels" && binding.command !== "dismiss") return;
+    // Explicit review-file navigation can return from a local file. Operations on
+    // the displayed review (ticks, note capture, delta) still require it on screen.
+    const mode = surface.mode();
+    const reviewing = store.view !== null && mode === "pulls";
+    const navigation = store.view !== null && mode !== "settings" && (binding.group === "Move" || binding.command === "mark-and-advance" || binding.command === "mark-and-retreat" || binding.command === "toggle-notes");
+    if (!reviewing && !navigation && binding.group !== "Panels" && binding.command !== "dismiss") return;
     if (!runCommand(binding.command)) return;
     event.preventDefault();
     event.stopPropagation();

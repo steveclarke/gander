@@ -16,7 +16,6 @@ describe("LocalFileTree", () => {
       entries.push({ path: `${directory}/main.ts`, kind: "file" });
       store.loadedLocalDirectories.push(directory);
     });
-    const select = vi.fn();
     const store = reactive({
       localView: {
         worktree: { path: "/tmp/atlas", branch: "feature", headSha: "head", locked: false },
@@ -27,7 +26,6 @@ describe("LocalFileTree", () => {
       selectedPath: null,
       loadedLocalDirectories: [],
       loadLocalDirectory,
-      select,
     }) as unknown as Store;
     const wrapper = mount(LocalFileTree, {
       props: { store, entries, iconTheme: "catppuccin-mocha" },
@@ -48,6 +46,6 @@ describe("LocalFileTree", () => {
     const main = wrapper.findAll("button.tnode:not(.isdir)").find((row) => row.text().includes("main.ts"));
     if (!main) throw new Error("main.ts row was not rendered");
     await main.trigger("click");
-    expect(select).toHaveBeenCalledWith("src/main.ts");
+    expect(wrapper.emitted("select")).toEqual([["src/main.ts"]]);
   });
 });
