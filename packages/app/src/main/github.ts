@@ -579,8 +579,7 @@ const workflowRunSchema = z.object({
 });
 type WorkflowRun = z.infer<typeof workflowRunSchema>;
 
-interface CheckCache { statusesDenied?: boolean; actionsDenied?: boolean; settled: Map<string, string>; pending: Map<string, Promise<string | null>> }
-const fallbackCheckCaches = new Map<string, CheckCache>();
+const fallbackPermissions = new Map<string, { statusesDenied?: boolean; actionsDenied?: boolean }>();
 let activeCheckReads = 0;
 const checkWaiters: Array<() => void> = [];
 async function checkRead<T>(operation: () => Promise<T>): Promise<T> {
@@ -601,25 +600,19 @@ function combinedChecks(states: string[]): string | null {
   return null;
 }
 
-function fallbackCheckCache(repoId: string, token: string): CheckCache {
-  const key = JSON.stringify([githubApiUrl(), createHash("sha256").update(token).digest("hex"), repoId]);
-  const cache = fallbackCheckCaches.get(key) ?? { settled: new Map<string, string>(), pending: new Map<string, Promise<string | null>>() };
-  fallbackCheckCaches.set(key, cache);
-  return cache;
-}
-
 export async function enrichInboxChecks(repoId: string, prs: GithubInboxPr[], token: string, fetchImpl: typeof fetch = fetch) {
-  if (!inboxRateState(token).rollupDenied) return [];
-  const cache = fallbackCheckCache(repoId, token);
+  const key = JSON.stringify([githubApiUrl(), createHash("sha256").update(token).digest("hex"), repoId]);
+  const permissions = fallbackPermissions.get(key) ?? {};
+  fallbackPermissions.set(key, permissions);
   async function read<T>(path: string, permission: "statusesDenied" | "actionsDenied", schema: z.ZodType<T>): Promise<T | undefined> {
-    if (cache[permission]) return undefined;
+    if (permissions[permission]) return undefined;
     try {
       return await checkRead(async () => {
-        if (cache[permission]) return undefined;
+        if (permissions[permission]) return undefined;
         const response = await fetchImpl(`${githubApiUrl()}/repos/${repoId}/${path}`, { headers: githubHeaders(token), signal: AbortSignal.timeout(15_000) });
         if (!response.ok) {
           const detail = await response.text();
-          if (response.status === 403 && !retryableHttpError(response.status, detail)) cache[permission] = true;
+          if (response.status === 403 && !retryableHttpError(response.status, detail)) permissions[permission] = true;
           return undefined;
         }
         const parsed = schema.safeParse(await response.json());
@@ -627,11 +620,9 @@ export async function enrichInboxChecks(repoId: string, prs: GithubInboxPr[], to
       });
     } catch { return undefined; }
   }
-  async function readHead(pr: GithubInboxPr): Promise<string | null> {
+  async function readHead(pr: GithubInboxPr): Promise<string | null | undefined> {
     const oid = pr.headRefOid;
     const commit = pr.commits.nodes.find(node => node.commit.oid === oid)?.commit;
-    const cached = cache.settled.get(oid);
-    if (cached) return cached;
     const sha = encodeURIComponent(oid);
     const status = commit?.status === undefined ? await read(`commits/${sha}/status`, "statusesDenied", z.object({ state: z.string(), total_count: z.number() })) : commit.status;
     const states: string[] = [];
@@ -640,7 +631,7 @@ export async function enrichInboxChecks(repoId: string, prs: GithubInboxPr[], to
     const latest = new Map<string, WorkflowRun>();
     for (let page = 1; ; page++) {
       const runs = await read(`actions/runs?head_sha=${sha}&per_page=100&page=${page}`, "actionsDenied", z.object({ workflow_runs: z.array(workflowRunSchema) }));
-      if (!runs) { actionsComplete = !!cache.actionsDenied; break; }
+      if (!runs) { actionsComplete = !!permissions.actionsDenied; break; }
       for (const run of runs.workflow_runs) {
         const key = JSON.stringify([run.workflow_id, run.event]);
         const previous = latest.get(key);
@@ -650,25 +641,18 @@ export async function enrichInboxChecks(repoId: string, prs: GithubInboxPr[], to
     }
     states.push(...[...latest.values()].map(run => run.status === "completed" ? (run.conclusion ?? "unknown").toUpperCase() : "PENDING"));
     const result = combinedChecks(states);
-    if (result && !states.some(state => ["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"].includes(state)) && actionsComplete && (status !== undefined || cache.statusesDenied)) {
-      cache.settled.set(oid, result);
-      if (cache.settled.size > 200) cache.settled.delete(cache.settled.keys().next().value!);
-    }
-    return result;
+    // An incomplete read establishes neither green nor the absence of checks.
+    if (result === "FAILURE" || result === "PENDING" || actionsComplete && (status !== undefined || permissions.statusesDenied)) return result;
+    return undefined;
   }
   async function enrich(pr: GithubInboxPr) {
-    const oid = pr.headRefOid;
-    let pending = cache.pending.get(oid);
-    if (!pending) {
-      pending = readHead(pr).finally(() => cache.pending.delete(oid));
-      cache.pending.set(oid, pending);
-    }
-    return { prNumber: pr.number, headSha: oid, checks: await pending };
+    const checks = await readHead(pr);
+    return checks === undefined ? undefined : { prNumber: pr.number, headSha: pr.headRefOid, checks };
   }
   // Probe each permission before queueing the remaining heads, so a refusal is
   // only asked once. All repositories share the four-request concurrency limit.
   const first = prs[0] ? [await enrich(prs[0])] : [];
-  return first.concat(await Promise.all(prs.slice(1).map(enrich)));
+  return first.concat(await Promise.all(prs.slice(1).map(enrich))).filter(mark => mark !== undefined);
 }
 
 export async function listInboxPrs(repoIds: readonly string[], token: string, fetchImpl: typeof fetch = fetch): Promise<GithubInboxListing> {
@@ -720,13 +704,6 @@ export async function listInboxPrs(repoIds: readonly string[], token: string, fe
             for (const pr of page.nodes) prs.set(pr.id, pr);
           }
           for (const pr of prs.values()) await completeRequests(pr);
-          if (state.rollupDenied) {
-            const cache = fallbackCheckCache(repoId, token);
-            for (const pr of prs.values()) {
-              const mark = cache.settled.get(pr.headRefOid);
-              if (mark) pr.commits.nodes = [{ commit: { ...pr.commits.nodes[0]?.commit, oid: pr.headRefOid, statusCheckRollup: { state: mark } } }];
-            }
-          }
           listing.repositories[repoId] = { prs: [...prs.values()], observedAt: Date.now() };
         } catch (error) {
           listing.repositories[repoId] = { error: String(error), credentialRejected: error instanceof GithubApiError && error.credentialRejected };

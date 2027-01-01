@@ -63,10 +63,11 @@ export class GithubServer {
   beforeInboxCandidate?: () => void | Promise<void>;
   inboxListRequests = 0;
   rollupDeniedTokens = new Set<string>();
+  rollupUnavailableTokens = new Set<string>();
   statusDeniedTokens = new Set<string>();
   actionsDeniedTokens = new Set<string>();
   checkRequests = 0;
-  beforeActions?: (repoId: string) => Promise<number | undefined>;
+  beforeActions?: (repoId: string, headSha: string) => Promise<number | undefined>;
   githubRequests = 0;
   inboxCandidateRequests = 0;
   conditionalListRequests = 0;
@@ -92,12 +93,12 @@ export class GithubServer {
         const variables = request.body.variables ?? {};
         const token = request.headers.authorization?.slice(7) ?? "";
         const query = request.body.query ?? "";
-        const deniedField = query.includes("statusCheckRollup") && this.rollupDeniedTokens.has(token) ? "statusCheckRollup" : query.includes("status { state contexts") && this.statusDeniedTokens.has(token) ? "status" : null;
+        const deniedField = query.includes("statusCheckRollup") && (this.rollupDeniedTokens.has(token) || this.rollupUnavailableTokens.has(token)) ? "statusCheckRollup" : query.includes("status { state contexts") && this.statusDeniedTokens.has(token) ? "status" : null;
         const rateLimit = { cost: 36, remaining: 4000, resetAt: "2026-12-31T00:00:00.000Z" };
         const viewer = { login: this.tokenAccounts.get(request.headers.authorization?.slice(7) ?? "") ?? "e2e-reviewer" };
         if (request.body.query?.includes("query InboxListing")) {
           this.inboxListRequests++;
-          if (deniedField) return { errors: [{ message: `Resource not accessible for ${deniedField}`, path: ["r0", "pullRequests", "nodes", "0", "commits", "nodes", "0", "commit", deniedField] }] };
+          if (deniedField) return { errors: [{ message: this.rollupUnavailableTokens.has(token) && deniedField === "statusCheckRollup" ? "Something went wrong while reading statusCheckRollup" : `Resource not accessible for ${deniedField}`, path: ["r0", "pullRequests", "nodes", "0", "commits", "nodes", "0", "commit", deniedField] }] };
           // Capture responses before the gate so a late response can represent older facts.
           const data: Record<string, unknown> = { viewer, rateLimit };
           const errors: Array<{ message: string; path: string[] }> = [];
@@ -127,7 +128,7 @@ export class GithubServer {
         }
         if (request.body.query?.includes("query InboxCandidate")) {
           this.inboxCandidateRequests++;
-          if (deniedField) return { errors: [{ message: `Resource not accessible for ${deniedField}`, path: ["repository", deniedField] }] };
+          if (deniedField) return { errors: [{ message: this.rollupUnavailableTokens.has(token) && deniedField === "statusCheckRollup" ? "Something went wrong while reading statusCheckRollup" : `Resource not accessible for ${deniedField}`, path: ["repository", deniedField] }] };
           await this.beforeInboxCandidate?.();
           const repoId = `${variables.owner}/${variables.name}`;
           const number = Number(variables.number);
@@ -241,7 +242,7 @@ export class GithubServer {
       github.checkRequests++;
       const repoId = `${request.params.owner}/${request.params.repo}`;
       if (!github.accepts(request.headers.authorization, repoId) || github.actionsDeniedTokens.has(request.headers.authorization?.slice(7) ?? "")) return reply.code(403).send({ message: "Resource not accessible" });
-      const status = await github.beforeActions?.(repoId);
+      const status = await github.beforeActions?.(repoId, request.query.head_sha);
       if (status) return reply.code(status).send({ message: "Resource not accessible" });
       const pr = github.repositories.get(repoId)?.pullRequests.find(pr => pr.headSha === request.query.head_sha);
       return { workflow_runs: pr?.actionRuns ?? (pr?.action ? [{ workflow_id: 1, event: "pull_request", run_number: 1, run_attempt: 1, status: pr.action === "pending" ? "in_progress" : "completed", conclusion: pr.action === "pending" ? null : pr.action }] : []) };
