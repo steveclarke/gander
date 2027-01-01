@@ -24,6 +24,7 @@ interface CachedCandidateList {
   identity: string;
   keys: InboxKey[];
   github?: Array<[string, GithubFacts]>;
+  marks?: Array<[string, CheckMark]>;
   viewer?: string | null;
   repositories?: Record<string, InboxSource>;
 }
@@ -31,6 +32,7 @@ interface CachedCandidateList {
 type GithubFacts = { pr: GithubInboxPr; source: InboxSource; viewer: string; credentialHash: string };
 type CheckMark = { headSha: string; credentialHash: string; viewer: string; checks: string | null; listingSequence: number };
 const credentialHash = (token: string) => createHash("sha256").update(token).digest("hex");
+const headCommit = (pr: GithubInboxPr) => pr.commits.nodes.find(node => node.commit.oid === pr.headRefOid)?.commit;
 interface ContentFacts { head: string; base: string; files: ChangedFile[] }
 
 const missing = (): InboxSource => ({ observedAt: null, error: null });
@@ -115,7 +117,14 @@ export function createInboxCache(deps: InboxDeps) {
     if (candidates?.identity === next) {
       for (const [key, value] of candidates.github ?? []) {
         const pr = InboxGithubPrSchema.safeParse(value.pr);
-        if (pr.success && pr.data.state === "OPEN" && Number.isFinite(value.source.observedAt) && typeof value.viewer === "string" && typeof value.credentialHash === "string") github.set(key, { pr: pr.data, source: value.source, viewer: value.viewer, credentialHash: value.credentialHash });
+        if (pr.success && pr.data.state === "OPEN" && Number.isFinite(value.source.observedAt) && typeof value.viewer === "string" && typeof value.credentialHash === "string") github.set(key, { pr: { ...pr.data, commits: { nodes: [] } }, source: value.source, viewer: value.viewer, credentialHash: value.credentialHash });
+      }
+      for (const [key, mark] of Array.isArray(candidates.marks) ? candidates.marks : []) {
+        const fact = github.get(key);
+        if (fact && mark && (typeof mark.checks === "string" || mark.checks === null)) {
+          checkMarks.set(key, { ...mark, listingSequence: 0 });
+          if (!markFor(key, fact)) checkMarks.delete(key);
+        }
       }
       viewer = candidates.viewer ?? null;
       repositories = candidates.repositories ?? {};
@@ -130,7 +139,12 @@ export function createInboxCache(deps: InboxDeps) {
       return row && row.needsYou === null;
     }) : [];
     const keys = [...new Map([...ready, ...unknown].map(key => [inboxKey(key), key])).values()];
-    candidates = { identity, keys, github: [...github].filter(([, value]) => value.pr.state === "OPEN"), viewer, repositories };
+    const open = [...github].filter(([, value]) => value.pr.state === "OPEN");
+    const marks = open.flatMap(([key, fact]) => {
+      const mark = markFor(key, fact);
+      return mark ? [[key, mark] as [string, CheckMark]] : [];
+    });
+    candidates = { identity, keys, github: open, marks, viewer, repositories };
     try { writeFileSync(deps.cachePath, JSON.stringify(candidates), { mode: 0o600 }); }
     catch (error) { console.warn("Unable to save inbox candidates", String(error)); }
     return keys;
@@ -152,18 +166,18 @@ export function createInboxCache(deps: InboxDeps) {
     });
   }
 
-  function withCheckMark(key: string, fact: GithubFacts): GithubFacts {
+  function markFor(key: string, fact: GithubFacts): CheckMark | undefined {
     const mark = checkMarks.get(key);
-    if (!mark || mark.headSha !== fact.pr.headRefOid || mark.credentialHash !== fact.credentialHash || mark.viewer !== fact.viewer) return fact;
-    return { ...fact, pr: { ...fact.pr, commits: { nodes: [{ commit: { oid: mark.headSha, statusCheckRollup: mark.checks ? { state: mark.checks } : null } }] } } };
+    return mark && mark.headSha === fact.pr.headRefOid && mark.credentialHash === fact.credentialHash && mark.viewer === fact.viewer ? mark : undefined;
+  }
+  function setMark(key: string, fact: GithubFacts, checks: string | null, tick: number) {
+    if ((markFor(key, fact)?.listingSequence ?? -1) > tick) return;
+    checkMarks.set(key, { headSha: fact.pr.headRefOid, credentialHash: fact.credentialHash, viewer: fact.viewer, checks, listingSequence: tick });
   }
   function rowWithCheck(row: InboxRow, facts: Map<string, GithubFacts>): InboxRow {
     const key = inboxKey(row);
     const fact = facts.get(key);
-    if (!fact || row.pr.headSha !== fact.pr.headRefOid) return row;
-    const updated = withCheckMark(key, fact);
-    if (updated === fact) return row;
-    return { ...row, checks: updated.pr.commits.nodes[0]?.commit.statusCheckRollup?.state ?? null };
+    return { ...row, checks: fact?.pr.headRefOid === row.pr.headSha ? markFor(key, fact)?.checks ?? null : null };
   }
 
   async function run(kind: InboxRefresh, tick: number): Promise<InboxSnapshot> {
@@ -184,9 +198,18 @@ export function createInboxCache(deps: InboxDeps) {
     let nextViewer = viewer;
     let listed = false;
     const current = () => tick === sequence && fingerprint === configIdentity(deps.repos());
+    function observe(key: string, fact: GithubFacts) {
+      // The listing carries raw GitHub checks only long enough to update the mark.
+      if (current()) {
+        if (!markFor(key, fact)) checkMarks.delete(key);
+        const rollup = headCommit(fact.pr)?.statusCheckRollup;
+        if (rollup !== undefined) setMark(key, fact, rollup?.state ?? null, tick);
+      }
+      nextGit.set(key, { ...fact, pr: { ...fact.pr, commits: { nodes: [] } } });
+    }
     if (kind === "force" || !lastList || now() - lastList >= (kind === "all" ? 30_000 : 120_000)) {
       listed = true;
-      const listing = await listInboxByCredential(repos.map(repo => repo.repoId), deps.withToken, kind === "force");
+      const listing = await listInboxByCredential(repos.map(repo => repo.repoId), deps.withToken);
       const viewers = new Set(Object.values(listing).flatMap(source => "viewer" in source ? [source.viewer] : []));
       nextViewer = viewers.size === 1 ? [...viewers][0]! : null;
       for (const repo of repos) {
@@ -216,7 +239,7 @@ export function createInboxCache(deps: InboxDeps) {
             }
             try {
               const detail = await getInboxPr(repo.repoId, value.pr.number, source.token);
-              nextGit.set(key, { pr: detail.pr, source: fresh(), viewer: detail.viewer, credentialHash: sourceHash });
+              observe(key, { pr: detail.pr, source: fresh(), viewer: detail.viewer, credentialHash: sourceHash });
               if (detail.pr.state !== "OPEN") {
                 terminalThisTick.add(key);
                 nextContent.delete(key);
@@ -228,9 +251,7 @@ export function createInboxCache(deps: InboxDeps) {
         }
         for (const pr of source.prs) {
           const key = inboxKey({ repoId: repo.repoId, prNumber: pr.number });
-          const mark = checkMarks.get(key);
-          if (current() && mark && (mark.headSha !== pr.headRefOid || mark.credentialHash !== sourceHash || mark.viewer !== source.viewer)) checkMarks.delete(key);
-          nextGit.set(key, { pr, source: nextSources[repo.repoId]!, viewer: source.viewer, credentialHash: sourceHash });
+          observe(key, { pr, source: nextSources[repo.repoId]!, viewer: source.viewer, credentialHash: sourceHash });
           seenThisTick.add(key);
         }
       }
@@ -245,17 +266,21 @@ export function createInboxCache(deps: InboxDeps) {
         await Promise.all(repos.map(async repo => {
           const source = listing[repo.repoId];
           if (!source || "error" in source) return;
-          const marks = await enrichInboxChecks(repo.repoId, source.prs, source.token, fetch, kind === "force");
-          if (fingerprint !== configIdentity(deps.repos()) || !marks.length) return;
           const hash = credentialHash(source.token);
+          const heads = source.prs.filter(pr => {
+            const commit = headCommit(pr);
+            if (commit?.statusCheckRollup !== undefined) return false;
+            const fact = nextGit.get(inboxKey({ repoId: repo.repoId, prNumber: pr.number }))!;
+            const mark = markFor(inboxKey({ repoId: repo.repoId, prNumber: pr.number }), fact);
+            return kind === "force" || mark?.checks !== "SUCCESS" || !!(commit?.status?.contexts.length && commit.status.state.toUpperCase() !== "SUCCESS");
+          });
+          if (!heads.length) return;
+          const marks = await enrichInboxChecks(repo.repoId, heads, source.token);
+          if (fingerprint !== configIdentity(deps.repos())) return;
           for (const mark of marks) {
             const key = inboxKey({ repoId: repo.repoId, prNumber: mark.prNumber });
-            const fact = github.get(key);
-            if (!fact || fact.pr.headRefOid !== mark.headSha || fact.credentialHash !== hash || fact.viewer !== source.viewer) continue;
-            const previousMark = checkMarks.get(key);
-            if (previousMark && previousMark.listingSequence > tick) continue;
-            checkMarks.set(key, { headSha: mark.headSha, credentialHash: hash, viewer: source.viewer, checks: mark.checks, listingSequence: tick });
-            github.set(key, withCheckMark(key, fact));
+            const fact = publishedFacts.get(key);
+            if (fact?.pr.headRefOid === mark.headSha && fact.credentialHash === hash && fact.viewer === source.viewer) setMark(key, fact, mark.checks, tick);
           }
           rows = rows.map(row => rowWithCheck(row, publishedFacts));
           saveCandidates();
@@ -306,11 +331,10 @@ export function createInboxCache(deps: InboxDeps) {
           : classify(value.pr, value.viewer, read, files);
       const prior = previousRow?.pr;
       const match = prior?.headSha === value.pr.headRefOid ? prior : undefined;
-      const commit = value.pr.commits.nodes[0]?.commit;
       return {
         repoId: repo.repoId, prNumber: value.pr.number, ...eligibility,
         pr: summary(value.pr, match), updatedAt: value.pr.updatedAt,
-        checks: commit?.oid === value.pr.headRefOid ? commit.statusCheckRollup?.state ?? null : null,
+        checks: markFor(key, value)?.checks ?? null,
         review: read?.entry ?? null, github: value.source, service, content: contentSource,
         supportsFinish: read?.supportsFinish ?? false,
       };
@@ -347,7 +371,6 @@ export function createInboxCache(deps: InboxDeps) {
     const nextRows = [...completed.values()];
     if (!current()) return snapshot();
     if (listed) lastList = now();
-    for (const [key, fact] of nextGit) nextGit.set(key, withCheckMark(key, fact));
     for (const key of checkMarks.keys()) if (!nextGit.has(key)) checkMarks.delete(key);
     github = nextGit;
     publishedFacts.clear();
