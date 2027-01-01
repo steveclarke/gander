@@ -215,7 +215,7 @@ export function buildMcpServer(storage: Storage, version: string, coverage: Cove
 
   for (const [name, state, title, description] of [
     ["resolve_note", "resolved", "Resolve a review note",
-      "Resolve a note only when the reviewer explicitly asks. Addressed means work completed; resolved means the reviewer has accepted or closed it."],
+      "Resolve a note only when the reviewer explicitly asks. Addressed means work completed; resolved means the reviewer has accepted or closed it. Checking a file leaves its notes in their current states."],
     ["reopen_note", "open", "Reopen a review note",
       "Reopen a note only when the reviewer explicitly asks, returning it to open for further work."],
   ] as const) {

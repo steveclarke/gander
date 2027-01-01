@@ -31,7 +31,7 @@ beforeAll(async () => {
   const { buildServer } = await import(serverModule) as typeof import("./server.js");
   const storage = openStorage(join(mkdtempSync(join(tmpdir(), "gander-wire-")), "review.db"));
   token = "fixture-token";
-  const server = buildServer({ storage, token, version: "0.11.3", claimScope: ["other-owner"] });
+  const server = buildServer({ storage, token, version: "0.11.4", claimScope: ["other-owner"] });
   baseUrl = await server.listen({ host: "127.0.0.1", port: 0 });
   close = async () => { await server.close(); storage.close(); };
 });
@@ -125,4 +125,38 @@ it("preserves old response shapes and guards Finish against intervening file and
   await request("PUT", `${path}/handoff`, { ...handoff, expectedRevision: 1 });
   expect(await read()).toMatchObject({ handoffState: { revision: 2 }, finish: { handoffRevision: 1 } });
   expect((await request("PUT", `${path}/finish`, { ...newer, expectedReviewVersion: 7, headSha: baseSha, paths: [] })).body.finish.handoffRevision).toBeNull();
+});
+
+
+it("reopens the latest Finish, restores its predecessor and preserves current ticks and notes", async () => {
+  const reopen = (version: number) => request("DELETE", `${path}/finish?expectedReviewVersion=${version}`);
+  const finish = (version: number, head: string) => request("PUT", `${path}/finish`, { expectedReviewVersion: version, headSha: head, baseSha, paths: [file.path] });
+  const empty = await read();
+  expect(await reopen(0)).toMatchObject({ status: 409, body: { current: empty } });
+  for (const query of ["", "?expectedReviewVersion=-1", "?expectedReviewVersion=0&expectedReviewVersion=0", "?expectedReviewVersion=0&extra=1"]) {
+    expect((await request("DELETE", `${path}/finish${query}`)).status).toBe(400);
+  }
+  await request("PUT", `${path}/files`, file);
+  const first = await finish(1, headSha);
+  expect(first.status).toBe(200);
+  const second = await finish(2, baseSha);
+  expect(second.status).toBe(200);
+  const note = await request("POST", `${path}/notes`, { path: file.path, line: null, text: "Question", headSha: null, sourceContext: null });
+  const notePath = `${path}/notes/${note.body.id}`;
+  await request("PATCH", notePath, { state: "addressed" });
+  await request("PUT", `${path}/files`, file);
+  const current = await read();
+  expect(current.addressedNoteIds).toEqual([note.body.id]);
+  expect(current.reviewVersion).toBe(6);
+  expect(await reopen(3)).toMatchObject({ status: 409, body: { current } });
+  expect(await read()).toEqual(current);
+  const restored = await reopen(6);
+  expect(restored.status).toBe(200);
+  expect(restored.body).toEqual({ ...current, reviewVersion: 7, finish: first.body.finish });
+  expect(await read()).toEqual(restored.body);
+  const cleared = await reopen(7);
+  expect(cleared.status).toBe(200);
+  expect(cleared.body).toEqual({ ...restored.body, reviewVersion: 8, finish: null });
+  expect(await reopen(8)).toMatchObject({ status: 409, body: { current: cleared.body } });
+  expect(await read()).toEqual(cleared.body);
 });

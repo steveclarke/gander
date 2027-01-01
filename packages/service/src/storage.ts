@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS review_finishes (
   base_sha TEXT NOT NULL,
   handoff_revision INTEGER,
   at TEXT NOT NULL,
-  files TEXT NOT NULL
+  files TEXT NOT NULL,
+  previous TEXT
 );
 `;
 
@@ -142,6 +143,11 @@ export function migrateSchema(db: Database.Database): void {
       db.exec("ALTER TABLE reviews ADD COLUMN inbox_revision INTEGER NOT NULL DEFAULT 0");
     }
     db.exec(INBOX_TABLES);
+    // 0.11.4 retains the finish superseded by the latest Finish.
+    const finishColumns = db.pragma("table_info(review_finishes)") as Array<{ name: string }>;
+    if (!finishColumns.some(column => column.name === "previous")) {
+      db.exec("ALTER TABLE review_finishes ADD COLUMN previous TEXT");
+    }
   }).immediate();
 }
 
@@ -160,6 +166,7 @@ export interface Storage {
   putHandoff(repoId: string, prNumber: number, input: PutHandoff): HandoffState;
   withdrawHandoff(repoId: string, prNumber: number, expectedRevision: number): HandoffState;
   finishReview(repoId: string, prNumber: number, input: PutFinish): InboxEntry;
+  reopenReview(repoId: string, prNumber: number, expectedReviewVersion: number): InboxEntry;
   getReview(repoId: string, prNumber: number): ReviewState;
   /** Reviews with file state, fetched together for repository-level progress summaries. */
   listReviews(repoId: string): ReviewState[];
@@ -249,9 +256,6 @@ export function openStorage(dbPath: string): Storage {
             ELSE excluded.checked_at END,
           machine = excluded.machine
       `).run(rid, input.path, input.baseHash, input.headHash, pack(input.baseContent), pack(input.headContent), input.machine);
-      // Re-checking a file is the reviewer confirming the agent's work: its addressed
-      // notes become resolved. Open notes survive — they were never answered.
-      db.prepare("UPDATE notes SET state = 'resolved' WHERE review_id = ? AND path = ? AND state = 'addressed'").run(rid, input.path);
     } else {
       // Bare un-check: snapshot and hashes are retained as the delta base.
       db.prepare(`
@@ -328,8 +332,27 @@ export function openStorage(dbPath: string): Storage {
         const active = current.handoffState.handoff;
         const finish: Finish = { headSha: input.headSha, baseSha: input.baseSha, handoffRevision: active?.headSha === input.headSha ? active.revision : null, at: new Date().toISOString(), files };
         const rid = reviewId(repoId, prNumber);
-        db.prepare(`INSERT INTO review_finishes (review_id, head_sha, base_sha, handoff_revision, at, files) VALUES (?, ?, ?, ?, ?, ?)
-          ON CONFLICT(review_id) DO UPDATE SET head_sha = excluded.head_sha, base_sha = excluded.base_sha, handoff_revision = excluded.handoff_revision, at = excluded.at, files = excluded.files`).run(rid, finish.headSha, finish.baseSha, finish.handoffRevision, finish.at, JSON.stringify(finish.files));
+        db.prepare(`INSERT INTO review_finishes (review_id, head_sha, base_sha, handoff_revision, at, files, previous) VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(review_id) DO UPDATE SET head_sha = excluded.head_sha, base_sha = excluded.base_sha, handoff_revision = excluded.handoff_revision, at = excluded.at, files = excluded.files, previous = excluded.previous`).run(rid, finish.headSha, finish.baseSha, finish.handoffRevision, finish.at, JSON.stringify(finish.files), current.finish === null ? null : JSON.stringify(current.finish));
+        bump(rid);
+        return entryFor(repoId, prNumber);
+      }).immediate();
+    },
+    reopenReview(repoId, prNumber, expectedReviewVersion) {
+      return db.transaction(() => {
+        const current = entryFor(repoId, prNumber);
+        if (current.reviewVersion !== expectedReviewVersion || current.finish === null) {
+          throw new InboxConflict("Review changed or no Finish to reopen", current);
+        }
+        const rid = reviewId(repoId, prNumber);
+        const { previous } = db.prepare("SELECT previous FROM review_finishes WHERE review_id = ?").get(rid) as { previous: string | null };
+        if (previous === null) {
+          db.prepare("DELETE FROM review_finishes WHERE review_id = ?").run(rid);
+        } else {
+          const finish = JSON.parse(previous) as Finish;
+          db.prepare(`UPDATE review_finishes SET head_sha = ?, base_sha = ?, handoff_revision = ?, at = ?, files = ?, previous = NULL WHERE review_id = ?`)
+            .run(finish.headSha, finish.baseSha, finish.handoffRevision, finish.at, JSON.stringify(finish.files), rid);
+        }
         bump(rid);
         return entryFor(repoId, prNumber);
       }).immediate();
