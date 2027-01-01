@@ -61,7 +61,7 @@ async function integration(version = "0.11.2", firstGate?: () => Promise<void>) 
   const deps: InboxDeps = {
     repos: () => repositories,
     connection: repoId => ({ url: services[repositories.findIndex(repo => repo.repoId === repoId)]!.url, token: "t" }),
-    token: async () => github.token, git: createGitEngine(join(root, "clones")),
+    withToken: (_repoId, operation) => operation(github.token), credentialIdentity: () => github.token, git: createGitEngine(join(root, "clones")),
     cachePath: join(root, "candidates.json"), changed: () => {}, now: () => Date.now() + elapsed,
   };
   const cache = createInboxCache(deps);

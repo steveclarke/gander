@@ -400,7 +400,7 @@ describe("review pipeline", () => {
   });
 
   it("queues each saved checkoff for the GitHub pull request", async () => {
-    const calls: Array<[string, string[], boolean]> = [];
+    const calls: Array<[string, string[], boolean, string]> = [];
     const mirrored = createReviewer({
       git: createGitEngine(clonesRoot),
       service: createServiceClient(() => ({ url: `http://127.0.0.1:${port}`, token: "t" })),
@@ -417,8 +417,8 @@ describe("review pipeline", () => {
     expect(checked.githubError).toBeNull();
     expect(unchecked.githubError).toBeNull();
     expect(calls).toEqual([
-      ["PR_test_1", ["a.rb", "b.rb"], true],
-      ["PR_test_1", ["a.rb"], false],
+      ["PR_test_1", ["a.rb", "b.rb"], true, "acme/atlas"],
+      ["PR_test_1", ["a.rb"], false, "acme/atlas"],
     ]);
   });
 

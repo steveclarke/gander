@@ -1,7 +1,7 @@
 import { Inbox } from "./inbox.js";
 import type { InboxKey, InboxRefresh } from "../inbox.js";
 import type { PrFile } from "@gander/shared";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, type WebContents } from "electron";
 import { hostname } from "node:os";
 import { join } from "node:path";
@@ -10,8 +10,8 @@ import { type LocalView, type OpenTarget, type RepoEntry, type PrView, type Upda
 import { connectionIsFromEnvironment, loadConfig, saveConfig, resolveServiceConnection, type GanderConfig } from "./config.js";
 import { parseOpenTarget } from "./cli.js";
 import { createGitEngine, type GitEngine } from "./git.js";
-import { checkGithubToken, getGithubAccount, getPullRequest, githubApiUrl, isPullRequestOpen, isRetryableGithubError, listOpenPrs, resolveGithubToken, setFileViewed } from "./github.js";
-import { createGithubViewedQueue, type GithubAccount, type GithubViewedQueue } from "./github-viewed-queue.js";
+import { checkGithubToken, getGithubAccount, getPullRequest, GithubApiError, pullRequestRepository, isPullRequestOpen, isRetryableGithubError, listOpenPrs, createGithubTokenResolver, setFileViewed } from "./github.js";
+import { createGithubViewedQueue, GithubAccountMismatchError, type GithubAccount, type GithubViewedQueue } from "./github-viewed-queue.js";
 import { startOpenServer } from "./open-socket.js";
 import { openEndpoint } from "./open-endpoint.mjs";
 import type { Reviewer, CheckoffResult } from "./review.js";
@@ -71,35 +71,93 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
   const cfg = loadConfig();
   const repositoryServers = createRepositoryServers(cfg, createServerChooser(ipcMain, () => BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? null));
   const git = createGitEngine(join(app.getPath("userData"), "clones"));
-  // Resolved per request rather than captured: the reviewer can enter or change the
-  // connection in settings, and it takes effect without a restart.
-  // Resolved per call for the same reason, and lazily: an installed app launched from
-  // Finder gets a minimal PATH with no `gh` on it, which must leave the window open and
-  // the settings reachable rather than killing the launch.
-  const githubToken = async (): Promise<string> => resolveGithubToken(cfg.githubToken);
-  let accountCache: { token: string; account: GithubAccount } | null = null;
-  let activeAccount: GithubAccount | null = null;
+  // Resolve credentials lazily, for the repository in each operation. Settings changes
+  // take effect immediately and an unavailable credential cannot prevent app startup.
+  const credentials = createGithubTokenResolver();
+  const accounts = new Map<string, GithubAccount>();
   async function accountForToken(token: string): Promise<GithubAccount> {
-    if (accountCache?.token === token) return accountCache.account;
+    const key = createHash("sha256").update(token).digest("hex");
+    const cached = accounts.get(key);
+    if (cached) return cached;
     const account = await getGithubAccount(token);
-    accountCache = { token, account };
+    accounts.set(key, account);
     return account;
   }
-  async function githubConnection(): Promise<{ token: string; account: GithubAccount }> {
-    const token = await githubToken();
-    return { token, account: await accountForToken(token) };
+  const configHash = (token: string | undefined) => token ? createHash("sha256").update(token).digest("hex") : undefined;
+  const activeAccounts = new Map<string, { configHash?: string; account: GithubAccount }>();
+  async function withReviewAccount<T>(repoId: string, operation: (token: string) => Promise<T>): Promise<T> {
+    const configToken = cfg.githubToken;
+    return credentials.run(repoId, configToken, async (token) => {
+      const account = await accountForToken(token);
+      const result = await operation(token);
+      // A refresh may finish after Settings changes. Only its own configuration
+      // can make the account current or wake marks that belong to that account.
+      if (cfg.githubToken === configToken) {
+        activeAccounts.set(repoId, { configHash: configHash(configToken), account });
+        githubViewedQueue.wakeAccount(account, repoId);
+      }
+      return result;
+    });
+  }
+  async function withQueuedAccount<T>(job: { repoId?: string; account: GithubAccount }, operation: (token: string) => Promise<T>): Promise<T> {
+    if (!job.repoId) throw new Error("Saved GitHub Viewed job has no repository");
+    const repoId = job.repoId;
+    const configToken = cfg.githubToken;
+    let mismatch: GithubAccountMismatchError | undefined;
+    let matchedAccount = false;
+    try {
+      return await credentials.run(repoId, configToken, async (token) => {
+        const account = await accountForToken(token);
+        if (account.apiUrl !== job.account.apiUrl || account.login !== job.account.login) {
+          mismatch = new GithubAccountMismatchError(`Waiting for the GitHub account ${job.account.login} for ${repoId}`);
+          throw mismatch;
+        }
+        matchedAccount = true;
+        return operation(token);
+      }, job.account);
+    } catch (error) {
+      // A revoked source and a valid credential for a different account still mean
+      // the intended account is unavailable. An actual refusal for the intended
+      // account, or a transient credential outage, must retain its error instead.
+      if (mismatch && !matchedAccount && !isRetryableGithubError(error)) {
+        if (cfg.githubToken !== configToken) return withQueuedAccount(job, operation);
+        throw mismatch;
+      }
+      throw error;
+    }
+  }
+
+  async function resolveQueuedRepository(job: { pullRequestId: string; account: GithubAccount }): Promise<string> {
+    // Old queues have only a global PR node ID. Search registered repositories with
+    // their own credentials, requiring the original account and a visible PR node.
+    let transient: unknown;
+    let mismatch: GithubAccountMismatchError | undefined;
+    for (const { repoId } of cfg.repos) {
+      try {
+        return await withQueuedAccount({ ...job, repoId }, async (token) => {
+          const repository = await pullRequestRepository(job.pullRequestId, token);
+          if (!repository) throw new GithubApiError(`Saved PR is inaccessible using credentials for ${repoId}`, false, true);
+          return repository;
+        });
+      } catch (error) {
+        if (isRetryableGithubError(error)) transient = error;
+        if (error instanceof GithubAccountMismatchError) mismatch = error;
+      }
+    }
+    if (transient) throw transient;
+    if (mismatch) throw mismatch;
+    throw new Error("Could not locate the repository for a saved GitHub Viewed job. Restore its repository credentials and retry.");
   }
   const githubViewedQueue = createGithubViewedQueue({
     path: join(app.getPath("userData"), "github-viewed-queue.json"),
-    currentAccount: async () => (await githubConnection()).account,
-    send: async (job) => {
-      const connection = await githubConnection();
-      if (connection.account.apiUrl !== job.account.apiUrl || connection.account.login !== job.account.login) {
-        throw new Error(`GitHub is signed in as ${connection.account.login}, not ${job.account.login}`);
-      }
-      await setFileViewed(job.pullRequestId, job.path, job.viewed, connection.token);
-    },
-    pullRequestOpen: async (job) => isPullRequestOpen(job.pullRequestId, (await githubConnection()).token),
+    resolveRepository: resolveQueuedRepository,
+    send: (job) => withQueuedAccount(job, (token) => setFileViewed(job.pullRequestId, job.path, job.viewed, token)),
+    pullRequestOpen: (job) => withQueuedAccount(job, async (token) => {
+      // A null node may also mean this credential cannot see the PR. Keep the
+      // mark until we know whether it is closed or the normal expiry is reached.
+      if (!await pullRequestRepository(job.pullRequestId, token)) throw new GithubApiError("Saved PR is inaccessible", false, true);
+      return isPullRequestOpen(job.pullRequestId, token);
+    }),
     retryable: isRetryableGithubError,
     onStatus: (status) => {
       for (const window of BrowserWindow.getAllWindows()) {
@@ -114,27 +172,25 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
   };
   const routing = createServerRouting(cfg, {
     git,
-    listPrs: async (repoId) => {
-      const token = await githubToken();
-      const [account, prs] = await Promise.all([
-        accountForToken(token),
-        listOpenPrs(repoId, token),
-      ]);
-      activeAccount = account;
-      return prs;
-    },
-    getPr: async (repoId, number) => {
-      const token = await githubToken();
-      const [account, details] = await Promise.all([
-        accountForToken(token),
-        getPullRequest(repoId, number, token),
-      ]);
-      activeAccount = account;
-      return details;
-    },
-    enqueueFilesViewed: (pullRequestId, paths, viewed) => {
-      if (!activeAccount) throw new Error("GitHub account is not known; refresh the pull request and try again");
-      githubViewedQueue.enqueue(activeAccount, pullRequestId, paths, viewed);
+    listPrs: (repoId) => withReviewAccount(repoId, (token) => listOpenPrs(repoId, token)),
+    getPr: (repoId, number) => withReviewAccount(repoId, (token) => getPullRequest(repoId, number, token)),
+    enqueueFilesViewed: async (pullRequestId, paths, viewed, repoId) => {
+      for (;;) {
+        const configToken = cfg.githubToken;
+        const known = activeAccounts.get(repoId);
+        // Settings may have changed while the review stayed open. Resolve the
+        // account for this PR before recording a durable mark under that account.
+        const account = known && known.configHash === configHash(configToken) ? known.account
+          : await withReviewAccount(repoId, async (token) => {
+            if (!(await pullRequestRepository(pullRequestId, token))) {
+              throw new GithubApiError(`Pull request is inaccessible for ${repoId}`, false, true);
+            }
+            return accountForToken(token);
+          });
+        if (cfg.githubToken !== configToken) continue;
+        githubViewedQueue.enqueue(account, pullRequestId, paths, viewed, repoId);
+        return;
+      }
     },
     repoUrl: (repoId) => requireRepo(repoId).url,
     machine: hostname(),
@@ -142,7 +198,7 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
 
   const inbox = new Inbox({
     repos: () => cfg.repos, connection: repoId => resolveServiceConnection(cfg, repoId),
-    token: githubToken, git, open: (key, revision) => viewOnServer(key.repoId, reviewer => reviewer.openVerifiedPr(key.repoId, key.prNumber, revision)), cachePath: join(app.getPath("userData"), "inbox-candidates.json"),
+    withToken: (repoId, operation) => credentials.run(repoId, cfg.githubToken, operation), credentialIdentity: () => configHash(process.env.GANDER_GITHUB_TOKEN ?? cfg.githubToken) ?? "", git, open: (key, revision) => viewOnServer(key.repoId, reviewer => reviewer.openVerifiedPr(key.repoId, key.prNumber, revision)), cachePath: join(app.getPath("userData"), "inbox-candidates.json"),
     changed: snapshot => {
       for (const window of BrowserWindow.getAllWindows()) window.webContents.send("gander:inboxChanged", snapshot);
     },
@@ -386,11 +442,12 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
   }, repositoryServers);
   ipcMain.handle("gander:setGithubToken", async (_e, token: string) => {
     const trimmed = token.trim();
-    // Emptying it is how the reviewer goes back to whatever `gh` provides.
+    // Emptying it restores repository-specific credential lookup.
     if (trimmed === "") {
       delete cfg.githubToken;
-      accountCache = null;
-      activeAccount = null;
+      credentials.clear();
+      accounts.clear();
+      activeAccounts.clear();
       saveConfig(cfg);
       githubViewedQueue.retryFailed();
       return { ok: true as const, login: "" };
@@ -398,9 +455,9 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     const result = await checkGithubToken(trimmed);
     if (!result.ok) return result;
     cfg.githubToken = trimmed;
-    const account = { apiUrl: githubApiUrl(), login: result.login };
-    accountCache = { token: trimmed, account };
-    activeAccount = account;
+    credentials.clear();
+    accounts.clear();
+    activeAccounts.clear();
     saveConfig(cfg);
     githubViewedQueue.retryFailed();
     return result;
