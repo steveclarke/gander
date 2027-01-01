@@ -33,6 +33,7 @@ export interface PullRequestFixture {
   checks?: string | null;
   status?: string;
   action?: string;
+  actionRuns?: Array<{ workflow_id: number; event: string; run_number: number; run_attempt: number; status: string; conclusion: string | null }>;
   user?: GithubActorFixture;
   assignees?: GithubActorFixture[];
   stack?: { id: number; size: number; position: number };
@@ -243,7 +244,7 @@ export class GithubServer {
       const status = await github.beforeActions?.(repoId);
       if (status) return reply.code(status).send({ message: "Resource not accessible" });
       const pr = github.repositories.get(repoId)?.pullRequests.find(pr => pr.headSha === request.query.head_sha);
-      return { workflow_runs: pr?.action ? [{ status: pr.action === "pending" ? "in_progress" : "completed", conclusion: pr.action === "pending" ? null : pr.action }] : [] };
+      return { workflow_runs: pr?.actionRuns ?? (pr?.action ? [{ workflow_id: 1, event: "pull_request", run_number: 1, run_attempt: 1, status: pr.action === "pending" ? "in_progress" : "completed", conclusion: pr.action === "pending" ? null : pr.action }] : []) };
     });
     github.url = await github.server.listen({ host: "127.0.0.1", port: 0 });
     return github;

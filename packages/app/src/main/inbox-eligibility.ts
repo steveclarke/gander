@@ -18,6 +18,7 @@ export interface InboxFacts {
   requestedReviewers: readonly string[];
   checks?: string | null;
   review: InboxEntry;
+  supportsFinish: boolean;
   files: readonly Pick<ChangedFile, "path" | "baseHash" | "headHash">[];
 }
 
@@ -41,7 +42,7 @@ export function deriveInboxEntry(facts: InboxFacts | null, previous?: Eligibilit
     && files.every(file => review.finish!.files.some(saved => matches(file, saved)));
   const changed = review.finish ? !sameManifest
     : files.some(file => review.files.some(saved => saved.path === file.path && (saved.baseHash !== null || saved.headHash !== null) && !matches(file, saved)));
-  const complete = review.finish !== null && sameManifest && (checked || files.length === 0);
+  const complete = facts.supportsFinish ? sameManifest && (checked || files.length === 0) : checked;
   if (facts.state === "MERGED") return result(false, "Merged");
   if (facts.state === "CLOSED") return result(false, "Closed");
   if (facts.draft) return result(false, "Draft");
@@ -53,7 +54,7 @@ export function deriveInboxEntry(facts: InboxFacts | null, previous?: Eligibilit
   if (changed) return result(true, "Changed since your review");
   if (requested && !complete && !working) return result(true, "Review requested");
   if (complete) return result(false, "Reviewed");
-  if (checked && !review.finish && !working) return result(true, "Review in progress");
+  if (checked && !review.finish && !working) return result(false, "Review in progress");
   if (working) return result(false, "Note in progress");
   return result(false, "Waiting");
 }

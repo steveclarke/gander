@@ -59,7 +59,7 @@ test("warm scratch launch verifies and prepares a candidate while the global lis
     expect(world.github.checkRequests).toBe(40);
   }
   const quietStarted = performance.now();
-  await app.page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.refreshInbox());
+  await app.page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.refreshInbox("force"));
   if (restricted) {
     await expect.poll(() => world.github.conditionalListRequests).toBe(12);
     expect(world.github.inboxListRequests).toBe(9);

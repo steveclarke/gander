@@ -19,7 +19,7 @@ const outdated = { revision: 1, handoff: { ...handoff, headSha: oldSha } };
 const withdrawn = { revision: 2, handoff: null };
 const base: InboxFacts = {
   state: "OPEN", draft: false, headSha: sha, author: "teammate", viewer: "reviewer",
-  requestedReviewers: [], files: [file], review,
+  requestedReviewers: [], files: [file], review, supportsFinish: true,
 };
 function facts(pr: Partial<InboxFacts> = {}, state: Partial<InboxEntry> = {}): InboxFacts {
   return { ...base, ...pr, review: { ...review, ...state } };
@@ -45,7 +45,9 @@ describe("review inbox ordered eligibility", () => {
     ["teammate request with withdrawn handoff", facts(request, { handoffState: withdrawn }), true, "Review requested"],
     ["direct request with pending check", facts({ ...request, checks: "PENDING" }), true, "Review requested"],
     ["checked content without Finish", facts(request, { files: [checked] }), true, "Review requested"],
-    ["manually reviewed content without Finish", facts({}, { files: [checked] }), true, "Review in progress"],
+    ["manually reviewed content without Finish", facts({}, { files: [checked] }), false, "Review in progress"],
+    ["legacy service complete checked content", facts({ ...request, supportsFinish: false }, { files: [checked] }), false, "Reviewed"],
+    ["legacy service incomplete checked content", facts({ ...request, supportsFinish: false, files: [file, { ...file, path: "other.ts" }] }, { files: [checked] }), true, "Review requested"],
     ["working note", facts(request, { inProgressNoteIds: [1] }), false, "Note in progress"],
     ["otherwise waiting", facts(), false, "Waiting"],
     ["last tick does not consume handoff", facts(own, { files: [checked], handoffState: handedOff }), true, "Agent handed off"],

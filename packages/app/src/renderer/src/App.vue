@@ -454,6 +454,10 @@ function onPointerDown(event: PointerEvent): void {
 
 // ---- Settings --------------------------------------------------------------------------
 function openSettings(category: SettingsCategory = "workbench"): void { settingsCategory.value = category; settingsOpen.value = true; }
+async function changeServer(repoId: string): Promise<void> {
+  try { await api.changeRepoServer(repoId); }
+  catch (error) { store.error = readable((error as Error).message); }
+}
 async function onConnected(): Promise<void> { await store.checkService(); await local.loadRepos(); void readInbox("force"); }
 
 // ---- Keys and commands -----------------------------------------------------------------
@@ -598,7 +602,7 @@ onBeforeUnmount(() => stops.forEach(stop => stop()));
       </template>
     </main>
 
-    <StatusBar :store="store" :zoom-level="zoomLevel" :is-development="api.initialWindowState.isDevelopment" :worktree-label="api.initialWindowState.worktreeLabel" @change-zoom="changeZoom" @open-zoom-settings="openSettings('workbench')" @change-server="repo => { void api.changeRepoServer(repo).catch(error => { store.error = readable((error as Error).message); }); }" />
+    <StatusBar :store="store" :zoom-level="zoomLevel" :is-development="api.initialWindowState.isDevelopment" :worktree-label="api.initialWindowState.worktreeLabel" @change-zoom="changeZoom" @open-zoom-settings="openSettings('workbench')" @change-server="changeServer" />
     <ContextMenu v-if="menu" :key="`${menu.label}${menu.at.x}${menu.at.y}`" v-bind="menu" @close="menu = null" />
     <KeymapHelp v-if="helpOpen" @close="helpOpen = false" />
     <PullRequestPicker v-if="pickerOpen" :rows="rows" :current="openKey" :next="nextRow" :viewer="viewer" @choose="pickerOpen = false; openReview($event)" @close="pickerOpen = false" />

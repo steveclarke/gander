@@ -1,0 +1,170 @@
+import type { Page, TestInfo } from "@playwright/test";
+import type { GanderApi } from "../src/api.js";
+import type { InboxEntry } from "@gander/shared";
+import { ReviewDriver } from "./drivers/review.js";
+import { McpDriver } from "./drivers/mcp.js";
+import { test, expect } from "./fixtures/test.js";
+
+const snapshot = (page: Page) => page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.inboxSnapshot());
+const refresh = (page: Page) => page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.refreshInbox("force"));
+const row = (page: Page, repoId: string, number = 1) => page.locator(`.pull-row[data-inbox-key='${JSON.stringify([repoId, number])}']`);
+const top = (page: Page) => page.locator(".top-bar .command");
+const list = (page: Page) => page.locator(".pulls-view");
+const files = (page: Page) => page.locator(".review-view");
+const capture = (page: Page, info: TestInfo, name: string) => page.screenshot({ path: info.outputPath(`${name}.png`) });
+const source = Array.from({ length: 90 }, (_, i) => `// unchanged context ${i}`).join("\n");
+
+test("reviews forty pull requests across twelve repositories in the workbench", async ({ world }, info) => {
+  test.setTimeout(180_000);
+  const repositories = [];
+  for (let i = 0; i < 12; i++) {
+    const path = "0-first.ts";
+    const repository = await world.addRepository({ repoId: `example/project-${i}`, title: `Review preference changes in project ${i}`,
+      baseFiles: { [path]: source }, featureFiles: { [path]: source.replace("// unchanged context 23", `const changedPreference${i} = true;`) } });
+    repositories.push(repository);
+    const pr = { number: 1, title: repository.title, headSha: repository.headSha, baseSha: repository.baseSha,
+      requestedReviewers: i < 4 ? ["e2e-reviewer"] : [], checks: i === 1 ? "FAILURE" : "SUCCESS", updatedAt: `2026-01-${String(i + 1).padStart(2, "0")}T00:00:00Z` };
+    world.github.updatePullRequest(repository.repoId, pr);
+    for (let number = 2; number <= (i < 4 ? 4 : 3); number++) {
+      await repository.checkout.git(["update-ref", `refs/pull/${number}/head`, repository.headSha]);
+      world.github.addPullRequest(repository.repoId, { ...pr, number, title: `Project ${i} change ${number}`, requestedReviewers: [], draft: number === 3 });
+    }
+  }
+  const first = repositories[0]!, second = repositories[1]!;
+  const app = await world.launch();
+  let page = app.page;
+  await expect(page.locator(".pull-row")).toHaveCount(40, { timeout: 60_000 });
+  await expect(top(page)).toContainText("No pull request open");
+  await expect(top(page)).toContainText("4 need you");
+  await expect(top(page)).toContainText("40 open");
+  await expect(files(page)).toBeHidden();
+  const filter = page.getByRole("textbox", { name: "Filter pull requests" });
+  await filter.fill("project 0");
+  await expect(page.locator(".pull-row")).toHaveCount(4);
+  await row(page, first.repoId).click();
+  await expect(files(page)).toBeVisible();
+  await expect(list(page)).toBeHidden();
+  await expect(top(page)).toContainText(first.title);
+  await expect(page.getByRole("button", { name: "Add note (N)" })).toBeEnabled();
+  const selectedFile = files(page).locator('.tnode[title="b.rb"]');
+  await selectedFile.click();
+  await expect(selectedFile).toHaveClass(/sel/);
+  await page.keyboard.press("q");
+  await expect(list(page)).toBeVisible();
+  await expect(filter).toHaveValue("project 0");
+  await expect(page.locator(".pull-row")).toHaveCount(4);
+  await page.keyboard.press("q");
+  await expect(files(page)).toBeVisible();
+  await expect(selectedFile).toHaveClass(/sel/);
+  await page.keyboard.press("Control+e");
+  const picker = page.getByRole("combobox", { name: "Search pull requests" });
+  await picker.fill(second.title);
+  await picker.press("Enter");
+  await expect(top(page)).toContainText(second.title);
+  await page.getByRole("button", { name: /Back to project-0/ }).click();
+  await expect(top(page)).toContainText(first.title);
+  await expect(selectedFile).toHaveClass(/sel/);
+
+  await page.getByRole("button", { name: "Add note (N)" }).click();
+  await page.getByRole("textbox", { name: "Note text" }).fill("A draft kept across a restart");
+  await app.restart();
+  page = app.page;
+  await expect(top(page)).toContainText(first.title);
+  await expect(files(page).locator('.tnode[title="b.rb"]')).toHaveClass(/sel/);
+  await expect(page.getByRole("textbox", { name: "Note text" })).toHaveValue("A draft kept across a restart");
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Note text" })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Move or change Review Files" }).click();
+  await page.getByRole("menuitem", { name: "Move to Right Side" }).click();
+  await expect(page.locator('[data-host="review"]')).toHaveClass(/right/);
+  await app.restart();
+  page = app.page;
+  await expect(page.locator('[data-host="review"]')).toHaveClass(/right/);
+  await page.getByRole("button", { name: "Move or change Review Files" }).click();
+  await page.getByRole("menuitem", { name: "Reset Panel Layout" }).click();
+  await expect(page.locator('[data-host="review"]')).toHaveClass(/left/);
+
+  for (const theme of ["Gander Dark", "Gander Light"]) {
+    await page.getByRole("button", { name: "Editor settings" }).click();
+    await page.getByLabel("Color theme").selectOption(theme);
+    await page.getByRole("button", { name: "Close settings" }).click();
+    for (const width of [1400, 2560]) {
+      await page.setViewportSize({ width, height: 900 });
+      await capture(page, info, `${theme}-${width}-review`);
+      await page.keyboard.press("q");
+      await capture(page, info, `${theme}-${width}-list`);
+      await page.keyboard.press("q");
+    }
+  }
+
+  await page.keyboard.press("q");
+  await expect(list(page)).toBeVisible();
+  await page.getByRole("textbox", { name: "Filter pull requests" }).fill("");
+  const firstRow = row(page, first.repoId);
+  await firstRow.hover();
+  await firstRow.focus();
+  const before = await firstRow.boundingBox();
+  world.github.unavailableRepositories.add(first.repoId);
+  await refresh(page);
+  expect(await firstRow.boundingBox()).toEqual(before);
+  world.github.unavailableRepositories.delete(first.repoId);
+  await refresh(page);
+  expect(await firstRow.boundingBox()).toEqual(before);
+  await world.stopService();
+  await refresh(page);
+  expect(await firstRow.boundingBox()).toEqual(before);
+  await world.startService();
+  await refresh(page);
+  expect(await firstRow.boundingBox()).toEqual(before);
+  expect((await snapshot(page)).rows).toHaveLength(40);
+});
+
+test("accepts answers explicitly and reopens the exact completed review", async ({ world }) => {
+  const first = await world.addRepository({ repoId: "example/first", title: "First named review" });
+  const second = await world.addRepository({ repoId: "example/second", title: "Second named review" });
+  for (const repository of [first, second]) world.github.updatePullRequest(repository.repoId, { number: repository.number, title: repository.title,
+    headSha: repository.headSha, baseSha: repository.baseSha, requestedReviewers: ["e2e-reviewer"] });
+  const app = await world.launch();
+  const page = app.page;
+  const review = new ReviewDriver(page);
+  await review.open(first.title);
+  await review.selectFile("a.rb");
+  await review.addNote("Explain the changed branch");
+  const agent = await new McpDriver(world.serviceUrl, world.serviceToken).connect();
+  try {
+    const notes = await agent.notes(first.repoId, "feature");
+    await agent.markAddressed(notes.notes[0]!.id, "The branch is needed for the fixture");
+    await review.fetchOrigin();
+    const answer = files(page).getByRole("checkbox", { name: "Accept this answer" });
+    await expect(answer).toBeVisible();
+    await review.checkFile("a.rb");
+    await review.checkFile("b.rb");
+    await expect(answer).toHaveAttribute("aria-checked", "false");
+    await expect(page.getByRole("button", { name: "Finish and Open Next" })).toHaveCount(0);
+    await answer.click();
+    await expect(page.getByRole("checkbox", { name: "You accepted this answer" })).toHaveAttribute("aria-checked", "true");
+    await expect(page.locator(".finish-bar .next")).toContainText(second.title);
+    const entry = async () => {
+      const response = await fetch(`${world.serviceUrl}/api/inbox`, { method: "POST", headers: { Authorization: `Bearer ${world.serviceToken}`, "Content-Type": "application/json" }, body: JSON.stringify({ repositories: [{ repoId: first.repoId, prNumbers: [first.number] }] }) });
+      expect(response.ok).toBe(true);
+      const { entries } = await response.json() as { entries: InboxEntry[] };
+      return entries[0];
+    };
+    // The displayed ticks must be confirmed by the service, even when they changed elsewhere.
+    world.uncheckFileInService(first, "a.rb");
+    await page.getByRole("button", { name: "Finish and Open Next" }).click();
+    await expect(top(page)).toContainText(first.title);
+    await expect(review.file("a.rb").getByRole("checkbox")).toHaveAttribute("aria-checked", "false");
+    expect((await entry())?.finish).toBeNull();
+    await review.checkFile("a.rb");
+    await page.getByRole("button", { name: "Finish and Open Next" }).click();
+    await expect(top(page)).toContainText(second.title);
+    await expect.poll(async () => (await entry())?.finish?.headSha).toBe(first.headSha);
+    await page.getByRole("button", { name: /Back to first/ }).click();
+    await page.getByRole("button", { name: "Reopen", exact: true }).click();
+    await expect.poll(async () => (await entry())?.finish).toBeNull();
+    await expect(review.file("a.rb").getByRole("checkbox")).toHaveAttribute("aria-checked", "true");
+    expect((await agent.notes(first.repoId, "feature")).noteCounts.resolved).toBe(1);
+  } finally { await agent.close(); }
+});

@@ -573,6 +573,12 @@ async function inboxRequest(token: string, fetchImpl: typeof fetch, build: (chec
   }
 }
 
+const workflowRunSchema = z.object({
+  workflow_id: z.number(), event: z.string(), run_number: z.number(), run_attempt: z.number(),
+  status: z.string(), conclusion: z.string().nullable(),
+});
+type WorkflowRun = z.infer<typeof workflowRunSchema>;
+
 interface CheckCache { statusesDenied?: boolean; actionsDenied?: boolean; settled: Map<string, string>; pending: Map<string, Promise<string | null>> }
 const fallbackCheckCaches = new Map<string, CheckCache>();
 let activeCheckReads = 0;
@@ -631,12 +637,18 @@ export async function enrichInboxChecks(repoId: string, prs: GithubInboxPr[], to
     const states: string[] = [];
     if (status && ("total_count" in status ? status.total_count > 0 : status.contexts.length > 0)) states.push(status.state.toUpperCase());
     let actionsComplete = true;
+    const latest = new Map<string, WorkflowRun>();
     for (let page = 1; ; page++) {
-      const runs = await read(`actions/runs?head_sha=${sha}&per_page=100&page=${page}`, "actionsDenied", z.object({ workflow_runs: z.array(z.object({ status: z.string(), conclusion: z.string().nullable() })) }));
+      const runs = await read(`actions/runs?head_sha=${sha}&per_page=100&page=${page}`, "actionsDenied", z.object({ workflow_runs: z.array(workflowRunSchema) }));
       if (!runs) { actionsComplete = !!cache.actionsDenied; break; }
-      states.push(...runs.workflow_runs.map(run => run.status === "completed" ? (run.conclusion ?? "unknown").toUpperCase() : "PENDING"));
+      for (const run of runs.workflow_runs) {
+        const key = JSON.stringify([run.workflow_id, run.event]);
+        const previous = latest.get(key);
+        if (!previous || run.run_number > previous.run_number || run.run_number === previous.run_number && run.run_attempt > previous.run_attempt) latest.set(key, run);
+      }
       if (runs.workflow_runs.length < 100) break;
     }
+    states.push(...[...latest.values()].map(run => run.status === "completed" ? (run.conclusion ?? "unknown").toUpperCase() : "PENDING"));
     const result = combinedChecks(states);
     if (result && !states.some(state => ["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"].includes(state)) && actionsComplete && (status !== undefined || cache.statusesDenied)) {
       cache.settled.set(oid, result);
