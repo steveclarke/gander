@@ -6,7 +6,7 @@ import { Check } from "@lucide/vue";
  * How far this review has got, and what comes after it. Quiet while files remain; when the
  * last one is ticked it names the next pull request.
  */
-const props = defineProps<{ done: number; total: number; notesLeft: number; finished: { ago: string; at: string } | null; blocked: string; next: { title: string; where: string } | null; working: boolean; attention: number }>();
+const props = defineProps<{ done: number; total: number; notesLeft: number; finished: { ago: string; at: string } | null; canReopen: boolean; blocked: string; next: { title: string; where: string } | null; working: boolean; attention: number }>();
 defineEmits<{ next: []; list: []; reopen: [] }>();
 const noticed = ref(false);
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -23,7 +23,7 @@ const count = computed(() => complete.value ? (props.finished ? `You finished th
       <span class="count" role="status" :title="complete && finished ? finished.at : undefined"><Check v-if="complete" :size="15" :stroke-width="2.5" />{{ count }}</span>
       <span v-if="complete && !finished" class="only">Finishing is only for you. It sends nothing to GitHub.</span>
     </span>
-    <button v-if="complete && finished" type="button" title="Take the finish back. Your ticks and notes stay as they are." :disabled="working" @click="$emit('reopen')">Reopen</button>
+    <button v-if="complete && finished && canReopen" type="button" title="Take the finish back. Your ticks and notes stay as they are." :disabled="working" @click="$emit('reopen')">Reopen</button>
     <template v-if="!complete"><span class="track" aria-hidden="true"><span :style="{ width: `${total ? done / total * 100 : 0}%` }" /></span><span class="fill" /><span class="hint" :class="{ noticed }">{{ done === total ? `Accept the answer${notesLeft === 1 ? "" : "s"} to finish` : "Mark every file reviewed to finish" }}</span></template>
     <template v-else>
       <span v-if="next" class="next"><span class="label">Next:</span> <strong :title="next.title">{{ next.title }}</strong> <span class="where">{{ next.where }}</span></span>

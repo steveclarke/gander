@@ -419,7 +419,10 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     // The candidate search can take longer than the write. Attach a rejection handler
     // immediately; opening still awaits its actual result.
     void approved.catch(() => {});
-    const nextRead = request.openNext === false ? Promise.resolve({ next: null }) : inbox.openCandidate({ scope, after: key }, sendInboxPreview(event.sender, generation, previewId), approved)
+    const preview = sendInboxPreview(event.sender, generation, previewId);
+    const nextRead = (request.nextKey
+      ? inbox.openNamedCandidate(request.nextKey, preview, approved)
+      : request.openNext === false ? Promise.resolve(null) : inbox.openCandidate({ scope, after: key }, preview, approved))
       .then(next => ({ next }), error => ({ next: null, nextError: (error as Error).message }));
     let finished;
     try { ({ result: finished } = await write); }
@@ -433,6 +436,13 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     if (result.next) recordInboxOpen(senderId, generation, result.next.key, scope);
     finishTrace("ipc.send", traceKey);
     return { finished, ...result };
+  });
+  ipcMain.handle("gander:reopenInbox", async (_e, key: InboxKey, sessionId: string, expectedReviewVersion: number): Promise<void> => {
+    if (!Number.isSafeInteger(expectedReviewVersion) || expectedReviewVersion < 0) throw new Error("Invalid review version.");
+    try {
+      const { result } = await withReviewSession(routing, key.repoId, reviewer => reviewer.reopenReview(key.repoId, key.prNumber, expectedReviewVersion), requireSession(sessionId));
+      inbox.applyEntry(result);
+    } finally { refreshInboxAfterWrite(); }
   });
   ipcMain.handle("gander:refreshPr", async (_e, repoId: string, n: number, sessionId?: string) => viewOnServer(repoId, (reviewer) => reviewer.refreshPr(repoId, n), sessionId));
   ipcMain.handle("gander:setChecked", async (_e, repoId: string, n: number, path: string, checked: boolean, sessionId: string, displayed?: PrFile[]) => checkOnServer(repoId, (reviewer) => reviewer.setChecked(repoId, n, path, checked, displayed), requireSession(sessionId)));

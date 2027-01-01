@@ -73,7 +73,7 @@ export function createGanderApi(
     openInboxCandidate: (scope, after, previewId) => call("openInboxCandidate", scope, after, previewId),
     openInboxPr: (key, scope, previewId) => call("openInboxPr", key, scope, previewId),
     finishInbox: (request, previewId) => call("finishInbox", request, previewId),
-    reopenInbox: (key, reviewSessionId) => call("reopenInbox", key, reviewSessionId),
+    reopenInbox: (key, reviewSessionId, expectedReviewVersion) => call("reopenInbox", key, reviewSessionId, expectedReviewVersion),
     onInboxPreview: (listener) => subscribe("gander:inboxPreview", listener),
     onInboxChanged: (listener) => subscribe("gander:inboxChanged", listener),
     lastReview: () => call("lastReview"),

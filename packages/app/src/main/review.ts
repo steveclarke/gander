@@ -21,6 +21,7 @@ export interface ReviewerDeps {
 }
 export interface Reviewer {
   finishReview(request: FinishInboxRequest): Promise<InboxEntry | null>;
+  reopenReview(repoId: string, prNumber: number, expectedReviewVersion: number): Promise<InboxEntry>;
   listPrsWithProgress(repoId: string): Promise<PrListItem[]>;
   cachedPr(repoId: string, prNumber: number): PrView | null;
   retainedTerminalPr(repoId: string, pr: PrSummary, closedAs: "merged" | "closed"): Promise<PrView>;
@@ -425,6 +426,11 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
   }
 
   return {
+    reopenReview(repoId, prNumber, expectedReviewVersion) {
+      const entry = requireWritable(repoId, prNumber, { usesDiff: true });
+      if (entry.view.closedAs) throw new Error("This pull request is closed.");
+      return writeServiceState(entry, () => deps.service.reopenReview(repoId, prNumber, expectedReviewVersion));
+    },
     async finishReview(request) {
       const { repoId, prNumber } = request.key;
       const cached = cache.get(key(repoId, prNumber));

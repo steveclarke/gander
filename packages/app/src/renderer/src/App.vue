@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, shallowRef, watch } from "vue";
 import { ArrowLeft, X } from "@lucide/vue";
-import type { Note } from "@gander/shared";
+import type { Note, OpenTarget } from "@gander/shared";
 import type { InboxKey, InboxRow, InboxSnapshot } from "../../inbox.js";
 import { effectiveTreeTypography } from "../../settings.js";
 import { api } from "./api.js";
@@ -23,6 +23,7 @@ import { age, clock, finishedAt, sectionOf, shortRepo } from "./pull-words.js";
 import { lastOpen, rememberOpen, rememberPath, reviewId, type OpenReview } from "./resume.js";
 import { revealReviewFile } from "./tree-nav.js";
 import ContextMenu, { type MenuItem } from "./components/ContextMenu.vue";
+import ConfirmDialog from "./components/ConfirmDialog.vue";
 import DiffPane from "./components/DiffPane.vue";
 import EmptyEditor from "./components/EmptyEditor.vue";
 import FinishBar from "./components/FinishBar.vue";
@@ -37,6 +38,7 @@ import QuickFilePicker from "./components/QuickFilePicker.vue";
 import ReviewEditor from "./components/ReviewEditor.vue";
 import ReviewView from "./components/ReviewView.vue";
 import SettingsPane from "./components/SettingsPane.vue";
+import ServerChoiceDialog from "./components/ServerChoiceDialog.vue";
 import Splitter from "./components/Splitter.vue";
 import StatusBar from "./components/StatusBar.vue";
 import TopBar from "./components/TopBar.vue";
@@ -81,6 +83,7 @@ const checkedText = computed(() => {
   return new Date(checkedAt.value).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 });
 const rows = computed(() => inbox.value?.rows ?? []);
+const openCount = computed(() => rows.value.filter(row => row.reason !== "Merged" && row.reason !== "Closed").length);
 const needsRows = computed(() => rows.value.filter(row => sectionOf(row) === "needs"));
 const viewer = computed(() => inbox.value?.viewer ?? null);
 const same = (a: InboxKey | null, b: InboxKey | null): boolean => !!a && !!b && a.repoId === b.repoId && a.prNumber === b.prNumber;
@@ -143,6 +146,21 @@ async function openReview(row: InboxRow, via: "choice" | "history" = "choice"): 
   const opening = store.openInbox(key, undefined, undefined, row.pr);
   enterReview();
   await opening;
+}
+async function openExternalTarget(target: OpenTarget): Promise<void> {
+  reopening.value = null;
+  if (target.prNumber === null) {
+    showList();
+    await readInbox("force");
+    return;
+  }
+  const key = { repoId: target.repoId, prNumber: target.prNumber };
+  const row = rowFor(key);
+  if (row) { await openReview(row); return; }
+  remember(key);
+  reading.value = "review";
+  enterReview();
+  await store.openInbox(key);
 }
 /** The list steps aside and the files take the side bar, wherever each of them lives. */
 function enterReview(): void {
@@ -223,6 +241,14 @@ const headSha = computed(() => store.view?.reviewHeadSha ?? store.view?.pr.headS
 /** When this review was finished, as the review server has it; null until then, and again once reopened. */
 const doneAt = computed(() => complete.value && openRow.value?.review?.finish?.headSha === headSha.value ? finishedAt(openRow.value) : null);
 const finished = computed(() => doneAt.value === null ? null : { ago: age(doneAt.value, now.value), at: clock(doneAt.value) });
+const canReopen = computed(() => {
+  const status = store.serviceStatus;
+  return (status.state === "connected" || status.state === "newer") && Number(status.serviceVersion.match(/^0\.11\.(\d+)/)?.[1]) >= 4 && !store.view?.closedAs;
+});
+function reopenFinished(): void {
+  const version = openRow.value?.review?.reviewVersion;
+  if (canReopen.value && version !== undefined) void store.reopenReview(version);
+}
 const blocked = computed(() => {
   if (finished.value) return "";
   if (noteDraft.value) return "Save or discard your note first";
@@ -240,11 +266,17 @@ async function finish(then: "next" | "list"): Promise<void> {
   if (!finished.value) {
     const done = await store.finishInbox({
       key, reviewSessionId: view.reviewSessionId!, headSha: headSha.value, baseSha: view.pr.baseSha, openNext: false,
+      ...(next ? { nextKey: keyOf(next) } : {}),
       reviewVersion: openRow.value?.review?.reviewVersion ?? 0, handoffRevision: handoffRevision.value,
       notes: JSON.parse(JSON.stringify(view.notes)), files: JSON.parse(JSON.stringify(view.files)),
     });
     if (!done) { await store.refresh(); void readInbox("service"); return; }
     void readInbox("service");
+    if (next) {
+      if (same(openKey.value, keyOf(next))) { remember(keyOf(next)); enterReview(); }
+      return;
+    }
+    if (!same(openKey.value, key)) return;
   }
   if (next) { await openReview(next); return; }
   store.leaveReview();
@@ -336,6 +368,20 @@ async function openCheckout(repoId: string): Promise<void> {
   await local.selectRepo(repoId);
   if (local.targetWorktreePath) await local.openLocal(local.targetWorktreePath);
 }
+async function chooseRepo(expectedRepoId?: string): Promise<void> {
+  if (!await local.chooseLocalRepo(expectedRepoId)) return;
+  if (local.targetWorktreePath) await local.openLocal(local.targetWorktreePath);
+  void readInbox("force");
+}
+const repoPendingRemoval = ref<string | null>(null);
+async function confirmRemoveRepo(): Promise<void> {
+  const repoId = repoPendingRemoval.value;
+  repoPendingRemoval.value = null;
+  if (repoId === null) return;
+  await local.removeRepo(repoId);
+  if (openKey.value?.repoId === repoId) { store.leaveReview(); showList(); }
+  void readInbox("force");
+}
 function ensureLocal(): void {
   if (local.localView || localOpening) return;
   localOpening = (async () => {
@@ -348,6 +394,8 @@ function openProjects(at: { x: number; y: number }, keyboard: boolean): void {
   const current = local.targetRepoId;
   const items: MenuItem[] = local.repos.map(repo => ({ kind: "item", label: shortRepo(repo.repoId), checked: repo.repoId === current, run: () => { if (repo.repoId !== current) { reading.value = "review"; void openCheckout(repo.repoId); } } }));
   if (local.worktrees.length > 1) items.push({ kind: "separator" }, ...local.worktrees.map(tree => ({ kind: "item" as const, label: tree.branch ?? tree.headSha.slice(0, 8), checked: tree.path === local.targetWorktreePath, run: () => { void local.openLocal(tree.path); } })));
+  items.push({ kind: "separator" }, { kind: "item", label: "Open Repository…", run: () => { void chooseRepo(); } });
+  if (current) items.push({ kind: "item", label: "Locate Checkout…", run: () => { void chooseRepo(current); } }, { kind: "item", label: "Remove Repository…", run: () => { repoPendingRemoval.value = current; } });
   menu.value = { items, at, keyboard, label: "Projects" };
 }
 
@@ -435,7 +483,8 @@ function run(command: Command): boolean {
   }
 }
 function onMenuCommand(command: string): void {
-  if (command === "list") showList();
+  if (command === "open-repo") void chooseRepo();
+  else if (command === "list") showList();
   else if (command === "review" || command === "explorer" || command === "changes") { settingsOpen.value = false; show(command); }
   else if (command === "switch") pickerOpen.value = true;
   else if (command === "left" || command === "right") toggle(command);
@@ -454,7 +503,12 @@ const treeJump = useReviewKeyboard({
   dismissPanel: dismiss,
 });
 
-const refreshReview = useBackgroundRefresh(store, () => store.view !== null);
+// A poll may finish after the pointer has moved onto a file or the reader has
+// focused the tree. Defer its visual replacement until those surfaces are idle.
+let reviewPointer = false;
+const inReviewSurface = (element: Element | null): boolean => !!element?.closest(".review-view, .review-editor");
+const idleReview = (): boolean => !reviewPointer && !inReviewSurface(document.activeElement);
+const refreshReview = useBackgroundRefresh(store, () => store.view !== null, idleReview);
 const stops: (() => void)[] = [];
 onMounted(() => {
   // What was open opens again, as it does in VS Code and JetBrains. With nothing open, the list does.
@@ -466,16 +520,26 @@ onMounted(() => {
   void store.checkService();
   void store.loadGithubViewedSync();
   void local.loadRepos();
-  stops.push(api.onInboxChanged(applyInbox), api.onOpenSettings(() => openSettings()), api.onCommand(onMenuCommand), api.onServersChanged(() => { void store.reloadReviewServer(); void readInbox("force"); }));
+  stops.push(api.onInboxChanged(applyInbox), api.onOpenTarget(target => { void openExternalTarget(target); }), api.onOpenSettings(() => openSettings()), api.onCommand(onMenuCommand), api.onServersChanged(() => { void store.reloadReviewServer(); void readInbox("force"); }));
   const list = setInterval(() => void readInbox("all"), 120_000);
   const service = setInterval(() => void readInbox("service"), 30_000);
   const clock = setInterval(() => { now.value = Date.now(); }, 5_000);
   const onFocus = (): void => { void readInbox("all"); };
+  const pointer = (event: PointerEvent): void => { reviewPointer = inReviewSurface(event.target as Element); };
+  const pointerOut = (event: PointerEvent): void => { if (!event.relatedTarget) reviewPointer = false; };
   window.addEventListener("focus", onFocus);
   window.addEventListener("pointerdown", onPointerDown, true);
-  stops.push(() => { clearInterval(list); clearInterval(service); clearInterval(clock); window.removeEventListener("focus", onFocus); window.removeEventListener("pointerdown", onPointerDown, true); });
-  void api.inboxSnapshot().then(applyInbox).catch(() => { /* The read below reports it. */ });
-  void readInbox("all").then(nothingToReopen).then(() => nextTick()).then(() => { if (isOnTop("pulls") && document.activeElement === document.body) void pullsView.value?.focus(); });
+  window.addEventListener("pointerover", pointer);
+  window.addEventListener("pointerout", pointerOut);
+  stops.push(() => { clearInterval(list); clearInterval(service); clearInterval(clock); window.removeEventListener("focus", onFocus); window.removeEventListener("pointerdown", onPointerDown, true); window.removeEventListener("pointerover", pointer); window.removeEventListener("pointerout", pointerOut); });
+  void api.initialTarget().then(async target => {
+    if (target) await openExternalTarget(target);
+    else await api.inboxSnapshot().then(applyInbox).catch(() => { /* The read below reports it. */ });
+    await readInbox("all");
+    nothingToReopen();
+    await nextTick();
+    if (isOnTop("pulls") && document.activeElement === document.body) void pullsView.value?.focus();
+  });
 });
 onBeforeUnmount(() => stops.forEach(stop => stop()));
 </script>
@@ -483,7 +547,7 @@ onBeforeUnmount(() => stops.forEach(stop => stop()));
 <template>
   <div class="app">
     <TopBar
-      :project="openKey ? nameOf(openKey) : reopening ? nameOf(reopening.key) : null" :title="openPull?.title ?? reopening?.title ?? null" :needs="inbox ? needsRows.length : null" :open="inbox ? rows.length : null"
+      :project="openKey ? nameOf(openKey) : reopening ? nameOf(reopening.key) : null" :title="openPull?.title ?? reopening?.title ?? null" :needs="inbox ? needsRows.length : null" :open="inbox ? openCount : null"
       :back="label(backAt)" :forward="label(forwardAt)" :left-open="sideShown('left')" :right-open="sideShown('right')" :has-left="left.length > 0" :has-right="right.length > 0"
       :picker-open="pickerOpen" :integrated-title-bar="integratedTitleBar"
       @pick="pickerOpen = true" @back="go(backAt)" @forward="go(forwardAt)" @toggle-left="toggle('left')" @toggle-right="toggle('right')"
@@ -507,7 +571,7 @@ onBeforeUnmount(() => stops.forEach(stop => stop()));
         <template v-if="reading === 'review'">
           <ReviewEditor v-if="store.view" ref="editor" v-model:drawer-open="drawerOpen" :store="store" :editor-settings="editorSettings.settings.editor" :note-draft="noteDraft" :note-focus-request="noteFocusRequest" @add-note="openNote" />
           <EmptyEditor v-else :opening="reviewOpen || reopening !== null" />
-          <FinishBar v-if="store.view" :done="store.progress().done" :total="store.progress().total" :notes-left="answersLeft" :finished="finished" :blocked="blocked" :working="working" :attention="attention" :next="nextRow && { title: nextRow.pr.title, where: nameOf(nextRow) }" @next="finish('next')" @list="finish('list')" @reopen="store.reopenReview()" />
+          <FinishBar v-if="store.view" :done="store.progress().done" :total="store.progress().total" :notes-left="answersLeft" :finished="finished" :can-reopen="canReopen" :blocked="blocked" :working="working" :attention="attention" :next="nextRow && { title: nextRow.pr.title, where: nameOf(nextRow) }" @next="finish('next')" @list="finish('list')" @reopen="reopenFinished" />
         </template>
         <template v-else>
           <div class="local-strip">
@@ -537,6 +601,8 @@ onBeforeUnmount(() => stops.forEach(stop => stop()));
     <PullRequestPicker v-if="pickerOpen" :rows="rows" :current="openKey" :next="nextRow" :viewer="viewer" @choose="pickerOpen = false; openReview($event)" @close="pickerOpen = false" />
     <QuickFilePicker v-if="quickFileOpen && store.view" :files="store.view.files" :selected-path="store.selectedPath" :icon-theme="iconTheme" @select="selectQuickFile" @close="quickFileOpen = false" />
     <HoverName />
+    <ServerChoiceDialog />
+    <ConfirmDialog :open="repoPendingRemoval !== null" title="Remove repository?" :detail="`Remove ${repoPendingRemoval ?? ''} from Gander?`" confirm-label="Remove" @confirm="confirmRemoveRepo" @cancel="repoPendingRemoval = null" />
   </div>
 </template>
 

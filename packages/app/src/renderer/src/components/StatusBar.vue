@@ -107,7 +107,6 @@ const serviceTitle = computed(() => {
     </span>
 
     <span class="spacer" />
-    <span class="mock">Mock-up with invented pull requests</span>
     <ZoomControl
       :level="zoomLevel"
       @change="$emit('changeZoom', $event)"

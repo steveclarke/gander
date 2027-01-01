@@ -54,7 +54,7 @@ export interface Store {
   writingReview: boolean;
   finishInbox(request: FinishInboxRequest): Promise<boolean>;
   /** Takes back the finish on the open review. Its ticks and notes stay as they are. */
-  reopenReview(): Promise<void>;
+  reopenReview(expectedReviewVersion: number): Promise<void>;
   loadRepos(): Promise<void>;
   loadGithubViewedSync(): Promise<void>;
   /** Send the failed GitHub Viewed marks again. */
@@ -76,7 +76,7 @@ export interface Store {
   openLocal(path: string): Promise<void>;
   loadLocalDirectory(directory: string): Promise<void>;
   showLocalSurface(surface: "explorer" | "changes"): void;
-  refresh(): Promise<void>;
+  refresh(canApply?: () => boolean): Promise<void>;
   reloadReviewServer(): Promise<void>;
   /** The reviewer pressing Fetch origin: same work as refresh, but it clears a stale error. */
   fetchNow(): Promise<void>;
@@ -408,8 +408,8 @@ export function createStore(api: GanderApi): Store {
       }));
       return finished;
     },
-    async reopenReview() {
-      await guard(async () => { await writeReview((context) => api.reopenInbox({ repoId: context.repoId, prNumber: context.prNumber }, context.reviewSessionId!)); });
+    async reopenReview(expectedReviewVersion) {
+      await guard(async () => { await writeReview((context) => api.reopenInbox({ repoId: context.repoId, prNumber: context.prNumber }, context.reviewSessionId!, expectedReviewVersion)); });
     },
     async openPr(prNumber: number) {
       await guard(async () => {
@@ -496,7 +496,7 @@ export function createStore(api: GanderApi): Store {
         if (errors.length) throw new Error(errors.join("\n"));
       }));
     },
-    async refresh() {
+    async refresh(canApply = () => true) {
       await withBusy(() => guard(async () => {
         if (store.openingPrNumber !== null) return;
         if (store.localView) {
@@ -520,7 +520,7 @@ export function createStore(api: GanderApi): Store {
           const previousError = store.error;
           const generation = checkoffGeneration;
           const view = await currentReview((context) => api.refreshPr(context.repoId, context.prNumber, context.reviewSessionId));
-          if (!view || generation !== checkoffGeneration) return;
+          if (!view || generation !== checkoffGeneration || !canApply()) return;
           store.view = view;
           if (view.serviceStateFresh !== false) store.inboxPreview = null;
           syncCurrentProgress();

@@ -65,6 +65,14 @@ export class Inbox {
     return view;
   }
 
+  async openNamedCandidate(key: InboxKey, preview: Preview | undefined, approved: Promise<unknown>): Promise<{ key: InboxKey; view: PrView }> {
+    let active = true;
+    void this.#showPreview(key, preview, () => active);
+    const view = await this.#open(key, true, approved).finally(() => { active = false; });
+    if (!view) throw new Error("The named next pull request no longer needs review. Choose another from the list.");
+    return { key, view };
+  }
+
   async openCandidate({ scope, after }: InboxCandidateOptions = {}, preview?: Preview, approved?: Promise<unknown>): Promise<{ key: InboxKey; view: PrView } | null> {
     let publications = 0;
     let finished = false;

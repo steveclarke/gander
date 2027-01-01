@@ -16,6 +16,7 @@ export class CheckConflictError extends Error {
 
 export interface ServiceClient {
   finishReview(repoId: string, prNumber: number, input: PutFinish): Promise<InboxEntry>;
+  reopenReview(repoId: string, prNumber: number, expectedReviewVersion: number): Promise<InboxEntry>;
   getInbox(repositories: InboxRequest["repositories"], bulk?: boolean): Promise<InboxEntry[]>;
   getReview(repoId: string, prNumber: number): Promise<ReviewState>;
   listReviews(repoId: string): Promise<ReviewState[]>;
@@ -201,6 +202,14 @@ export function createServiceClient(connection: Connection): ServiceClient {
         // The reviewVersion precondition makes this request safe after a fresh inbox read.
         allowBeforeRecoveryRead: true,
       }));
+    },
+    reopenReview: async (repoId, prNumber, expectedReviewVersion) => {
+      const status = await ensureCompatible(connection().url, "DELETE");
+      if (Number(status.serviceVersion.match(/^0\.11\.(\d+)/)?.[1]) < 4 || !/^0\.11\./.test(status.serviceVersion)) {
+        throw new Error("This review server does not support Reopen. Update it to 0.11.4 or later.");
+      }
+      const path = `${reviewPath(repoId, prNumber)}/finish?expectedReviewVersion=${expectedReviewVersion}`;
+      return validate(InboxEntrySchema, path, await req("DELETE", path, undefined, { allowBeforeRecoveryRead: true }));
     },
     getInbox: async (repositories, bulk = false) => {
       const path = "/api/inbox";

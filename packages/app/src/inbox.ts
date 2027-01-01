@@ -45,7 +45,8 @@ export interface FinishInboxRequest {
   handoffRevision: number;
   notes: Note[];
   scope?: string;
-  /** False when the renderer opens the review the person was offered by name. */
+  /** A named candidate is verified in parallel with Finish; never substitute another PR. */
+  nextKey?: InboxKey;
   openNext?: boolean;
   files: PrFile[];
 }

@@ -44,6 +44,7 @@ export function buildMenuTemplate(
     : {
         label: "File",
         submenu: [
+          { label: "Open Repository…", click: () => actions.command("open-repo") },
           { label: "Preferences", submenu: [settingsItem] },
           { type: "separator" },
           { role: "quit" },
@@ -56,6 +57,7 @@ export function buildMenuTemplate(
 
   return [
     applicationMenu,
+    ...(platform === "darwin" ? [{ label: "File", submenu: [{ label: "Open Repository…", click: () => actions.command("open-repo") }] } as MenuItemConstructorOptions] : []),
     { role: "editMenu" },
     {
       label: "View",

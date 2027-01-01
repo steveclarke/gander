@@ -30,10 +30,11 @@ const selectedKey = computed(() => props.selected && keyOf(props.selected));
 const viewer = computed(() => props.snapshot?.viewer);
 
 // Rows do not move under a resting pointer: a background read waits until it leaves.
-const held = shallowRef<InboxRow[] | null>(null);
+const held = shallowRef<InboxSnapshot | null>(null);
 const live = computed(() => props.snapshot?.rows ?? []);
-const rows = computed(() => held.value ?? live.value);
-function hold(): void { if (!held.value && live.value.length) held.value = live.value; }
+const openCount = computed(() => live.value.filter(row => row.reason !== "Merged" && row.reason !== "Closed").length);
+const rows = computed(() => held.value?.rows ?? live.value);
+function hold(): void { if (!held.value && live.value.length) held.value = props.snapshot; }
 const pointerInside = ref(false);
 function release(): void {
   if (!pointerInside.value && !list.value?.closest(".pulls-view")?.contains(document.activeElement)) held.value = null;
@@ -45,7 +46,7 @@ const sections = computed(() => SECTIONS.map(section => {
   return { ...section, total: all.length, rows: shown, open: query.value !== "" || !collapsed.value.has(section.id) };
 }));
 const found = computed(() => sections.value.reduce((sum, section) => sum + section.rows.length, 0));
-const problems = computed(() => Object.entries(props.snapshot?.repositories ?? {}).filter(([, source]) => source.error).map(([repoId]) => shortRepo(repoId)));
+const problems = computed(() => Object.entries((held.value ?? props.snapshot)?.repositories ?? {}).filter(([, source]) => source.error).map(([repoId]) => shortRepo(repoId)));
 
 function meta(row: InboxRow): string {
   const parts = [`${shortRepo(row.repoId)} #${row.prNumber}`, ownerName(row, viewer.value)];
@@ -132,7 +133,7 @@ defineExpose({
 
 <template>
   <section class="pulls-view" aria-label="Pull Requests" @pointerenter="pointerInside = true; hold()" @pointerleave="pointerInside = false; release()" @focusin="hold()" @focusout="() => { void nextTick(release); }">
-    <PanelHead id="pulls" :detail="snapshot ? (query ? `${found} of ${live.length}` : `${live.length} open`) : undefined" @menu="(...a) => emit('menu', ...a)" @move="(...a) => emit('move', ...a)">
+    <PanelHead id="pulls" :detail="snapshot ? (query ? `${found} of ${live.length}` : `${openCount} open`) : undefined" @menu="(...a) => emit('menu', ...a)" @move="(...a) => emit('move', ...a)">
       <span class="checked" role="status" :title="checkedText ? `Last checked: ${checkedText}` : undefined" :aria-label="`Last checked: ${checkedText}`">{{ checkedText }}</span>
       <button type="button" class="head-action" aria-label="Check for changes now" title="Check for changes now" :disabled="checking" @click="emit('refresh')"><RefreshCw :size="14" :class="{ spin: checking }" /></button>
     </PanelHead>

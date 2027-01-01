@@ -53,7 +53,7 @@ function openProjects(event: MouseEvent): void {
 <template>
   <section class="local-view" :aria-label="mode === 'explorer' ? 'Explorer' : 'Current Diff'">
     <PanelHead :id="mode" :detail="mode === 'changes' && store.localView ? `${changed} changed` : undefined" @menu="(...a) => emit('menu', ...a)" @move="(...a) => emit('move', ...a)" />
-    <button v-if="store.targetRepoId" type="button" class="project" aria-haspopup="menu" title="Show another project" @click="openProjects"><FolderGit2 :size="14" /><strong>{{ shortRepo(store.targetRepoId) }}</strong><span>{{ branch }}</span><ChevronDown :size="13" /></button>
+    <button type="button" class="project" aria-haspopup="menu" title="Show another project" @click="openProjects"><FolderGit2 :size="14" /><strong>{{ store.targetRepoId ? shortRepo(store.targetRepoId) : 'Open Repository…' }}</strong><span>{{ branch }}</span><ChevronDown :size="13" /></button>
     <div ref="root" class="files" data-own-keys @keydown="onArrows" @click.capture="onUse" @keydown.capture="onUse">
       <template v-if="mode === 'explorer'"><LocalFileTree :store="store" :entries="store.localFiles" :icon-theme="iconTheme" :typography="typography" /><OverlayScroll /></template>
       <template v-else-if="changed"><FileTree :store="store" :files="store.localView?.files ?? []" :icon-theme="iconTheme" :typography="typography" /><OverlayScroll /></template>
