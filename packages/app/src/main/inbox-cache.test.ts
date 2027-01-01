@@ -17,14 +17,16 @@ import type { RepoEntry } from "@gander/shared";
 
 let github: GithubServer;
 let fixture: FixtureRepo;
+let fixtureGit: ReturnType<typeof createGitEngine>;
 let baseSha: string;
 let headSha: string;
 beforeAll(async () => {
-  // All cases read this immutable source repo through independent clones. Sharing the
-  // source avoids competing Git init/commit subprocesses on the Windows CI worker.
+  // All cases read the same immutable Git objects. Share its clone engine to avoid
+  // redundant clone/fetch subprocesses competing with the Windows Git tests.
   fixture = await makeFixtureRepo();
   baseSha = await fixture.git(["rev-parse", "main"]);
   headSha = await fixture.git(["rev-parse", "refs/pull/1/head"]);
+  fixtureGit = createGitEngine(join(mkdtempSync(join(tmpdir(), "gander-inbox-")), "clones"));
 });
 const previousUrl = process.env.GANDER_GITHUB_API_URL;
 const close: Array<() => Promise<unknown>> = [];
@@ -62,7 +64,7 @@ async function integration(version = "0.11.2", firstGate?: () => Promise<void>, 
   const deps: InboxDeps = {
     repos: () => repositories,
     connection: repoId => ({ url: services[repositories.findIndex(repo => repo.repoId === repoId)]!.url, token: "t" }),
-    withToken: (_repoId, operation) => operation(github.token), credentialIdentity: () => github.token, git: createGitEngine(join(root, "clones")),
+    withToken: (_repoId, operation) => operation(github.token), credentialIdentity: () => github.token, git: fixtureGit,
     cachePath: join(root, "candidates.json"), changed: () => {}, now: () => Date.now() + elapsed,
   };
   const cache = createInboxCache(deps);
@@ -117,7 +119,7 @@ describe("cross-project inbox integration", () => {
 
   it("groups three restricted credentials, uses each viewer, falls back to checks, and refreshes immediately", async () => {
     const repoIds = ["cedar/first", "birch/second", "maple/third"];
-    const { deps, pr } = await integration("0.11.3", undefined, repoIds);
+    const { deps, pr, advancePoll } = await integration("0.11.3", undefined, repoIds);
     const tokens = new Map(repoIds.map((repoId, index) => [repoId, `fixture-token-${index}`]));
     const viewers = repoIds.map((_, index) => `viewer-${index}`);
     for (const [index, repoId] of repoIds.entries()) {
@@ -144,8 +146,9 @@ describe("cross-project inbox integration", () => {
     expect(github.checkRequests).toBe(40);
     await vi.waitFor(() => expect(cache.snapshot().rows.every(row => row.pr.owner?.name === "Example Reviewer")).toBe(true));
     const firstRequests = github.githubRequests;
+    advancePoll();
     const warmStarted = performance.now();
-    const warm = await cache.refresh("force");
+    const warm = await cache.refresh("all");
     expect(warm.rows).toHaveLength(40);
     expect(github.inboxListRequests).toBe(9);
     expect(github.checkRequests).toBe(40);
@@ -153,7 +156,8 @@ describe("cross-project inbox integration", () => {
     console.log(`40 PRs, three owners: initial rows ${firstMs.toFixed(0)} ms, ${firstRequests} total requests; quiet refresh ${(performance.now() - warmStarted).toFixed(0)} ms, ${github.githubRequests - firstRequests} total requests (including asynchronous enrichment)`);
     const down = repoIds[0]!;
     github.unavailableRepositories.add(down);
-    const next = await cache.refresh("force");
+    advancePoll();
+    const next = await cache.refresh("all");
     expect(next.rows).toHaveLength(40);
     expect(next.repositories[down]?.error).toBeTruthy();
     expect(next.repositories[repoIds[1]!]?.error).toBeNull();
@@ -204,6 +208,47 @@ describe("cross-project inbox integration", () => {
     }
     expect(github.inboxListRequests).toBe(4);
     expect(github.checkRequests).toBe(4);
+  });
+
+  it("rechecks red marks on the same head and rechecks green marks only on force", async () => {
+    const repoId = "example/rerun";
+    const { cache, pr, advancePoll } = await integration("0.11.4", undefined, [repoId]);
+    github.rollupDeniedTokens.add(github.token);
+    const action = (state: string) => github.register(repoId, [{ ...pr, requestedReviewers: [], action: state }]);
+    async function mark(state: string) {
+      await vi.waitFor(() => expect(cache.snapshot().rows[0]?.checks).toBe(state));
+    }
+    action("failure");
+    await cache.refresh();
+    await mark("FAILURE");
+    expect(github.checkRequests).toBe(1);
+    action("pending");
+    advancePoll();
+    await cache.refresh("all");
+    await mark("PENDING");
+    expect(github.checkRequests).toBe(2);
+    action("success");
+    advancePoll();
+    await cache.refresh("all");
+    await mark("SUCCESS");
+    expect(github.checkRequests).toBe(3);
+    action("pending");
+    advancePoll();
+    await cache.refresh("all");
+    await mark("SUCCESS");
+    expect(github.checkRequests).toBe(3);
+    await cache.refresh("force");
+    await mark("PENDING");
+    expect(github.checkRequests).toBe(4);
+    action("success");
+    await cache.refresh("force");
+    await mark("SUCCESS");
+    expect(github.checkRequests).toBe(5);
+    github.register(repoId, [{ ...pr, requestedReviewers: [], action: "success", status: "FAILURE" }]);
+    advancePoll();
+    await cache.refresh("all");
+    await mark("FAILURE");
+    expect(github.checkRequests).toBe(6);
   });
 
   it("refreshes an unfinished Action and reads checks for a new head", async () => {

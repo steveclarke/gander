@@ -52,8 +52,10 @@ checks rollup, the inbox reads commit statuses and Actions workflow runs for
 the pull request head. Those endpoints require [Commit statuses (read)](https://docs.github.com/en/rest/commits/statuses#get-the-combined-status-for-a-specific-reference)
 and [Actions (read)](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-repository).
 Checks from either available source contribute to the displayed mark, and a
-missing permission leaves the pull request available. Settled fallback marks
+missing permission leaves the pull request available. Green fallback marks
 are cached by credential, repository and head commit for the running app.
+Automatic listings recheck red, pending and unknown marks, and a forced
+refresh rechecks green marks too.
 
 ### Windows owner-specific credentials
 

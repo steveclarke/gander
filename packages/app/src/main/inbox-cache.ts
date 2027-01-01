@@ -186,7 +186,7 @@ export function createInboxCache(deps: InboxDeps) {
     const current = () => tick === sequence && fingerprint === configIdentity(deps.repos());
     if (kind === "force" || !lastList || now() - lastList >= (kind === "all" ? 30_000 : 120_000)) {
       listed = true;
-      const listing = await listInboxByCredential(repos.map(repo => repo.repoId), deps.withToken);
+      const listing = await listInboxByCredential(repos.map(repo => repo.repoId), deps.withToken, kind === "force");
       const viewers = new Set(Object.values(listing).flatMap(source => "viewer" in source ? [source.viewer] : []));
       nextViewer = viewers.size === 1 ? [...viewers][0]! : null;
       for (const repo of repos) {
@@ -227,6 +227,7 @@ export function createInboxCache(deps: InboxDeps) {
         }
         for (const pr of source.prs) {
           const key = inboxKey({ repoId: repo.repoId, prNumber: pr.number });
+          if (current()) checkMarks.delete(key);
           nextGit.set(key, { pr, source: nextSources[repo.repoId]!, viewer: source.viewer, credentialHash: credentialHash(source.token) });
           seenThisTick.add(key);
         }
@@ -242,7 +243,7 @@ export function createInboxCache(deps: InboxDeps) {
         await Promise.all(repos.map(async repo => {
           const source = listing[repo.repoId];
           if (!source || "error" in source) return;
-          const marks = await enrichInboxChecks(repo.repoId, source.prs, source.token);
+          const marks = await enrichInboxChecks(repo.repoId, source.prs, source.token, fetch, kind === "force");
           if (fingerprint !== configIdentity(deps.repos()) || !marks.length) return;
           const hash = credentialHash(source.token);
           for (const mark of marks) {

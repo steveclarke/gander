@@ -579,7 +579,7 @@ const workflowRunSchema = z.object({
 });
 type WorkflowRun = z.infer<typeof workflowRunSchema>;
 
-interface CheckCache { statusesDenied?: boolean; actionsDenied?: boolean; settled: Map<string, string>; pending: Map<string, Promise<string | null>> }
+interface CheckCache { statusesDenied?: boolean; actionsDenied?: boolean; green: Set<string>; pending: Map<string, Promise<string | null>> }
 const fallbackCheckCaches = new Map<string, CheckCache>();
 let activeCheckReads = 0;
 const checkWaiters: Array<() => void> = [];
@@ -603,12 +603,12 @@ function combinedChecks(states: string[]): string | null {
 
 function fallbackCheckCache(repoId: string, token: string): CheckCache {
   const key = JSON.stringify([githubApiUrl(), createHash("sha256").update(token).digest("hex"), repoId]);
-  const cache = fallbackCheckCaches.get(key) ?? { settled: new Map<string, string>(), pending: new Map<string, Promise<string | null>>() };
+  const cache = fallbackCheckCaches.get(key) ?? { green: new Set<string>(), pending: new Map<string, Promise<string | null>>() };
   fallbackCheckCaches.set(key, cache);
   return cache;
 }
 
-export async function enrichInboxChecks(repoId: string, prs: GithubInboxPr[], token: string, fetchImpl: typeof fetch = fetch) {
+export async function enrichInboxChecks(repoId: string, prs: GithubInboxPr[], token: string, fetchImpl: typeof fetch = fetch, force = false) {
   if (!inboxRateState(token).rollupDenied) return [];
   const cache = fallbackCheckCache(repoId, token);
   async function read<T>(path: string, permission: "statusesDenied" | "actionsDenied", schema: z.ZodType<T>): Promise<T | undefined> {
@@ -630,8 +630,9 @@ export async function enrichInboxChecks(repoId: string, prs: GithubInboxPr[], to
   async function readHead(pr: GithubInboxPr): Promise<string | null> {
     const oid = pr.headRefOid;
     const commit = pr.commits.nodes.find(node => node.commit.oid === oid)?.commit;
-    const cached = cache.settled.get(oid);
-    if (cached) return cached;
+    if (commit?.status?.contexts.length && commit.status.state.toUpperCase() !== "SUCCESS") cache.green.delete(oid);
+    if (!force && cache.green.has(oid)) return "SUCCESS";
+    cache.green.delete(oid);
     const sha = encodeURIComponent(oid);
     const status = commit?.status === undefined ? await read(`commits/${sha}/status`, "statusesDenied", z.object({ state: z.string(), total_count: z.number() })) : commit.status;
     const states: string[] = [];
@@ -650,20 +651,21 @@ export async function enrichInboxChecks(repoId: string, prs: GithubInboxPr[], to
     }
     states.push(...[...latest.values()].map(run => run.status === "completed" ? (run.conclusion ?? "unknown").toUpperCase() : "PENDING"));
     const result = combinedChecks(states);
-    if (result && !states.some(state => ["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"].includes(state)) && actionsComplete && (status !== undefined || cache.statusesDenied)) {
-      cache.settled.set(oid, result);
-      if (cache.settled.size > 200) cache.settled.delete(cache.settled.keys().next().value!);
+    if (result === "SUCCESS" && actionsComplete && (status !== undefined || cache.statusesDenied)) {
+      cache.green.add(oid);
+      if (cache.green.size > 200) cache.green.delete(cache.green.values().next().value!);
     }
     return result;
   }
   async function enrich(pr: GithubInboxPr) {
     const oid = pr.headRefOid;
-    let pending = cache.pending.get(oid);
-    if (!pending) {
-      pending = readHead(pr).finally(() => cache.pending.delete(oid));
-      cache.pending.set(oid, pending);
-    }
-    return { prNumber: pr.number, headSha: oid, checks: await pending };
+    const previous = cache.pending.get(oid);
+    if (previous && !force) return { prNumber: pr.number, headSha: oid, checks: await previous };
+    // A forced read must observe GitHub after an existing read, not reuse its result.
+    const pending = previous ? previous.then(() => readHead(pr), () => readHead(pr)) : readHead(pr);
+    cache.pending.set(oid, pending);
+    try { return { prNumber: pr.number, headSha: oid, checks: await pending }; }
+    finally { if (cache.pending.get(oid) === pending) cache.pending.delete(oid); }
   }
   // Probe each permission before queueing the remaining heads, so a refusal is
   // only asked once. All repositories share the four-request concurrency limit.
@@ -671,7 +673,7 @@ export async function enrichInboxChecks(repoId: string, prs: GithubInboxPr[], to
   return first.concat(await Promise.all(prs.slice(1).map(enrich)));
 }
 
-export async function listInboxPrs(repoIds: readonly string[], token: string, fetchImpl: typeof fetch = fetch): Promise<GithubInboxListing> {
+export async function listInboxPrs(repoIds: readonly string[], token: string, fetchImpl: typeof fetch = fetch, force = false): Promise<GithubInboxListing> {
   const state = inboxRateState(token);
   const listing: GithubInboxListing = { viewer: null, repositories: {}, rate: state.rate };
   function recordRate(data: InboxGraphqlData | undefined) {
@@ -720,11 +722,12 @@ export async function listInboxPrs(repoIds: readonly string[], token: string, fe
             for (const pr of page.nodes) prs.set(pr.id, pr);
           }
           for (const pr of prs.values()) await completeRequests(pr);
-          if (state.rollupDenied) {
+          if (state.rollupDenied && !force) {
             const cache = fallbackCheckCache(repoId, token);
             for (const pr of prs.values()) {
-              const mark = cache.settled.get(pr.headRefOid);
-              if (mark) pr.commits.nodes = [{ commit: { ...pr.commits.nodes[0]?.commit, oid: pr.headRefOid, statusCheckRollup: { state: mark } } }];
+              const commit = pr.commits.nodes.find(node => node.commit.oid === pr.headRefOid)?.commit;
+              if (commit?.status?.contexts.length && commit.status.state.toUpperCase() !== "SUCCESS") cache.green.delete(pr.headRefOid);
+              if (cache.green.has(pr.headRefOid)) pr.commits.nodes = [{ commit: { ...pr.commits.nodes[0]?.commit, oid: pr.headRefOid, statusCheckRollup: { state: "SUCCESS" } } }];
             }
           }
           listing.repositories[repoId] = { prs: [...prs.values()], observedAt: Date.now() };
@@ -776,7 +779,7 @@ export async function getInboxPr(repoId: string, number: number, token: string, 
 export type InboxCredential = <T>(repoId: string, operation: (token: string) => Promise<T>) => Promise<T>;
 export type InboxRepositoryListing = { prs: GithubInboxPr[]; observedAt: number; viewer: string; token: string } | { error: string };
 
-export async function listInboxByCredential(repoIds: readonly string[], withToken: InboxCredential): Promise<Record<string, InboxRepositoryListing>> {
+export async function listInboxByCredential(repoIds: readonly string[], withToken: InboxCredential, force = false): Promise<Record<string, InboxRepositoryListing>> {
   type Request = { repoId: string; resolve: (source: InboxRepositoryListing) => void; reject: (error: unknown) => void };
   const groups = new Map<string, Request[]>();
   let unresolved = repoIds.length;
@@ -787,7 +790,7 @@ export async function listInboxByCredential(repoIds: readonly string[], withToke
     groups.clear();
     waiting = 0;
     for (const [token, requests] of batch) {
-      void listInboxPrs(requests.map(request => request.repoId), token).then(listing => {
+      void listInboxPrs(requests.map(request => request.repoId), token, fetch, force).then(listing => {
         for (const request of requests) {
           const source = listing.repositories[request.repoId];
           if (source && "prs" in source && listing.viewer) {

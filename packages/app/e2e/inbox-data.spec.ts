@@ -57,14 +57,16 @@ test("warm scratch launch verifies and prepares a candidate while the global lis
     expect(world.github.inboxListRequests).toBe(6);
     expect(world.github.checkRequests).toBe(40);
   }
-  const quietStarted = performance.now();
+  const forceStarted = performance.now();
   await app.page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.refreshInbox("force"));
+  const forceRefresh = performance.now() - forceStarted;
   if (restricted) {
     await expect.poll(() => world.github.conditionalListRequests).toBe(12);
     expect(world.github.inboxListRequests).toBe(9);
-    expect(world.github.checkRequests).toBe(40);
+    await expect.poll(async () => (await app.page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.inboxSnapshot())).rows.every(row => row.checks === "SUCCESS")).toBe(true);
+    expect(world.github.checkRequests).toBe(80);
   }
-  console.log(`40 PRs, three owners: first refresh ${initialRefresh.toFixed(0)} ms, ${initialRequests} GitHub total requests; quiet refresh ${(performance.now() - quietStarted).toFixed(0)} ms, ${world.github.githubRequests - initialRequests} total requests`);
+  console.log(`40 PRs, three owners: first refresh ${initialRefresh.toFixed(0)} ms, ${initialRequests} GitHub total requests; forced refresh ${forceRefresh.toFixed(0)} ms, ${world.github.githubRequests - initialRequests} total requests`);
   for (const repo of [repository, second]) {
     const clone = join(world.clonesPath, repo.repoId.replace("/", "__") + ".git");
     await expect.poll(async () => {
