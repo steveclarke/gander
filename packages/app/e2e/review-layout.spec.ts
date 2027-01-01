@@ -1,3 +1,4 @@
+import { readFile, writeFile } from "node:fs/promises";
 import type { Page, TestInfo } from "@playwright/test";
 import type { GanderApi } from "../src/api.js";
 import type { InboxEntry } from "@gander/shared";
@@ -254,6 +255,25 @@ for (const closedAs of ["merged", "closed"] as const) {
     await expect(top(app.page)).toContainText("No pull request open");
     await expect(row(app.page, next.repoId)).toBeVisible();
     await expect(app.page.locator(".review-editor")).toHaveCount(0);
+  });
+}
+
+for (const anotherRepository of [true, false]) {
+  test(`returns to the list when the saved repository was removed with ${anotherRepository ? "another repository" : "no repositories"} left`, async ({ world }) => {
+    const first = await world.addRepository({ repoId: "example/removed-review", title: "Previously open review" });
+    const next = anotherRepository ? await world.addRepository({ repoId: "example/remaining-review", title: "Remaining review" }) : null;
+    const app = await world.launch();
+    await new ReviewDriver(app.page).open(first.title);
+    await app.close(false);
+    const config = JSON.parse(await readFile(world.configPath, "utf8"));
+    config.repos = config.repos.filter((repo: { repoId: string }) => repo.repoId !== first.repoId);
+    await writeFile(world.configPath, JSON.stringify(config), { mode: 0o600 });
+    await app.launch();
+    await expect(top(app.page)).toContainText("No pull request open");
+    await expect(list(app.page)).toBeVisible();
+    await expect(app.page.locator(".review-editor")).toHaveCount(0);
+    if (next) await expect(row(app.page, next.repoId)).toBeVisible();
+    else await expect(app.page.locator(".pull-row")).toHaveCount(0);
   });
 }
 

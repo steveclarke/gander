@@ -668,6 +668,7 @@ onMounted(() => {
     if (target) await openExternalTarget(target);
     else await api.inboxSnapshot().then(applyInbox).catch(() => { /* The read below reports it. */ });
     await readInbox("all");
+    if (reopening.value && !rowFor(reopening.value.key)) nothingToReopen();
     await nextTick();
     if (isOnTop("pulls") && document.activeElement === document.body) void pullsView.value?.focus();
   });
