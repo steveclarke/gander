@@ -80,14 +80,14 @@ function inboxWithRealReviewers(deps: InboxDeps): Inbox {
       enqueueFilesViewed: () => {}, repoUrl: () => repo.url, machine: "test",
     }),
   ]));
-  return new Inbox({ ...deps, open: (key, revision) => reviewers.get(key.repoId)!.openVerifiedPr(key.repoId, key.prNumber, revision) });
+  return new Inbox({ ...deps, open: (key, revision, prepared) => reviewers.get(key.repoId)!.openVerifiedPr(key.repoId, key.prNumber, revision, prepared) });
 }
 
 describe("cross-project inbox integration", () => {
   it.each(["0.11.2", "0.11.3", "0.11.4"])("reads only repositories assigned to each service (%s) and prepares without writes", async version => {
     const { cache, repositories, services } = await integration(version);
     const snapshot = await cache.refresh();
-    expect(snapshot.rows.map(row => row.needsYou)).toEqual([true, true]);
+    expect(snapshot.rows.map(row => row.label)).toEqual([null, null]);
     for (const [i, service] of services.entries()) {
       const repo = repositories[i]!;
       if (version !== "0.11.2") {
@@ -96,13 +96,61 @@ describe("cross-project inbox integration", () => {
         expect(batches[0]?.body).toEqual({ repositories: [{ repoId: repo.repoId, prNumbers: [1] }] });
       } else {
         const paths = service.reads.filter(request => request.url.startsWith("/api/reviews")).map(request => decodeURIComponent(request.url));
-        expect(paths).toEqual([`/api/reviews/${repo.repoId}`, `/api/reviews/${repo.repoId}/1/notes`]);
+        expect(paths.sort()).toEqual([`/api/reviews/${repo.repoId}/1`, `/api/reviews/${repo.repoId}/1/notes`].sort());
       }
-      expect(await cache.verify({ repoId: repo.repoId, prNumber: 1 }, true)).not.toBeNull();
+      expect(await cache.verify({ repoId: repo.repoId, prNumber: 1 })).not.toBeNull();
       expect(service.storage.getPrContext(repo.repoId, 1)).toBeNull();
       expect(service.storage.listReviews(repo.repoId)).toEqual([]);
       expect(service.reads.filter(request => request.method !== "GET" && request.url !== "/api/inbox")).toEqual([]);
     }
+  });
+
+  it("shares in-flight preparation across invalidation and opens with live authored state without reading the blobs again", async () => {
+    const { deps, repositories, services } = await integration("0.11.3");
+    const repo = repositories[0]!;
+    const original = deps.git;
+    let reads = 0;
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const held = new Promise<void>(resolve => { release = resolve; });
+    deps.git = {
+      ...original,
+      async showFile(clone, rev, path) {
+        if (clone.endsWith("example__first.git")) {
+          reads++;
+          if (reads === 1) { enter(); await held; }
+        }
+        return original.showFile(clone, rev, path);
+      },
+    };
+    const cache = createInboxCache(deps);
+    const key = { repoId: repo.repoId, prNumber: 1 };
+    await cache.refresh();
+    await entered;
+    cache.invalidate();
+    const verifying = cache.verify(key);
+    release();
+    const verified = await verifying;
+    expect(verified?.prepared?.files).toHaveLength(2);
+    expect(reads).toBe(4);
+    const file = verified!.prepared!.files.find(file => file.path === "a.rb")!;
+    // The prepared diff contains no service state. A new checkoff after preparation
+    // must still be read live when the review opens.
+    services[0]!.storage.putFileState(repo.repoId, 1, { path: file.path, checked: true,
+      baseHash: file.baseHash, headHash: file.headHash, baseContent: file.baseContent,
+      headContent: file.headContent, machine: "other-machine" });
+    const reviewer = createReviewer({
+      git: deps.git, service: createServiceClient(() => deps.connection(repo.repoId)),
+      listPrs: async repoId => listOpenPrs(repoId, github.token),
+      getPr: async (repoId, number) => getPullRequest(repoId, number, github.token),
+      enqueueFilesViewed: () => {}, repoUrl: () => repo.url, machine: "test",
+    });
+    const view = await reviewer.openVerifiedPr(repo.repoId, 1, { headSha, baseSha }, verified!.prepared);
+    expect(view.files.find(candidate => candidate.path === file.path)?.checked).toBe(true);
+    expect(reads).toBe(4);
+    expect((await cache.verify(key))?.prepared).toBe(verified!.prepared);
+    expect(reads).toBe(4);
   });
 
   it.each(["0.11.2", "0.11.4"])("uses the server's Finish capability when every file is checked (%s)", async version => {
@@ -110,11 +158,51 @@ describe("cross-project inbox integration", () => {
     const repo = repositories[0]!;
     const { pr } = await getInboxPr(repo.repoId, 1, github.token);
     const files = await inboxContent(deps.git, repo.repoId, repo.url, pr);
-    for (const file of files) services[0]!.storage.putFileState(repo.repoId, 1, { ...file, checked: true, machine: "fixture" });
+    for (const file of files.files) services[0]!.storage.putFileState(repo.repoId, 1, { ...file, checked: true, machine: "fixture" });
     const row = (await cache.refresh()).rows.find(row => row.repoId === repo.repoId);
     expect(row?.supportsFinish).toBe(version === "0.11.4");
-    expect(row?.needsYou).toBe(version === "0.11.4");
-    expect(row?.reason).toBe(version === "0.11.4" ? "Review requested" : "Reviewed");
+    expect(row?.progress).toEqual({ done: 2, total: 2, finished: version !== "0.11.4" });
+  });
+
+  it("updates finished progress on open before a list refresh sees the same-head handoff", async () => {
+    const { cache, deps, repositories, services } = await integration("0.11.4");
+    const repo = repositories[0]!;
+    const { pr } = await getInboxPr(repo.repoId, 1, github.token);
+    const { files } = await inboxContent(deps.git, repo.repoId, repo.url, pr);
+    const storage = services[0]!.storage;
+    for (const file of files) storage.putFileState(repo.repoId, 1, { ...file, checked: true, machine: "fixture" });
+    const entry = storage.getInbox({ repositories: [{ repoId: repo.repoId, prNumbers: [1] }] }).entries[0]!;
+    storage.finishReview(repo.repoId, 1, { expectedReviewVersion: entry.reviewVersion, headSha, baseSha, paths: files.map(file => file.path) });
+    const before = await cache.refresh();
+    const find = () => cache.snapshot().rows.find(row => row.repoId === repo.repoId)!;
+    expect(find().progress.finished).toBe(true);
+    storage.putHandoff(repo.repoId, 1, { expectedRevision: 0, headSha, by: "fixture-agent", message: null });
+    await cache.verify({ repoId: repo.repoId, prNumber: 1 });
+    expect(find().review?.handoffState.revision).toBe(1);
+    expect(find().progress).toEqual({ done: files.length, total: files.length, finished: false });
+    expect(find().label).toBe(before.rows.find(row => row.repoId === repo.repoId)?.label);
+    expect(cache.snapshot().rows.map(row => row.repoId)).toEqual(before.rows.map(row => row.repoId));
+  });
+
+  it.each([ { opinions: [] }, { opinions: ["APPROVED"] } ])("a retained check mark clears for an active handoff even if content is unavailable ($opinions)", async ({ opinions }) => {
+    const { cache, deps, repositories, services, pr } = await integration("0.11.4");
+    const repo = repositories[0]!;
+    const gitPr = (await getInboxPr(repo.repoId, 1, github.token)).pr;
+    const { files } = await inboxContent(deps.git, repo.repoId, repo.url, gitPr);
+    const storage = services[0]!.storage;
+    for (const file of files) storage.putFileState(repo.repoId, 1, { ...file, checked: true, machine: "fixture" });
+    const key = { repoId: repo.repoId, prNumber: 1 };
+    const entry = storage.getInbox({ repositories: [{ repoId: repo.repoId, prNumbers: [1] }] }).entries[0]!;
+    storage.finishReview(repo.repoId, 1, { expectedReviewVersion: entry.reviewVersion, headSha, baseSha, paths: files.map(file => file.path) });
+    expect((await cache.refresh()).rows.find(row => row.repoId === repo.repoId)?.progress.finished).toBe(true);
+    storage.putHandoff(repo.repoId, 1, { expectedRevision: 0, headSha, by: "fixture-agent", message: null });
+    github.updatePullRequest(repo.repoId, { ...pr, opinionatedReviews: opinions });
+    deps.git = { ...deps.git, async diffFiles() { throw new Error("Content unavailable"); } };
+    const restarted = createInboxCache(deps);
+    const row = (await restarted.refresh()).rows.find(row => row.repoId === key.repoId)!;
+    expect(row.content.error).toContain("Content unavailable");
+    expect(row.label).toBe(opinions.length ? "Approved" : "Ready for review");
+    expect(row.progress).toEqual({ done: files.length, total: files.length, finished: false });
   });
 
   it("groups three restricted credentials, uses each viewer, falls back to checks, and refreshes immediately", async () => {
@@ -180,13 +268,13 @@ describe("cross-project inbox integration", () => {
     const pending = cache.refresh();
     try {
       await vi.waitFor(() => expect(cache.snapshot().rows).toHaveLength(2));
-      expect(cache.snapshot().rows.every(row => row.checks === null && row.github.error === null && row.needsYou)).toBe(true);
+      expect(cache.snapshot().rows.every(row => row.checks === null && row.github.error === null && row.state === "OPEN")).toBe(true);
     } finally { release(); await pending; }
     await vi.waitFor(() => expect(cache.snapshot().rows.find(row => row.repoId === repositories[0]!.repoId)?.checks).toBe("FAILURE"));
     const refused = repositories[1]!.repoId;
     const detail = await getInboxPr(refused, 1, github.token);
     await enrichInboxChecks(refused, [detail.pr], github.token);
-    expect(cache.snapshot().rows.find(row => row.repoId === refused)).toMatchObject({ checks: null, needsYou: true, github: { error: null } });
+    expect(cache.snapshot().rows.find(row => row.repoId === refused)).toMatchObject({ checks: null, state: "OPEN", github: { error: null } });
   });
 
   it("does not repeat refused check permissions and keeps a PR whose checks are unavailable", async () => {
@@ -477,7 +565,7 @@ describe("cross-project inbox integration", () => {
     });
     deps.withToken = (repoId, operation) => resolver.run(repoId, undefined, operation);
     const cache = createInboxCache(deps);
-    expect((await cache.refresh()).rows.every(row => row.needsYou)).toBe(true);
+    expect((await cache.refresh()).rows.every(row => row.state === "OPEN")).toBe(true);
     expect(github.inboxListRequests).toBe(1);
   });
 
@@ -599,8 +687,8 @@ describe("cross-project inbox integration", () => {
     deps.withToken = (repoId, operation) => operation(`fixture-token-${repoIds.indexOf(repoId)}`);
     const cache = createInboxCache(deps);
     const snapshot = await cache.refresh();
-    expect(snapshot.rows.map(row => [row.repoId, row.needsYou])).toEqual(expect.arrayContaining([[repoIds[0], true], [repoIds[1], false], [repoIds[2], true]]));
-    expect(await cache.verify({ repoId: repoIds[1]!, prNumber: 1 }, true)).toBeNull();
+    expect(snapshot.rows.map(row => [row.repoId, row.viewer, row.label])).toEqual(expect.arrayContaining(repoIds.map((repoId, index) => [repoId, `viewer-${index}`, null])));
+    expect((await cache.verify({ repoId: repoIds[1]!, prNumber: 1 }))?.viewer).toBe("viewer-1");
   });
 
   it("keeps the last row and its age when one assigned service fails", async () => {
@@ -608,7 +696,7 @@ describe("cross-project inbox integration", () => {
     const first = await cache.refresh();
     await services[0]!.server.close();
     const next = await cache.refresh("service");
-    expect(next.rows.map(row => row.needsYou)).toEqual([true, true]);
+    expect(next.rows.map(row => row.state)).toEqual(["OPEN", "OPEN"]);
     expect(next.rows[0]?.service.observedAt).toBe(first.rows[0]?.service.observedAt);
     expect(next.rows[0]?.service.error).toBeTruthy();
     expect(next.rows[1]?.service.error).toBeNull();
@@ -617,12 +705,12 @@ describe("cross-project inbox integration", () => {
   it("publishes the available server before a slow server answers", async () => {
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
-    const { cache, repositories } = await integration("0.11.3", () => gate);
+    const { cache, deps, repositories } = await integration("0.11.3", () => gate);
     let completed = false;
     const firstRow = new Promise<void>(resolve => {
-      cache.subscribe(() => {
-        if (cache.snapshot().rows.some(row => row.repoId === repositories[1]!.repoId && row.needsYou)) resolve();
-      });
+      deps.changed = snapshot => {
+        if (snapshot.rows.some(row => row.repoId === repositories[1]!.repoId && row.state === "OPEN")) resolve();
+      };
     });
     const pending = cache.refresh().finally(() => { completed = true; });
     try {
@@ -641,7 +729,7 @@ describe("cross-project inbox integration", () => {
     advancePoll();
     const next = await cache.refresh();
     const retained = next.rows.find(row => row.repoId === repoId);
-    expect(retained?.needsYou).toBe(true);
+    expect(retained?.state).toBe("OPEN");
     expect(retained?.github.observedAt).toBe(first.rows.find(row => row.repoId === repoId)?.github.observedAt);
     expect(retained?.github.error).toBeTruthy();
     expect(next.rows.find(row => row.repoId !== repoId)?.github.error).toBeNull();
@@ -671,7 +759,7 @@ describe("cross-project inbox integration", () => {
     try {
       const current = await cache.refresh();
       expect(current.rows.find(row => row.repoId === repositories[0]!.repoId)?.pr.title).toBe("Newer");
-      expect(current.rows.find(row => row.repoId === repositories[0]!.repoId)?.needsYou).toBe(false);
+      expect(current.rows.find(row => row.repoId === repositories[0]!.repoId)?.label).toBe("Draft");
     } finally { release(); await stale; }
     expect(cache.snapshot().rows.find(row => row.repoId === repositories[0]!.repoId)?.pr.title).toBe("Newer");
   });
@@ -687,7 +775,9 @@ describe("cross-project inbox integration", () => {
     github.register(repoId, open.map(pr => ({ ...pr, closedAs: "merged" })));
     const priorDetails = github.inboxCandidateRequests;
     const restarted = createInboxCache(deps);
+    expect((await restarted.hydrate()).liveRepositories).toEqual({});
     const result = await restarted.refresh();
+    expect(result.liveRepositories[repoId]).toBe(result.repositories[repoId]?.observedAt);
     expect(github.inboxCandidateRequests).toBe(priorDetails);
     expect(result.rows.filter(row => row.repoId === repoId)).toEqual([]);
     const saved = JSON.parse(readFileSync(deps.cachePath, "utf8")) as { github: Array<[string, unknown]> };
@@ -701,69 +791,27 @@ describe("cross-project inbox integration", () => {
     github.updatePullRequest(repoId, { ...pr, closedAs: "merged" });
     advancePoll();
     const closed = await cache.refresh();
-    expect(closed.rows.find(row => row.repoId === repoId)?.reason).toBe("Merged");
+    expect(closed.rows.find(row => row.repoId === repoId)?.state).toBe("MERGED");
     expect(github.inboxCandidateRequests).toBe(1);
     const previousReads = services[0]!.reads.length;
     advancePoll();
-    expect((await cache.refresh()).rows.find(row => row.repoId === repoId)?.reason).toBe("Merged");
+    expect((await cache.refresh()).rows.find(row => row.repoId === repoId)?.state).toBe("MERGED");
     expect(github.inboxCandidateRequests).toBe(1);
     expect(services[0]!.reads).toHaveLength(previousReads);
     const saved = JSON.parse(readFileSync(deps.cachePath, "utf8")) as { github: Array<[string, unknown]> };
     expect(saved.github.some(([key]) => key === repoId + "#1")).toBe(false);
   });
 
-  it("continues candidate selection when a checkoff write supersedes a slow initial listing", async () => {
-    const { deps, pr, repositories, services, fixture } = await integration("0.11.3");
-    const summary = { githubId: "PR_fixture", number: 1, title: pr.title, body: "", draft: false,
-      baseRef: "main", headRef: "feature", baseSha: pr.baseSha, headSha: pr.headSha, owner: null, stack: null };
-    const reviewer = createReviewer({
-      git: deps.git, service: createServiceClient(() => deps.connection(repositories[0]!.repoId)),
-      listPrs: async () => [summary], getPr: async () => ({ pr: summary }),
-      enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "test",
-    });
-    const inbox = new Inbox({ ...deps, open: (key, revision) => reviewer.openVerifiedPr(key.repoId, key.prNumber, revision) });
-    let beginOld!: () => void;
-    let releaseOld!: () => void;
-    let beginNew!: () => void;
-    let releaseNew!: () => void;
-    const oldEntered = new Promise<void>(resolve => { beginOld = resolve; });
-    const oldGate = new Promise<void>(resolve => { releaseOld = resolve; });
-    const newEntered = new Promise<void>(resolve => { beginNew = resolve; });
-    const newGate = new Promise<void>(resolve => { releaseNew = resolve; });
-    github.beforeInboxList = async () => { beginOld(); await oldGate; };
-    const oldRefresh = inbox.refresh();
-    let settled = false;
-    const candidate = inbox.openCandidate({ scope: repositories[0]!.repoId }).finally(() => { settled = true; });
-    await oldEntered;
-    services[0]!.storage.putFileState(repositories[0]!.repoId, 1, { path: "a.rb", checked: false });
-    github.beforeInboxList = async () => { beginNew(); await newGate; };
-    inbox.invalidate();
-    const replacement = inbox.refresh("service");
-    try {
-      await newEntered;
-      releaseOld();
-      await oldRefresh;
-      await new Promise(resolve => setTimeout(resolve, 30));
-      expect(settled).toBe(false);
-    } finally { releaseOld(); releaseNew(); }
-    await replacement;
-    const selected = await candidate;
-    expect(selected?.key).toEqual({ repoId: repositories[0]!.repoId, prNumber: 1 });
-    expect(selected?.view.files).toHaveLength(2);
-  });
-
-  it("skips a candidate that becomes a draft while its verified diff is being prepared", async () => {
+  it("opens the exact named review even when it becomes a draft during verification", async () => {
     const { deps, pr, repositories } = await integration("0.11.3");
     const first = repositories[0]!;
-    const second = repositories[1]!;
     const inbox = inboxWithRealReviewers(deps);
     await inbox.refresh();
     github.beforeDetails = repoId => {
       if (repoId === first.repoId) github.updatePullRequest(first.repoId, { ...pr, draft: true });
     };
-    const result = await inbox.openCandidate();
-    expect(result?.key).toEqual({ repoId: second.repoId, prNumber: 1 });
-    expect(result?.view.pr.draft).toBe(false);
+    const result = await inbox.openPr({ repoId: first.repoId, prNumber: 1 });
+    expect(result.pr.draft).toBe(true);
   });
 
   it("opens a draft when the reviewer selects it explicitly", async () => {
@@ -776,18 +824,42 @@ describe("cross-project inbox integration", () => {
     expect(view.files).toHaveLength(2);
   });
 
-  it("paginates repositories and requests, retaining independent successful repository results", async () => {
+  it("paginates repositories and latest opinionated reviews, retaining independent successful repository results", async () => {
     const { pr } = await integration();
     github.register("example/many", Array.from({ length: 101 }, (_, i) => ({
-      ...pr, number: i + 1, requestedReviewers: i === 100 ? [...Array.from({ length: 20 }, (_, j) => "other" + j), "e2e-reviewer"] : [],
+      ...pr, number: i + 1, opinionatedReviews: i === 100 ? [...Array.from({ length: 20 }, () => "APPROVED"), "CHANGES_REQUESTED"] : [],
     })));
     github.unavailableRepositories.add("example/first");
     const listing = await listInboxPrs(["example/first", "example/many"], github.token);
     expect(listing.repositories["example/first"]).toHaveProperty("error");
     const many = listing.repositories["example/many"];
     expect(many && "prs" in many && many.prs.length).toBe(101);
-    if (many && "prs" in many) expect(many.prs.at(-1)?.reviewRequests.nodes.at(-1)?.requestedReviewer?.login).toBe("e2e-reviewer");
+    if (many && "prs" in many) expect(many.prs.at(-1)?.latestOpinionatedReviews?.nodes.at(-1)?.state).toBe("CHANGES_REQUESTED");
     const targeted = await getInboxPr("example/many", 101, github.token);
-    expect(targeted.pr.reviewRequests.nodes).toHaveLength(21);
+    expect(targeted.pr.latestOpinionatedReviews?.nodes).toHaveLength(21);
   });
+});
+
+
+it.each([
+  { name: "joins", before: undefined, after: { id: 14, size: 2, position: 1 } },
+  { name: "moves", before: { id: 14, size: 2, position: 1 }, after: { id: 14, size: 2, position: 2 } },
+  { name: "leaves", before: { id: 14, size: 2, position: 1 }, after: undefined },
+])("records live stack membership when a listed PR $name a stack", async ({ before, after }) => {
+  const { deps, repositories, services, pr } = await integration("0.11.3");
+  const repo = repositories[0]!;
+  github.updatePullRequest(repo.repoId, { ...pr, stack: before });
+  const reviewer = createReviewer({
+    git: deps.git, service: createServiceClient(() => deps.connection(repo.repoId)),
+    listPrs: async repoId => listOpenPrs(repoId, github.token),
+    getPr: async (repoId, number) => getPullRequest(repoId, number, github.token),
+    enqueueFilesViewed: () => {}, repoUrl: () => repo.url, machine: "test",
+  });
+  const inbox = new Inbox({ ...deps, open: (key, revision, prepared, summary, _viewer, siblings) => reviewer.openVerifiedPr(key.repoId, key.prNumber, revision, prepared, summary, siblings) });
+  await inbox.refresh();
+  await new Promise(resolve => setTimeout(resolve, 50));
+  github.updatePullRequest(repo.repoId, { ...pr, stack: after });
+  const view = await inbox.openPr({ repoId: repo.repoId, prNumber: 1 });
+  expect(view.pr.stack).toEqual(after ?? null);
+  expect(services[0]!.storage.getPrContext(repo.repoId, 1)).toMatchObject({ stackId: after?.id ?? null, stackSize: after?.size ?? null, stackPosition: after?.position ?? null });
 });

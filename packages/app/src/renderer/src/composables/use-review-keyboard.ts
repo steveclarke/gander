@@ -1,10 +1,10 @@
 import { nextTick, onBeforeUnmount, watch, type Ref } from "vue";
 import type { PrFile } from "@gander/shared";
 import { bindingFor, isPrefix, type Command, type Prefix } from "../keymap.js";
-import { collapsedDirs, cursor, edge, filesAt, nextUnmarked, parentOf, rowAt, step } from "../tree-nav.js";
+import { collapsedDirs, cursor, edge, filesAt, nextUnmarked, parentOf, rowAt, step, unfoldTo } from "../tree-nav.js";
 import { useTreeJump, type TreeJump } from "../tree-jump.js";
 import type { Store } from "../store.js";
-import type { WorkbenchMode } from "./use-workbench.js";
+import type { WorkbenchMode } from "../panels.js";
 
 /** The two things only the diff editor can do, reached from the keymap. */
 export interface DiffCommands {
@@ -16,13 +16,17 @@ export interface KeyboardSurface {
   store: Store;
   /** Which surface is on screen. A half-typed jump does not survive leaving it. */
   mode: () => WorkbenchMode;
-  treeVisible: Ref<boolean>;
+  treeVisible: Readonly<Ref<boolean>>;
   drawerOpen: Ref<boolean>;
   helpOpen: Ref<boolean>;
   /** Null until the review surface has mounted its diff. */
   diff: () => DiffCommands | null;
   captureNote: () => void;
   openQuickFile: () => void;
+  openReviewFile: (path?: string) => void;
+  dismissPanel: () => boolean;
+  /** Commands that belong to the window rather than to the tree or the diff. */
+  run: (command: Command) => boolean;
 }
 
 /**
@@ -40,15 +44,45 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
   // The half-typed jump is about what is on screen right now, so changing the surface,
   // changing which pull request is open, or hiding the tree all retire it.
   watch(
-    [surface.mode, () => `${store.currentRepoId ?? ""}#${store.view?.pr.number ?? ""}`, surface.treeVisible],
-    () => treeJump.cancel(),
+    [surface.mode, () => JSON.stringify([store.view?.reviewServerKey, store.currentRepoId, store.view?.pr.number]), surface.treeVisible],
+    ([, identity], [, previousIdentity]) => {
+      treeJump.cancel();
+      if (identity !== previousIdentity) cursor.value = store.selectedPath;
+    },
   );
+
+  const controlSelector = 'button, a[href], summary, input[type="button"], input[type="submit"], input[type="reset"], input[type="checkbox"], input[type="radio"], [role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"], [role="tab"], [role="switch"]';
+  const controlAt = (target: EventTarget | null): HTMLElement | null => target instanceof Element ? target.closest<HTMLElement>(controlSelector) : null;
+  let pointerSelect: HTMLSelectElement | null = null;
+
+  function onPointerDown(event: PointerEvent): void {
+    pointerSelect = event.target instanceof HTMLSelectElement ? event.target : null;
+  }
+
+  function onChange(event: Event): void {
+    if (pointerSelect && event.target === pointerSelect) {
+      pointerSelect.blur();
+      pointerSelect = null;
+    }
+  }
+
+  function onClick(event: MouseEvent): void {
+    const control = controlAt(event.target);
+    if (event.detail === 0 || !control) return;
+    const previous = document.activeElement;
+    // A pointer click must leave Space available to the review cursor. Preserve focus
+    // that the action intentionally moves to a different control or a text input.
+    queueMicrotask(() => {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && (active === control || (active === previous && controlAt(active)))) active.blur();
+    });
+  }
 
   function isTyping(target: HTMLElement | null): boolean {
     if (target === null) return false;
-    if (target.closest("[data-app-typing='true']") !== null) return true;
+    if (target.closest("[data-app-typing='true'], select") !== null) return true;
     if (target.closest(".monaco-editor") !== null) return false;
-    return target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable;
+    return (target.tagName === "INPUT" && (target as HTMLInputElement).type !== "checkbox") || target.tagName === "TEXTAREA" || target.isContentEditable;
   }
 
   function runCommand(command: Command): boolean {
@@ -82,12 +116,12 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
         return moveTo(dir);
       }
       case "dismiss": {
-        if (!surface.helpOpen.value) return false;
+        if (!surface.helpOpen.value) return surface.dismissPanel();
         surface.helpOpen.value = false;
         return true;
       }
       case "toggle-checked": {
-        mark(at, null);
+        if (rowAt(files, at)?.type === "dir" || at === store.selectedPath) mark(at, null);
         return true;
       }
       case "mark-and-advance":
@@ -95,8 +129,10 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
         // Read before marking: once this row is marked it is no longer a candidate, and the
         // search would step over where the reviewer actually is.
         const next = nextUnmarked(files, at, command === "mark-and-advance" ? 1 : -1);
-        mark(at, true);
-        if (next !== null && next !== at) moveTo(next);
+        // Only the file on screen is marked. From a folder this goes into it and marks nothing.
+        const readingReview = surface.mode() === "pulls";
+        if (readingReview && at !== null && at === store.selectedPath) mark(at, true);
+        if (next !== null && (!readingReview || next !== at)) { unfoldTo(next); moveTo(next); }
         return true;
       }
       case "next-change":
@@ -112,14 +148,16 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
         surface.captureNote();
         return true;
       case "toggle-notes":
-        surface.drawerOpen.value = !surface.drawerOpen.value;
-        return true;
-      case "toggle-tree":
-        surface.treeVisible.value = !surface.treeVisible.value;
+        if (surface.mode() !== "pulls") {
+          surface.openReviewFile();
+          surface.drawerOpen.value = true;
+        } else surface.drawerOpen.value = !surface.drawerOpen.value;
         return true;
       case "help":
         surface.helpOpen.value = !surface.helpOpen.value;
         return true;
+      default:
+        return surface.run(command);
     }
   }
 
@@ -129,8 +167,9 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
    */
   function moveTo(path: string | null): boolean {
     if (path === null) return true;
-    cursor.value = path;
-    if (rowAt(store.files(), path)?.type === "file") store.select(path);
+    // A file cursor must arrive at the displayed file, so Space cannot tick an unread file.
+    if (rowAt(store.files(), path)?.type === "file") surface.openReviewFile(path);
+    else cursor.value = path;
     return true;
   }
 
@@ -149,7 +188,7 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
   // cannot see what they are on. Follow it; a mouse click is already in view.
   watch(cursor, async () => {
     await nextTick();
-    document.querySelector(".view-sidebar .tnode.cur")?.scrollIntoView({ block: "nearest" });
+    document.querySelector(".review-view .tnode.cur")?.scrollIntoView({ block: "nearest" });
   });
 
   // A file opened by any other route — a click, a note, opening the pull request — becomes
@@ -163,7 +202,32 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
   let pending: Prefix | null = null;
 
   function onKey(event: KeyboardEvent): void {
-    if (isTyping(event.target as HTMLElement | null)) return;
+    pointerSelect = null;
+    if (event.isComposing) return;
+    if (isTyping(event.target as HTMLElement | null)) {
+      // Keys held with Control still move between views from a search box.
+      const held = event.ctrlKey || event.metaKey ? bindingFor(event) : null;
+      if (held?.group !== "Panels" || (event.target as HTMLElement).closest("[data-app-typing='true']")) return;
+    }
+    const control = controlAt(event.target);
+    if (control && (event.key === " " || event.key === "Enter")) {
+      pending = null;
+      // Buttons and custom controls own their activation keys. Links also accept Space,
+      // which otherwise scrolls the window instead of following the link.
+      if (event.key === " " && control.matches('a[href], [role="link"]')) {
+        event.preventDefault();
+        if (!event.repeat) control.click();
+      }
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    if (target?.closest("[data-own-keys]") && !event.ctrlKey && !event.metaKey) {
+      // The list, the icons and the menus move their own focus. From inside the list, keys
+      // that act on the open review stay quiet: the reviewer is not looking at it.
+      if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "ContextMenu", "F10", "j", "k"].includes(event.key)) return;
+      if (target.closest(".pulls-view") && (event.key === "Escape" || bindingFor(event)?.group !== "Panels")) return;
+    }
+    if (event.repeat && event.key === "f") return;
     if (treeJump.active.value && treeJump.handleKey(event)) {
       event.preventDefault();
       event.stopPropagation();
@@ -179,17 +243,27 @@ export function useReviewKeyboard(surface: KeyboardSurface): TreeJump {
     const binding = bindingFor(event, pending);
     pending = null;
     if (binding === null) return;
-    // Everything but the panel toggles is about a pull request under review; in the local
-    // viewer there is no checkoff, no note, and no delta to reach.
-    const reviewing = store.view !== null && surface.mode() === "pulls";
-    if (!reviewing && binding.group !== "Panels") return;
+    // Explicit review-file navigation can return from a local file. Operations on
+    // the displayed review (ticks, note capture, delta) still require it on screen.
+    const mode = surface.mode();
+    const reviewing = store.view !== null && mode === "pulls";
+    const navigation = store.view !== null && mode !== "settings" && (binding.group === "Move" || binding.command === "mark-and-advance" || binding.command === "mark-and-retreat" || binding.command === "toggle-notes");
+    if (!reviewing && !navigation && binding.group !== "Panels" && binding.command !== "dismiss") return;
     if (!runCommand(binding.command)) return;
     event.preventDefault();
     event.stopPropagation();
   }
 
   window.addEventListener("keydown", onKey, true);
-  onBeforeUnmount(() => { window.removeEventListener("keydown", onKey, true); });
+  window.addEventListener("pointerdown", onPointerDown, true);
+  window.addEventListener("change", onChange, true);
+  window.addEventListener("click", onClick, true);
+  onBeforeUnmount(() => {
+    window.removeEventListener("keydown", onKey, true);
+    window.removeEventListener("pointerdown", onPointerDown, true);
+    window.removeEventListener("change", onChange, true);
+    window.removeEventListener("click", onClick, true);
+  });
 
   return treeJump;
 }

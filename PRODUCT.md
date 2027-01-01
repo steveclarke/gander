@@ -4,7 +4,7 @@
 
 ## Platform
 
-web
+Desktop (Electron)
 
 ## Users
 
@@ -34,7 +34,10 @@ Gander starts from a local Git repository and turns it into a review hub: Git su
 - The current-diff view shows the selected worktree's live change from the default-branch merge base through its working directory, including non-ignored untracked files.
 - Pull-request review retains checkoffs, snapshots, changed-since state, and notes.
 - Local files and current diffs have no persisted review state, notes, or editing.
-- Repository and worktree selection is persistent context above the workspace views; Explorer, Current Diff, and Pull Requests are peer lenses over that target.
+- Pull Requests lists open reviews across all registered repositories and separates work that needs the reviewer from waiting work, drafts, and finished reviews.
+- Choosing a pull request replaces the list with its full-height Review Files panel. Its title and the overall counts stay in the top bar. Back restores the prior review and reading position.
+- Explorer and Current Diff retain their own checkout context. Each sidebar view can move between the left and right sides, remain pinned or open temporarily, and remembers its placement across launches.
+- Completing all files and accepting answered notes enables Finish. Finish records the review and returns to the pull request list; Reopen undoes a Finish on supporting review servers.
 - GitHub is the only forge in v1. Git and filesystem failures remain visible.
 
 ## Product Principles
@@ -42,8 +45,8 @@ Gander starts from a local Git repository and turns it into a review hub: Git su
 - Local repository first: the path on disk is the natural front door.
 - One window, many contexts: switching replaces window management.
 - Git knows the worktrees: never make the reviewer hunt for their paths.
-- Files, current changes, and pull requests are peer views of the same repository.
-- Repository/worktree selection determines what the reviewer is looking at; the activity bar determines how they are looking at it.
+- Pick a review once, then give its files and the editor the space to read.
+- The activity rail provides direct access to the pull request list, review files, Explorer and Current Diff.
 - Preserve context: switching away and back should restore the reviewer's place.
 - Review without editing: Gander stays purpose-built for inspection and feedback.
 

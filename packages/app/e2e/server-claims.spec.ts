@@ -60,7 +60,7 @@ test("a repository only one server claims opens there without a question", async
 
   await expect(fromCheckout(world, repository)).resolves.toBe(`Opened ${repository.repoId}#${repository.number}`);
   await expect(app.page.getByRole("dialog")).toHaveCount(0);
-  await expect(app.page.locator(".status")).toContainText("Notes save to Team");
+  await expect(app.page.locator(".status")).toContainText("Notes: Team");
   await expect(app.page.getByRole("button", { name: `Change where ${repository.repoId} saves notes` })).toBeVisible();
   expect(await savedRepo(world, repository.repoId)).toMatchObject({ serverId: "team", serverSource: "claim" });
   await new ReviewDriver(app.page).checkFile("a.rb");
@@ -86,13 +86,14 @@ test("two claims ask once in the window, remember the answer, and Change asks ag
   await chooseServer(app.page, "Home");
   await expect(opened).resolves.toBe(`Opened ${repository.repoId}#${repository.number}`);
   expect(await savedRepo(world, repository.repoId)).toMatchObject({ serverId: "home", serverSource: "choice" });
-  await expect(app.page.locator(".status")).toContainText("Notes save to Home");
+  await expect(app.page.locator(".status")).toContainText("Notes: Home");
 
   // Remembered: opening it again does not ask.
   await expect(world.runCli(repository)).resolves.toBe(`Opened ${repository.repoId}#${repository.number}`);
   await expect(dialog).toHaveCount(0);
-  await expect(app.page.locator(".context-toolbar")).toContainText(repository.title);
-  await expect(app.page.locator(".status")).toContainText("fetched just now");
+  await expect(app.page.locator(".top-bar .command")).toContainText(repository.title);
+  await expect(app.page.getByRole("button", { name: "Add note (N)" })).toBeEnabled();
+  await expect(app.page.getByText("Checking commits…")).toHaveCount(0);
 
   const settings = new SettingsDriver(app.page);
   await settings.open(); await settings.openConnectionCategory();

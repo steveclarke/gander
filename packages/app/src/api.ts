@@ -1,7 +1,7 @@
-import type { InboxKey, InboxRefresh, InboxSnapshot } from "./inbox.js";
+import type { FinishInboxRequest, FinishInboxResult, InboxKey, InboxPreview, InboxRefresh, InboxSnapshot } from "./inbox.js";
 import type { ReviewServer } from "./main/config.js";
 import type { ServerChoiceRequest } from "./main/server-choice.js";
-import type { LocalFile, LocalFileEntry, LocalView, LocalWorktree, NewNote, OpenTarget, PrListItem, PrFile, PrView, RepoEntry, UpdateNote } from "@gander/shared";
+import type { FileCheckoff, LocalFile, LocalFileEntry, LocalView, LocalWorktree, NewNote, OpenTarget, PrFile, PrView, RepoEntry, UpdateNote } from "@gander/shared";
 import type { AppSettings } from "./settings.js";
 import type { ThemeId } from "./themes.js";
 import type { ConnectionCheck, ServiceStatus } from "./main/connection.js";
@@ -37,11 +37,13 @@ export interface GanderApi {
   chooseLocalRepo(expectedRepoId?: string): Promise<RepoEntry | null>;
   removeRepo(repoId: string): Promise<void>;
   listWorktrees(repoId: string): Promise<LocalWorktree[]>;
-  listPrs(repoId: string): Promise<PrListItem[]>;
   inboxSnapshot(): Promise<InboxSnapshot>;
   refreshInbox(kind?: InboxRefresh): Promise<InboxSnapshot>;
-  openInboxCandidate(scope?: string, after?: InboxKey): Promise<{ key: InboxKey; view: PrView } | null>;
-  openInboxPr(key: InboxKey): Promise<PrView>;
+  openInboxPr(key: InboxKey, scope?: string, previewId?: number): Promise<PrView>;
+  finishInbox(request: FinishInboxRequest): Promise<FinishInboxResult>;
+  /** Takes back the reviewer's own finish on this pull request. */
+  reopenInbox(key: InboxKey, reviewSessionId: string, expectedReviewVersion: number): Promise<void>;
+  onInboxPreview(listener: (id: number, preview: InboxPreview) => void): () => void;
   onInboxChanged(listener: (snapshot: InboxSnapshot) => void): () => void;
   lastReview(): Promise<{ repoId: string; prNumber: number } | null>;
   /** What this launch was asked to open, from the command line. Null for an ordinary launch. */
@@ -69,12 +71,11 @@ export interface GanderApi {
   /** Checks first, and saves only a connection that answered. */
   serviceStatus(repoId?: string): Promise<ServiceStatus>;
   cachedPr(repoId: string, prNumber: number): Promise<PrView | null>;
-  openPr(repoId: string, prNumber: number): Promise<PrView>;
   setChecked(repoId: string, prNumber: number, path: string, checked: boolean, reviewSessionId?: string, displayed?: PrFile[]): Promise<CheckoffResult>;
   setCheckedMany(repoId: string, prNumber: number, paths: string[], checked: boolean, reviewSessionId?: string, displayed?: PrFile[]): Promise<CheckoffResult>;
   refreshPr(repoId: string, prNumber: number, reviewSessionId?: string): Promise<PrView>;
-  reviewedSnapshot(repoId: string, prNumber: number, path: string, reviewSessionId?: string): Promise<string | null>;
-  imagePreview(repoId: string, prNumber: number, path: string, reviewSessionId?: string): Promise<ImagePreview>;
+  reviewedSnapshot(repoId: string, prNumber: number, path: string, reviewSessionId?: string, displayed?: FileCheckoff): Promise<string | null>;
+  imagePreview(repoId: string, prNumber: number, path: string, reviewSessionId?: string, displayed?: Pick<PrFile, "baseHash" | "headHash">): Promise<ImagePreview>;
   openLocal(repoId: string, path: string): Promise<LocalView>;
   /** Lists one directory only. Descendants are requested when the reviewer expands it. */
   listLocalFiles(path: string, directory?: string): Promise<LocalFileEntry[]>;
@@ -91,6 +92,8 @@ export interface GanderApi {
   getSettings(): Promise<AppSettings>;
   updateSettings(settings: AppSettings): Promise<AppSettings>;
   onOpenSettings(listener: () => void): () => void;
+  /** A command chosen from the native View menu. */
+  onCommand(listener: (id: string) => void): () => void;
   getZoomLevel(): Promise<number>;
   setZoomLevel(level: number): Promise<number>;
   onZoomChanged(listener: (level: number) => void): () => void;

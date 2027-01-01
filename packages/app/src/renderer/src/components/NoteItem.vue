@@ -173,8 +173,8 @@ async function changeStatus(event: Event): Promise<void> {
         </code>
       </section>
 
-      <section v-if="note.state === 'in_progress' && note.inProgressNote" class="agent-progress" aria-label="Waiting on reviewer">
-        <div class="message-heading"><h3>Waiting on you</h3></div>
+      <section v-if="note.state === 'in_progress' && note.inProgressNote" class="agent-progress" aria-label="Question">
+        <div class="message-heading"><h3>Question</h3></div>
         <p class="message-text">{{ note.inProgressNote }}</p>
       </section>
 

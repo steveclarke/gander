@@ -1,19 +1,16 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from "vue";
-import { PanelLeft } from "@lucide/vue";
+import { computed } from "vue";
 import { OUTDATED_TERMINAL_DIFF } from "../../../service-errors.js";
 import type { Store } from "../store.js";
 import ZoomControl from "./ZoomControl.vue";
 
 const props = defineProps<{
   store: Store;
-  treeVisible: boolean;
+  zoomLevel: number;
   isDevelopment: boolean;
   worktreeLabel: string | null;
-  zoomLevel: number;
 }>();
 defineEmits<{
-  toggleTree: [];
   changeZoom: [level: number];
   openZoomSettings: [];
   changeServer: [repoId: string];
@@ -25,7 +22,7 @@ const repoId = computed(() => props.store.currentRepoId ?? props.store.targetRep
 const destination = computed(() => {
   const name = props.store.serviceStatus.serverName;
   if (!name || repoId.value === null) return name ? `${name} · ` : "";
-  return `Notes save to ${name} · `;
+  return `Notes: ${name} · `;
 });
 // The warning replaces the routine label rather than joining it, so it is never the part
 // the status bar truncates.
@@ -33,9 +30,17 @@ const label = computed(() => props.store.serviceStatus.claimLost
   ? `${props.store.serviceStatus.serverName} no longer covers this repository · notes still save there`
   : `${destination.value}${serviceLabel.value}`);
 
-const developmentLabel = computed(() => props.worktreeLabel
-  ? `Development build · ${props.worktreeLabel}`
-  : "Development build");
+const savedDiffLabel = computed(() => {
+  const view = props.store.view;
+  if (!view || view.serviceStateFresh !== false) return "";
+  if (view.closedAs) {
+    const state = view.closedAs === "merged" ? "Merged" : "Closed";
+    return `${state} · ${view.files.length ? "Saved diff" : "Read only"}`;
+  }
+  const listed = props.store.inboxPreview?.pr;
+  if (listed && ((view.reviewHeadSha ?? view.pr.headSha) !== listed.headSha || view.pr.baseRef !== listed.baseRef)) return "Saved diff · Outdated";
+  return "Saved diff";
+});
 
 const serviceLabel = computed(() => {
   const status = props.store.serviceStatus;
@@ -44,6 +49,7 @@ const serviceLabel = computed(() => {
   if (status.state === "incompatible") return `Service ${status.serviceVersion} is too old · update to ${status.supportedVersion}`;
   return props.store.view ? "Service unreachable · showing cached review" : "Service unreachable";
 });
+const developmentLabel = computed(() => props.worktreeLabel ? `Development build · ${props.worktreeLabel}` : "Development build");
 const serviceTitle = computed(() => {
   const status = props.store.serviceStatus;
   return status.state === "unreachable" || status.state === "incompatible"
@@ -53,61 +59,27 @@ const serviceTitle = computed(() => {
       : serviceLabel.value;
 });
 
-// Re-read on a timer so "3 minutes ago" does not sit frozen at "just now".
-const now = ref(Date.now());
-const tick = setInterval(() => { now.value = Date.now(); }, 15_000);
-onBeforeUnmount(() => clearInterval(tick));
-
-const lastFetch = computed(() => {
-  const at = props.store.lastFetchAt;
-  const verb = props.store.localView ? "updated" : "fetched";
-  if (at === null) return props.store.localView ? "waiting for changes" : "not yet fetched";
-  const seconds = Math.max(0, Math.round((now.value - Date.parse(at)) / 1000));
-  if (seconds < 45) return `${verb} just now`;
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `${verb} ${minutes} min ago`;
-  const hours = Math.round(minutes / 60);
-  return `${verb} ${hours} h ago`;
-});
 </script>
 
 <template>
   <footer class="status">
-    <button
-      class="toggle"
-      :aria-pressed="treeVisible"
-      :title="treeVisible ? 'Hide the file tree' : 'Show the file tree'"
-      aria-label="Toggle the file tree"
-      @click="$emit('toggleTree')"
-    >
-      <PanelLeft :size="14" />
-    </button>
-
     <span v-if="store.localView" class="service local-live">
       <span class="dot" />Local view · Live
     </span>
     <span
       v-else
       class="service"
-      :class="{ down: store.serviceStatus.state === 'unreachable' || store.serviceStatus.state === 'incompatible', warning: store.serviceStatus.state === 'newer' || store.serviceStatus.claimLost }"
+      :class="{ down: store.serviceStatus.state === 'unreachable' || store.serviceStatus.state === 'incompatible', warning: store.serviceStatus.claimLost }"
       :title="serviceTitle"
       role="status"
     >
       <span class="dot" />
       <span class="service-label">{{ label }}</span>
     </span>
-    <button
-      v-if="!store.localView && repoId !== null && store.serviceStatus.serverName"
-      type="button"
-      class="change-server"
-      :aria-label="`Change where ${repoId} saves notes`"
-      @click="$emit('changeServer', repoId)"
-    >Change</button>
-
-    <span v-if="store.openingPrNumber !== null || store.view || store.localView" class="sep">·</span>
-    <span v-if="store.openingPrNumber !== null" class="fetch" role="status">Opening #{{ store.openingPrNumber }}…</span>
-    <span v-else-if="store.view?.diffOutdated" class="diff-status" role="status" :title="OUTDATED_TERMINAL_DIFF">{{ OUTDATED_TERMINAL_DIFF }}</span>
-    <span v-else-if="store.view || store.localView" class="fetch">{{ lastFetch }}</span>
+    <button v-if="!store.localView && repoId !== null && store.serviceStatus.serverName" type="button" class="change-server" :aria-label="`Change where ${repoId} saves notes`" @click="$emit('changeServer', repoId)">Change</button>
+    <span v-if="store.openingPrNumber !== null" class="fetch" role="status">Checking commits…</span>
+    <span v-if="store.view?.diffOutdated" class="diff-status" role="status" :title="OUTDATED_TERMINAL_DIFF">{{ OUTDATED_TERMINAL_DIFF }}</span>
+    <span v-else-if="savedDiffLabel" class="diff-status" :title="savedDiffLabel">{{ savedDiffLabel }}</span>
     <template v-if="store.githubViewedSync.failed > 0">
       <button
         class="github-sync failed"
@@ -136,13 +108,7 @@ const lastFetch = computed(() => {
     </span>
 
     <span class="spacer" />
-    <span v-if="store.busy" class="working">Working…</span>
-    <span
-      v-if="isDevelopment"
-      class="development"
-      :title="developmentLabel"
-      :aria-label="developmentLabel"
-    >
+    <span v-if="isDevelopment" class="development" :title="developmentLabel" :aria-label="developmentLabel">
       <span class="development-kind">DEV</span>
       <span v-if="worktreeLabel" class="worktree-label">{{ `· ${worktreeLabel}` }}</span>
     </span>
@@ -173,6 +139,9 @@ const lastFetch = computed(() => {
 .service.warning .dot { background: var(--warning); }
 .spacer { flex: 1; }
 .working { color: var(--muted-foreground); }
+.development { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 32ch; color: var(--warning); }
+.development-kind { flex: none; font-weight: 700; letter-spacing: 0.06em; }
+.worktree-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .github-sync { color: var(--muted-foreground); }
 .github-sync.failed {
   anchor-name: --github-sync-trigger;

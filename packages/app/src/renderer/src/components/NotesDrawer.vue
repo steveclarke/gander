@@ -4,8 +4,6 @@ import type { Note, NoteState } from "@gander/shared";
 import { MessageSquare, PanelBottom, PanelRight, Plus, X } from "@lucide/vue";
 import type { Store } from "../store.js";
 import type { NoteDraft, NoteTarget } from "../selection.js";
-import { revealLine } from "../selection.js";
-import { revealReviewFile } from "../tree-nav.js";
 import NoteCapture from "./NoteCapture.vue";
 import NoteItem from "./NoteItem.vue";
 import NotesToolbar, { type NoteStatusFilter } from "./NotesToolbar.vue";
@@ -19,13 +17,15 @@ const props = withDefaults(defineProps<{
   noteDraft: null,
   noteFocusRequest: 0,
 });
-const emit = defineEmits<{ close: []; dock: ["right" | "bottom"]; addNote: [] }>();
+const emit = defineEmits<{ close: []; dock: ["right" | "bottom"]; addNote: []; navigate: [target: NoteTarget] }>();
 
 const notes = computed(() => props.store.view?.notes ?? []);
 // Disclosure belongs to the drawer so bulk actions include notes hidden by a filter.
 // Keep each choice stable across status changes and service refreshes.
 const expandedNotes = reactive(new Map<number, boolean>());
-watch(notes, (current) => {
+const reviewIdentity = computed(() => JSON.stringify([props.store.view?.reviewServerKey, props.store.currentRepoId, props.store.view?.pr.number]));
+watch([notes, reviewIdentity], ([current, identity], previous) => {
+  if (identity !== previous?.[1]) expandedNotes.clear();
   const ids = new Set(current.map((note) => note.id));
   for (const id of expandedNotes.keys()) {
     if (!ids.has(id)) expandedNotes.delete(id);
@@ -56,7 +56,7 @@ const visibleNotes = computed(() => statusFilter.value === "all"
 const noteGroups = computed(() => [
   { key: "open", label: "Open", notes: visibleNotes.value.filter((note) => note.state === "open") },
   { key: "in-progress", label: "In progress", notes: visibleNotes.value.filter((note) => note.state === "in_progress" && note.inProgressNote === null) },
-  { key: "waiting", label: "Waiting on you", notes: visibleNotes.value.filter((note) => note.state === "in_progress" && note.inProgressNote !== null) },
+  { key: "waiting", label: "Question", notes: visibleNotes.value.filter((note) => note.state === "in_progress" && note.inProgressNote !== null) },
   { key: "addressed", label: "Addressed", notes: visibleNotes.value.filter((note) => note.state === "addressed") },
   { key: "resolved", label: "Resolved", notes: visibleNotes.value.filter((note) => note.state === "resolved") },
 ].filter((group) => group.notes.length > 0));
@@ -69,16 +69,14 @@ const noteRows = computed<NoteRow[]>(() => noteGroups.value.flatMap((group) => [
 ]));
 const copiedNoteId = shallowRef<number | null>(null);
 const copiedAll = shallowRef(false);
+watch(reviewIdentity, () => { copiedNoteId.value = null; copiedAll.value = false; });
 
 function countNotes(state: NoteState): number {
   return notes.value.filter((note) => note.state === state).length;
 }
 
 function goTo(q: { path: string | null; line: number | null }): void {
-  if (q.path === null) return;
-  revealReviewFile(q.path);
-  props.store.select(q.path);
-  if (q.line !== null) revealLine(q.line);
+  emit("navigate", { path: q.path, line: q.line });
 }
 
 function lineMayHaveMoved(note: Note): boolean {
@@ -99,7 +97,7 @@ function noteMarkdown(note: Note): string {
     const commit = note.commitRef ? ` (${note.commitRef})` : "";
     parts.push("", `Agent update${commit}: ${note.summary ?? "Addressed"}`);
   }
-  if (note.state === "in_progress" && note.inProgressNote) parts.push("", `Waiting on reviewer: ${note.inProgressNote}`);
+  if (note.state === "in_progress" && note.inProgressNote) parts.push("", `Question: ${note.inProgressNote}`);
   if (note.sourceContext) {
     const { startLine, lines } = note.sourceContext;
     const source = lines
@@ -139,7 +137,7 @@ async function copyAll(): Promise<void> {
       <button
         class="close dockbtn"
         :aria-label="dock === 'right' ? 'Dock notes below the diff' : 'Dock notes beside the diff'"
-        :title="dock === 'right' ? 'Dock below the diff' : 'Dock beside the diff'"
+        :title="dock === 'right' ? 'Dock below diff' : 'Dock beside diff'"
         @click="$emit('dock', dock === 'right' ? 'bottom' : 'right')"
       >
         <component :is="dock === 'right' ? PanelBottom : PanelRight" :size="15" />
@@ -170,7 +168,7 @@ async function copyAll(): Promise<void> {
     />
 
     <div v-if="notes.length === 0 && !noteDraft" class="empty">
-      <p>Capture a note about the selected file or line.</p>
+      <p>No notes</p>
       <button type="button" @click="emit('addNote')">
         <Plus :size="14" aria-hidden="true" />
         Add note <kbd>N</kbd>
@@ -178,7 +176,7 @@ async function copyAll(): Promise<void> {
     </div>
 
     <div v-else-if="notes.length > 0 && visibleNotes.length === 0" class="empty filtered-empty">
-      <p>No notes have this status.</p>
+      <p>No matching notes</p>
       <button type="button" @click="statusFilter = 'all'">Show all notes</button>
     </div>
 

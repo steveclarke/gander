@@ -14,14 +14,12 @@ const KEY = "gander.layout";
 
 export interface Layout {
   notesDock: Dock;
-  treeWidth: number;
   notesWidth: number;
   notesHeight: number;
 }
 
 const DEFAULTS: Layout = {
   notesDock: "right",
-  treeWidth: 264,
   notesWidth: 320,
   notesHeight: 260,
 };
@@ -29,13 +27,12 @@ const DEFAULTS: Layout = {
 export function parseLayout(value: unknown): Layout | null {
   if (
     typeof value !== "object" || value === null
-    || Object.keys(value).length !== 4
+    || !Object.keys(value).every(key => ["notesDock", "notesWidth", "notesHeight", "treeWidth"].includes(key))
     || !("notesDock" in value) || (value.notesDock !== "right" && value.notesDock !== "bottom")
-    || !("treeWidth" in value) || typeof value.treeWidth !== "number" || !Number.isFinite(value.treeWidth)
     || !("notesWidth" in value) || typeof value.notesWidth !== "number" || !Number.isFinite(value.notesWidth)
     || !("notesHeight" in value) || typeof value.notesHeight !== "number" || !Number.isFinite(value.notesHeight)
   ) return null;
-  return value as Layout;
+  return { notesDock: value.notesDock, notesWidth: value.notesWidth, notesHeight: value.notesHeight };
 }
 
 function load(): Layout {
@@ -51,14 +48,12 @@ function load(): Layout {
 const state = load();
 
 export const notesDock = ref<Dock>(state.notesDock);
-export const treeWidth = ref(state.treeWidth);
 export const notesWidth = ref(state.notesWidth);
 export const notesHeight = ref(state.notesHeight);
 
-watch([notesDock, treeWidth, notesWidth, notesHeight], () => {
+watch([notesDock, notesWidth, notesHeight], () => {
   const next: Layout = {
     notesDock: notesDock.value,
-    treeWidth: treeWidth.value,
     notesWidth: notesWidth.value,
     notesHeight: notesHeight.value,
   };

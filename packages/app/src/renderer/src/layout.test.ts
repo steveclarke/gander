@@ -4,7 +4,6 @@ import { parseLayout } from "./layout.js";
 describe("layout persistence", () => {
   const current = {
     notesDock: "right" as const,
-    treeWidth: 264,
     notesWidth: 320,
     notesHeight: 260,
   };
@@ -17,6 +16,7 @@ describe("layout persistence", () => {
 
   it("rejects invalid current values", () => {
     expect(parseLayout({ ...current, notesDock: "left" })).toBeNull();
-    expect(parseLayout({ ...current, treeWidth: Number.NaN })).toBeNull();
+    expect(parseLayout({ ...current, notesWidth: Number.NaN })).toBeNull();
+    expect(parseLayout({ ...current, treeWidth: 264 })).toEqual(current);
   });
 });

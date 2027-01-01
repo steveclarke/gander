@@ -1,5 +1,5 @@
 import { mapWorkers } from "./worker-pool.js";
-import { InboxRequestSchema, InboxResponseSchema, type InboxEntry, type InboxRequest } from "@gander/shared";
+import { InboxEntrySchema, InboxRequestSchema, InboxResponseSchema, type InboxEntry, type InboxRequest, type PutFinish } from "@gander/shared";
 import { checkoffBatches } from "./checkoff-batches.js";
 import { z } from "zod";
 import { describeNetworkError } from "./network-error.js";
@@ -15,9 +15,10 @@ export class CheckConflictError extends Error {
 }
 
 export interface ServiceClient {
-  getInbox(repositories: InboxRequest["repositories"]): Promise<InboxEntry[]>;
+  finishReview(repoId: string, prNumber: number, input: PutFinish): Promise<InboxEntry>;
+  reopenReview(repoId: string, prNumber: number, expectedReviewVersion: number): Promise<InboxEntry>;
+  getInbox(repositories: InboxRequest["repositories"], bulk?: boolean): Promise<InboxEntry[]>;
   getReview(repoId: string, prNumber: number): Promise<ReviewState>;
-  listReviews(repoId: string): Promise<ReviewState[]>;
   putFileState(repoId: string, prNumber: number, input: PutFileState): Promise<FileCheckoff>;
   supportsConditionalUncheck(): Promise<boolean>;
   uncheckChangedFile(repoId: string, prNumber: number, expected: ConditionalUncheck): Promise<FileCheckoff | null>;
@@ -84,6 +85,7 @@ async function describeFailure(res: Response, method: string, baseUrl: string, p
 export function createServiceClient(connection: Connection): ServiceClient {
   let checkedConnection: { url: string; status: ServiceStatus } | null = null;
   let recoveryGeneration = 0;
+  let pendingStatus: { url: string; result: Promise<ServiceStatus> } | null = null;
   const reviewsReadSinceRecovery = new Set<string>();
   const reviewKey = (repoId: string, prNumber: number): string => `${repoId}#${prNumber}`;
 
@@ -102,7 +104,12 @@ export function createServiceClient(connection: Connection): ServiceClient {
 
   async function serviceStatus(): Promise<ServiceStatus> {
     const { url } = connection();
-    return recordStatus(url, await checkServiceStatus(url));
+    if (pendingStatus?.url === url) return pendingStatus.result;
+    const result = checkServiceStatus(url).then(status => recordStatus(url, status)).finally(() => {
+      if (pendingStatus?.result === result) pendingStatus = null;
+    });
+    pendingStatus = { url, result };
+    return result;
   }
 
   async function ensureCompatible(baseUrl: string, method: string): Promise<Extract<ServiceStatus, { state: "connected" | "newer" }>> {
@@ -188,23 +195,46 @@ export function createServiceClient(connection: Connection): ServiceClient {
     throw new CheckConflictError(conflict.path, conflict.current);
   }
   return {
-    getInbox: async repositories => {
+    finishReview: async (repoId, prNumber, input) => {
+      const path = `${reviewPath(repoId, prNumber)}/finish`;
+      return validate(InboxEntrySchema, path, await req("PUT", path, input, {
+        // The reviewVersion precondition makes this request safe after a fresh inbox read.
+        allowBeforeRecoveryRead: true,
+      }));
+    },
+    reopenReview: async (repoId, prNumber, expectedReviewVersion) => {
+      const status = await ensureCompatible(connection().url, "DELETE");
+      if (Number(status.serviceVersion.match(/^0\.11\.(\d+)/)?.[1]) < 4 || !/^0\.11\./.test(status.serviceVersion)) {
+        throw new Error("This review server does not support Reopen. Update it to 0.11.4 or later.");
+      }
+      const path = `${reviewPath(repoId, prNumber)}/finish?expectedReviewVersion=${expectedReviewVersion}`;
+      return validate(InboxEntrySchema, path, await req("DELETE", path, undefined, { allowBeforeRecoveryRead: true }));
+    },
+    getInbox: async (repositories, bulk = false) => {
       const path = "/api/inbox";
       const request = InboxRequestSchema.parse({ repositories });
       const status = await ensureCompatible(connection().url, "GET");
       if (Number(status.serviceVersion.match(/^0\.11\.(\d+)/)?.[1]) >= 3) {
         return validate(InboxResponseSchema, path, await req("POST", path, request, { readOnly: true })).entries;
       }
-      const reviews = await mapWorkers(request.repositories, 4, async ({ repoId }) => {
+      // A single PR can have thousands of unrelated historical checkoffs in its
+      // repository. Only use the bulk route for a group large enough to save RTTs.
+      const bulkRepos = new Set(bulk ? request.repositories.filter(repo => repo.prNumbers.length >= 16).map(repo => repo.repoId) : []);
+      const reviews = await mapWorkers(request.repositories.filter(repo => bulkRepos.has(repo.repoId)), 2, async ({ repoId, prNumbers }) => {
         const path = `/api/reviews/${enc(repoId)}`;
-        return validate(ReviewStateSchema.array(), path, await req("GET", path));
+        const wanted = new Set(prNumbers);
+        return validate(ReviewStateSchema.array(), path, await req("GET", path)).filter(review => wanted.has(review.prNumber));
       });
       const byKey = new Map(reviews.flat().map(review => [reviewKey(review.repoId, review.prNumber), review.files]));
       return mapWorkers(request.repositories.flatMap(({ repoId, prNumbers }) => prNumbers.map(prNumber => ({ repoId, prNumber }))), 4, async key => {
         const path = `${reviewPath(key.repoId, key.prNumber)}/notes`;
-        const notes = validate(NoteSchema.array(), path, await req("GET", path));
+        const [files, notes] = await Promise.all([
+          bulkRepos.has(key.repoId) ? Promise.resolve(byKey.get(reviewKey(key.repoId, key.prNumber)) ?? []) :
+            req("GET", reviewPath(key.repoId, key.prNumber)).then(data => validate(ReviewStateSchema, reviewPath(key.repoId, key.prNumber), data).files),
+          req("GET", path).then(data => validate(NoteSchema.array(), path, data)),
+        ]);
         return {
-          ...key, files: byKey.get(reviewKey(key.repoId, key.prNumber)) ?? [], reviewVersion: 0,
+          ...key, files, reviewVersion: 0,
           handoffState: { revision: 0, handoff: null }, finish: null,
           addressedNoteIds: notes.filter(note => note.state === "addressed").map(note => note.id),
           inProgressNoteIds: notes.filter(note => note.state === "in_progress" && note.inProgressNote === null).map(note => note.id),
@@ -219,10 +249,6 @@ export function createServiceClient(connection: Connection): ServiceClient {
       const review = validate(ReviewStateSchema, path, await req("GET", path));
       if (generation === recoveryGeneration) reviewsReadSinceRecovery.add(reviewKey(repoId, prNumber));
       return review;
-    },
-    listReviews: async (repoId) => {
-      const path = `/api/reviews/${enc(repoId)}`;
-      return validate(ReviewStateSchema.array(), path, await req("GET", path));
     },
     putFileState: async (repoId, prNumber, input) => {
       const path = `${reviewPath(repoId, prNumber)}/files`;

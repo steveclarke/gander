@@ -9,12 +9,12 @@ export class ReviewDriver {
   }
 
   pullRequest(title: string): Locator {
-    return this.page.getByRole("option").filter({ hasText: title });
+    return this.page.locator(".pull-row").filter({ hasText: title });
   }
 
   file(path: string): Locator {
     const name = path.split("/").at(-1) ?? path;
-    return this.page.locator(".tnode").filter({
+    return this.page.locator(".review-view .tnode").filter({
       has: this.page.locator(`.fname:text-is("${name.replaceAll('"', '\\"')}")`),
     });
   }
@@ -22,7 +22,9 @@ export class ReviewDriver {
   async open(title: string): Promise<void> {
     await this.workbench.openPullRequests();
     await this.pullRequest(title).click();
-    await expect(this.page.locator(".context-toolbar").filter({ hasText: title })).toBeVisible();
+    await expect(this.page.locator(".top-bar .command")).toContainText(title);
+    await expect(this.page.locator(".review-view .tnode").first()).toBeVisible();
+    await expect(this.page.getByText("Checking commits…")).toHaveCount(0);
   }
 
   async selectFile(path: string): Promise<void> {
@@ -30,17 +32,19 @@ export class ReviewDriver {
   }
 
   async checkFile(path: string): Promise<void> {
+    if (!await this.page.locator(".review-view").isVisible()) await this.page.locator('.rail-action[data-view="review"]').click();
     const checkbox = this.file(path).getByRole("checkbox");
     await checkbox.click();
     await expect(checkbox).toHaveAttribute("aria-checked", "true");
   }
 
   async fetchOrigin(): Promise<void> {
-    await this.page.getByRole("button", { name: "Fetch origin" }).click();
+    if (await this.page.locator(".pulls-view").isVisible()) await this.page.getByRole("button", { name: "Refresh" }).click();
+    else await this.page.getByRole("button", { name: "Fetch origin" }).click();
   }
 
   async addNote(text: string): Promise<void> {
-    await this.page.getByRole("button", { name: "Add note (N)" }).click();
+    await this.page.locator(".filehead").getByRole("button", { name: "Add note (N)" }).click();
     await expect(this.page.getByRole("complementary", { name: "Notes" })).toBeVisible();
     const input = this.page.getByPlaceholder("What needs answering or changing here?");
     await input.fill(text);
@@ -55,6 +59,7 @@ export class ReviewDriver {
   }
 
   async expectProgress(done: number, total: number): Promise<void> {
-    await expect(this.page.locator(".context-toolbar .progress")).toHaveText(`${done}/${total} reviewed`);
+    const progress = this.page.locator(".finish-bar .count");
+    await expect(progress).toContainText(done === total ? new RegExp(`${done}/${total} files reviewed|Review finished`) : `${done}/${total} files reviewed`);
   }
 }

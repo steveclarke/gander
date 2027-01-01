@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
+import { createE2eTiming } from "./e2e-timing.js";
 import { createGanderApi, initialWindowStateFromArguments } from "./api.js";
 
 contextBridge.exposeInMainWorld("gander", createGanderApi(
@@ -10,3 +11,8 @@ contextBridge.exposeInMainWorld("gander", createGanderApi(
   },
   initialWindowStateFromArguments(process.argv),
 ));
+
+if (process.env.GANDER_E2E_TIMING) {
+  const startedAt = Number(process.argv.find(arg => arg.startsWith("--gander-e2e-process-start="))?.split("=")[1]);
+  if (Number.isFinite(startedAt)) contextBridge.exposeInMainWorld("ganderE2eTiming", createE2eTiming(startedAt, process.env.GANDER_E2E_TIMING === "speed"));
+}

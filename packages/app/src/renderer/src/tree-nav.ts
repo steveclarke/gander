@@ -11,6 +11,15 @@ import { buildTree, type TreeNode } from "./tree.js";
  * so one flat set is unambiguous.
  */
 export const collapsedDirs = reactive(new Set<string>());
+/** Folders folded in Current Diff, which can be on screen beside the review. */
+export const collapsedLocalDirs = reactive(new Set<string>());
+const foldedByReview = new Map<string, string[]>();
+/** Leaving a review keeps its folded folders for when it comes back. */
+export function swapFolded(from: string | undefined, to: string): void {
+  if (from) foldedByReview.set(from, [...collapsedDirs]);
+  collapsedDirs.clear();
+  for (const path of foldedByReview.get(to) ?? []) collapsedDirs.add(path);
+}
 
 /** Whether the review tree omits files the reviewer has already checked. */
 export const remainingOnly = shallowRef(false);
@@ -27,13 +36,16 @@ export function toggleCollapsed(path: string): void {
   else collapsedDirs.add(path);
 }
 
+/** Opens every folder a file is in. */
+export function unfoldTo(path: string): void {
+  const parts = path.split("/");
+  for (let index = 1; index < parts.length; index += 1) collapsedDirs.delete(parts.slice(0, index).join("/"));
+}
+
 /** Makes a file opened outside the tree visible and puts the keyboard cursor on it. */
 export function revealReviewFile(path: string): void {
   remainingOnly.value = false;
-  const parts = path.split("/");
-  for (let index = 1; index < parts.length; index += 1) {
-    collapsedDirs.delete(parts.slice(0, index).join("/"));
-  }
+  unfoldTo(path);
   cursor.value = path;
 }
 
@@ -156,17 +168,17 @@ export function filesAt(files: ChangedFile[], path: string | null): ChangedFile[
 }
 
 /**
- * The nearest row in `delta`'s direction holding unmarked work. Wraps once, so a pass that
- * started in the middle still reaches what it skipped past; that backward jump is the
- * point, since it shows the hole the reviewer left.
+ * The nearest unmarked file in `delta`'s direction, inside a folded folder too. Never a
+ * folder: the next press marks what this lands on, and that has to be the file on screen.
+ * Wraps once, so a pass that started in the middle still reaches what it skipped past; that
+ * backward jump is the point, since it shows the hole the reviewer left.
  */
 export function nextUnmarked(files: ChangedFile[], from: string | null, delta: 1 | -1 = 1): string | null {
-  const drawn = delta === 1 ? rows(files) : [...rows(files)].reverse();
-  const start = drawn.findIndex((node) => pathOf(node) === from);
-  const rotated = start === -1 ? drawn : [...drawn.slice(start + 1), ...drawn.slice(0, start + 1)];
-  const hit = rotated.find((node) => {
-    const under = filesAt(files, pathOf(node));
-    return under.some((file) => "checked" in file && !file.checked);
-  });
+  const walk = (nodes: TreeNode[]): TreeNode[] => nodes.flatMap((node) => node.type === "dir" ? [node, ...walk(node.children)] : [node]);
+  const all = walk(buildTree(files));
+  if (delta === -1) all.reverse();
+  const start = all.findIndex((node) => pathOf(node) === from);
+  const rotated = start === -1 ? all : [...all.slice(start + 1), ...all.slice(0, start + 1)];
+  const hit = rotated.find((node) => node.type === "file" && "checked" in node.file && !node.file.checked);
   return hit === undefined ? null : pathOf(hit);
 }

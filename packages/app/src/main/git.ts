@@ -1,3 +1,4 @@
+import { finishTrace } from "./finish-trace.js";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync } from "node:fs";
@@ -143,6 +144,12 @@ async function git(cwd: string, args: string[], timeoutMs = DEFAULT_TIMEOUT_MS):
 }
 
 async function gitBuffer(cwd: string, args: string[], timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Buffer> {
+  const remote = ["ls-remote", "fetch", "clone"].includes(args[0] ?? "");
+  if (remote) {
+    finishTrace(`git.${args[0]}.start`, cwd);
+    const delay = process.env.GANDER_E2E === "1" ? Number(process.env.GANDER_E2E_GIT_REMOTE_DELAY_MS) : 0;
+    if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+  }
   try {
     const { stdout } = await run(requireGit(), ["-C", cwd, ...args], {
       maxBuffer: 64 * 1024 * 1024,
@@ -154,6 +161,8 @@ async function gitBuffer(cwd: string, args: string[], timeoutMs = DEFAULT_TIMEOU
     return stdout;
   } catch (err) {
     throw describeGitError(args, err, timeoutMs);
+  } finally {
+    if (remote) finishTrace(`git.${args[0]}.end`, cwd);
   }
 }
 
@@ -445,7 +454,7 @@ export function createGitEngine(clonesRoot: string): GitEngine {
     },
 
     async listWorktrees(repoDir) {
-      return parseWorktrees(await git(repoDir, ["worktree", "list", "--porcelain", "-z"]));
+      return parseWorktrees(await git(repoDir, ["worktree", "list", "--porcelain", "-z"])).filter(worktree => existsSync(worktree.path));
     },
 
     async localView(worktreeDir) {

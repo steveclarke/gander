@@ -19,7 +19,7 @@ const props = withDefaults(defineProps<{
   depth?: number;
 }>(), { parent: "", depth: 0 });
 
-const emit = defineEmits<{ scroll: [] }>();
+const emit = defineEmits<{ scroll: []; select: [path: string] }>();
 const expanded = reactive(new Set<string>());
 const loading = reactive(new Set<string>());
 const children = computed(() => props.entries
@@ -60,7 +60,7 @@ async function toggleDirectory(path: string): Promise<void> {
         v-if="entry.kind === 'directory'"
         class="tnode isdir"
         type="button"
-        :style="{ paddingLeft: `${10 + depth * 16}px` }"
+        :style="{ paddingLeft: `${8 + depth * 12}px` }"
         :aria-expanded="expanded.has(entry.path)"
         :aria-busy="loading.has(entry.path) || undefined"
         @click="toggleDirectory(entry.path)"
@@ -86,14 +86,15 @@ async function toggleDirectory(path: string): Promise<void> {
         :parent="entry.path"
         :depth="depth + 1"
         @scroll="emit('scroll')"
+        @select="emit('select', $event)"
       />
       <button
         v-if="entry.kind === 'file'"
         class="tnode"
         :class="{ sel: entry.path === store.selectedPath }"
         type="button"
-        :style="{ paddingLeft: `${10 + depth * 16}px` }"
-        @click="store.select(entry.path)"
+        :style="{ paddingLeft: `${8 + depth * 12}px` }"
+        @click="emit('select', entry.path)"
       >
         <span class="hierarchy-slot" aria-hidden="true" />
         <span class="review-slot" aria-hidden="true" />

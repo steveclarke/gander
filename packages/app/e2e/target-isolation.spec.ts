@@ -18,14 +18,13 @@ test("does not let a stale repository load replace the newer target", async ({ w
   const workbench = new WorkbenchDriver(app.page);
 
   try {
-    await expect.poll(() => world.github.requestsFor(first.repoId)).toBe(1);
+    await expect.poll(() => world.github.requestsFor(first.repoId)).toBeGreaterThanOrEqual(1);
     await workbench.selectRepository(second.repoId);
-    await expect(app.page.locator(".context-title strong")).toHaveText("chosen-repository");
+    await expect(app.page.locator('.local-view[aria-label="Explorer"] .project strong')).toHaveText("chosen-repository");
 
     releaseFirst();
     await expect.poll(() => firstFinished).toBe(true);
-    await expect(app.page.locator('button[aria-controls="target-picker"]')).toContainText("chosen-repository");
-    await expect(app.page.locator(".context-title strong")).toHaveText("chosen-repository");
+    await expect(app.page.locator('.local-view[aria-label="Explorer"] .project')).toContainText("chosen-repository");
   } finally {
     releaseFirst();
   }

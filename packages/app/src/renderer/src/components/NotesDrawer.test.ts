@@ -198,7 +198,7 @@ describe("NotesDrawer", () => {
     expect(note.find("button[aria-label='Delete note 1']").exists()).toBe(true);
   });
 
-  it("separates active work from notes waiting on the reviewer", () => {
+  it("separates active work from questions in the note, group and copied text", async () => {
     const inProgress = {
       ...notes[0]!,
       id: 3,
@@ -217,9 +217,14 @@ describe("NotesDrawer", () => {
 
     expect(wrapper.findAll(".group-heading").map((heading) => heading.text())).toEqual([
       "In progress 1",
-      "Waiting on you 1",
+      "Question 1",
     ]);
-    expect(wrapper.get("[data-note-id='4'] [aria-label='Waiting on reviewer']").text()).toContain("Choose whether this should retry.");
+    expect(wrapper.get("[data-note-id='4'] [aria-label='Question']").text()).toContain("Choose whether this should retry.");
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    await wrapper.get("button[aria-label='Copy note 4']").trigger("click");
+    await flushPromises();
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining("Question: Choose whether this should retry."));
   });
 
   it("filters note groups by lifecycle status while keeping both in-progress groups", async () => {
@@ -255,7 +260,7 @@ describe("NotesDrawer", () => {
     expect(wrapper.findAll("[data-note-id]").map((note) => note.attributes("data-note-id"))).toEqual(["3", "4"]);
     expect(wrapper.findAll(".group-heading").map((heading) => heading.text())).toEqual([
       "In progress 1",
-      "Waiting on you 1",
+      "Question 1",
     ]);
 
     await filter.setValue("resolved");
@@ -267,7 +272,7 @@ describe("NotesDrawer", () => {
     const wrapper = mount(NotesDrawer, { props: { store: store(notes), dock: "right" } });
     await wrapper.get("select[aria-label='Filter notes by status']").setValue("resolved");
 
-    expect(wrapper.get(".filtered-empty").text()).toContain("No notes have this status.");
+    expect(wrapper.get(".filtered-empty").text()).toContain("No matching notes");
     await wrapper.get(".filtered-empty button").trigger("click");
     expect((wrapper.get("select[aria-label='Filter notes by status']").element as HTMLSelectElement).value).toBe("all");
     expect(wrapper.findAll("[data-note-id]")).toHaveLength(2);
@@ -315,11 +320,12 @@ describe("NotesDrawer", () => {
     collapsedDirs.add("src");
 
     await open.get("button[data-note-location]").trigger("click");
-    expect(select).toHaveBeenCalledWith("src/a-very-long-file-name.ts");
-    expect(cursor.value).toBe("src/a-very-long-file-name.ts");
-    expect(remainingOnly.value).toBe(false);
-    expect(collapsedDirs.has("src")).toBe(false);
-    expect(pendingReveal.value).toBe(37);
+    expect(wrapper.emitted("navigate")).toEqual([[{ path: "src/a-very-long-file-name.ts", line: 37 }]]);
+    expect(select).not.toHaveBeenCalled();
+    expect(cursor.value).toBeNull();
+    expect(remainingOnly.value).toBe(true);
+    expect(collapsedDirs.has("src")).toBe(true);
+    expect(pendingReveal.value).toBeNull();
 
     await open.get("button[aria-label='Delete note 1']").trigger("click");
     // The click opens the confirmation; nothing is deleted until it is answered.

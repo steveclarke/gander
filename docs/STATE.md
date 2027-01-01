@@ -87,18 +87,20 @@ development.
 ## Local viewer
 
 Gander's primary entry point is a local checkout selected with the native folder
-picker. The target switcher remembers it and discovers its linked worktrees with
-`git worktree list`. Repository/worktree selection is stable context above the
-workspace; the activity bar switches among Explorer, Current Diff, and Pull Requests
-without changing what those modes mean.
+picker. Explorer remembers the checkout and discovers its linked worktrees with
+`git worktree list`. The activity rail opens Pull Requests, Review Files, Explorer,
+and Current Diff. Each panel can move to either side and remembers its placement.
 
-On a normal launch, Pull Requests is selected and the initial repository's pull request
-list loads. This also applies after closing the app from another view. An explicit
-command-line target still opens the requested review or local checkout.
+On a normal launch, Pull Requests lists open pull requests across registered repositories,
+or the last open review returns to its file and reading position. Choosing a pull request
+replaces the list with Review Files. The top bar identifies the review and shows the number
+of open requests. The list is ordered by creation time, newest first, and shows factual review labels and file progress. Q returns to the list with its filter and scroll position;
+Back and Forward return to previously opened reviews. Finish records the review and returns to the list with the following row focused. Reopen reverses Finish on service 0.11.4 and later patches.
+An explicit command-line target still opens the requested review.
 
 Every registered repository has a local checkout. Gander derives its repository ID and
 remote URL from Git; URL-only registration and command-line auto-registration are not
-supported. If the checkout moves, the target switcher can locate a replacement checkout
+supported. If the checkout moves, the Explorer project menu can locate a replacement checkout
 for the same origin or remove the registration without touching files on disk.
 
 A selected worktree has two peer views. Explorer shows the complete filesystem tree,

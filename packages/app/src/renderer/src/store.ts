@@ -1,26 +1,16 @@
+import type { FinishInboxRequest, InboxKey, InboxPreview } from "../../inbox.js";
 import type { NoteTarget } from "./selection.js";
 import { reactive, ref } from "vue";
 import { isUnreachableReason } from "@gander/shared";
-import { isReviewConnectionError, STALE_SERVICE_DATA_WRITE_ERROR, UNSAVED_CHANGE } from "../../service-errors.js";
-import type { ChangedFile, LocalFile, LocalFileEntry, LocalView, LocalWorktree, NoteState, OpenTarget, PrListItem, PrView, RepoEntry } from "@gander/shared";
+import { isReviewConnectionError, OUTDATED_TERMINAL_DIFF, STALE_SERVICE_DATA_WRITE_ERROR, UNSAVED_CHANGE } from "../../service-errors.js";
+import type { ChangedFile, LocalFile, LocalFileEntry, LocalView, LocalWorktree, NoteState, OpenTarget, PrFile, PrSummary, PrView } from "@gander/shared";
 import type { GanderApi } from "./api.js";
 import type { GithubViewedSyncStatus, ImagePreview, ServiceStatus } from "../../api.js";
 import { parentDirectory } from "./paths.js";
+import { lastPath } from "./resume.js";
+import { buildTree, type TreeNode } from "./tree.js";
 
 export interface Store {
-  repos: RepoEntry[];
-  prs: PrListItem[];
-  prsLoading: boolean;
-  /** Changes when either the repository or its review server changes. */
-  prsSourceGeneration: number;
-  /**
-   * Why the latest pull request list request failed, even when the previous list is retained.
-   *
-   * An empty list is otherwise ambiguous: a repository with nothing open and a repository
-   * GitHub would not answer for look identical, and the sidebar states the first as fact.
-   */
-  prsError: string | null;
-  worktrees: LocalWorktree[];
   currentRepoId: string | null;
   /** Repository the workbench modes operate on, independent of whichever view is loaded. */
   targetRepoId: string | null;
@@ -29,6 +19,8 @@ export interface Store {
   /** Pull request the Pull Requests mode returns to after visiting a local worktree. */
   selectedPrNumber: number | null;
   openingPrNumber: number | null;
+  /** Immediate, non-authoritative navigation target while live verification runs. */
+  inboxPreview: { key: InboxKey; pr: PrSummary } | null;
   view: PrView | null;
   localView: LocalView | null;
   selectedPath: string | null;
@@ -46,7 +38,10 @@ export interface Store {
   lastFetchAt: string | null;
   /** True while a long-running main-process action is in flight. Not for setChecked/setCheckedMany — those are near-instant and shouldn't flicker a "busy" indicator. */
   busy: boolean;
-  loadRepos(): Promise<void>;
+  writingReview: boolean;
+  finishInbox(request: FinishInboxRequest): Promise<boolean>;
+  /** Takes back the finish on the open review. Its ticks and notes stay as they are. */
+  reopenReview(expectedReviewVersion: number): Promise<void>;
   loadGithubViewedSync(): Promise<void>;
   /** Send the failed GitHub Viewed marks again. */
   retryGithubViewedSync(): Promise<void>;
@@ -62,22 +57,15 @@ export interface Store {
   openTarget(target: OpenTarget): Promise<void>;
   selectRepo(repoId: string): Promise<void>;
   openPr(prNumber: number): Promise<void>;
+  openInbox(key: InboxKey, summary?: PrSummary): Promise<void>;
+  leaveReview(): void;
   openLocal(path: string): Promise<void>;
   loadLocalDirectory(directory: string): Promise<void>;
   showLocalSurface(surface: "explorer" | "changes"): void;
-  refresh(): Promise<void>;
+  refresh(canApply?: (view: PrView) => boolean): Promise<void>;
   reloadReviewServer(): Promise<void>;
   /** The reviewer pressing Fetch origin: same work as refresh, but it clears a stale error. */
   fetchNow(): Promise<void>;
-  /**
-   * Re-asks GitHub which pull requests are open on the target repository.
-   *
-   * The list arrives once, when a repository becomes the target. A pull request opened
-   * after that — in a browser, by an agent, by `gh pr create` — never appears, and there is
-   * nothing in the workbench to ask again with, so the reviewer is left with a list that
-   * quietly disagrees with GitHub.
-   */
-  refreshPrs(): Promise<void>;
   setChecked(path: string, checked: boolean): Promise<void>;
   setCheckedMany(paths: string[], checked: boolean): Promise<void>;
   reviewedSnapshot(path: string): Promise<string | null>;
@@ -96,7 +84,7 @@ export interface Store {
  * The message without Electron's plumbing in front of it.
  *
  * An error thrown in the main process arrives wrapped: "Error invoking remote method
- * 'gander:listPrs': Error: ...". That tells the reviewer which IPC channel failed, in a
+ * 'gander:openLocal': Error: ...". That tells the reviewer which IPC channel failed, in a
  * banner whose only job is to say what went wrong.
  */
 export function readable(message: string): string {
@@ -105,13 +93,22 @@ export function readable(message: string): string {
     .replace(/^(?:Error|TypeError):\s*/, "");
 }
 
+/** The file to land on: the one asked for, else the first unread one as the tree draws them. */
+function landOn(files: PrFile[], wanted: string | null | undefined): string | null {
+  if (wanted && files.some(file => file.path === wanted)) return wanted;
+  const walk = (nodes: TreeNode[]): string[] => nodes.flatMap(node => node.type === "file" ? [node.file.path] : walk(node.children));
+  const drawn = walk(buildTree(files));
+  const unread = new Set(files.filter(file => !file.checked).map(file => file.path));
+  return drawn.find(path => unread.has(path)) ?? drawn[0] ?? null;
+}
+
 export function createStore(api: GanderApi): Store {
   let localFileRequest = 0;
   let localContextGeneration = 0;
   let checkoffGeneration = 0;
-  let targetContextRequest = 0;
   let serviceStatusRequest = 0;
   const busyActions = ref(0);
+  const reviewWrites = ref(0);
   let explorerMutation = Promise.resolve();
 
   // The queue republishes its status whenever it does anything, so the same failure
@@ -130,29 +127,13 @@ export function createStore(api: GanderApi): Store {
     if (previousMessage !== null && store.error === previousMessage) store.error = null;
   }
 
-  function syncCurrentProgress(): void {
-    if (!store.view || store.currentRepoId !== store.targetRepoId) return;
-    const item = store.prs.find((pr) => pr.number === store.view?.pr.number);
-    if (!item) return;
-    const done = store.view.files.filter((file) => file.checked).length;
-    // Once progress exists, an explicit un-check remains progress: the retained
-    // snapshot means this review has begun even when its current count returns to zero.
-    if (item.reviewProgress !== null || done > 0 || store.view.files.some((file) => file.changedSince)) {
-      item.reviewProgress = { done, total: store.view.files.length };
-    }
-  }
   const store: Store = reactive({
-    repos: [],
-    prs: [],
-    prsLoading: false,
-    prsSourceGeneration: 0,
-    prsError: null,
-    worktrees: [],
     currentRepoId: null,
     targetRepoId: null,
     targetWorktreePath: null,
     selectedPrNumber: null,
     openingPrNumber: null,
+    inboxPreview: null,
     view: null,
     localView: null,
     selectedPath: null,
@@ -164,13 +145,9 @@ export function createStore(api: GanderApi): Store {
     serviceStatus: { state: "unreachable", reason: "Checking the Gander service…" },
     githubViewedSync: { pending: 0, failed: 0, message: null },
     lastFetchAt: null,
+    get writingReview() { return reviewWrites.value > 0; },
     get busy() { return busyActions.value > 0 || this.openingPrNumber !== null; },
 
-    async loadRepos() {
-      await guard(async () => {
-        store.repos = await api.listRepos();
-      });
-    },
     async loadGithubViewedSync() {
       applyGithubViewedSync(await api.githubViewedSyncStatus());
     },
@@ -209,7 +186,7 @@ export function createStore(api: GanderApi): Store {
       // A repository can be removed from the config, or a pull request merged and its
       // refs gone, between one launch and the next. Neither is an error worth a banner
       // on startup — the app just opens on the empty state instead.
-      if (!store.repos.some((r) => r.repoId === last.repoId)) return;
+      if (!(await api.listRepos()).some((r) => r.repoId === last.repoId)) return;
       await store.selectRepo(last.repoId);
       if (store.error) { store.error = null; return; }
       await store.openPr(last.prNumber);
@@ -221,7 +198,6 @@ export function createStore(api: GanderApi): Store {
         const entry = await api.chooseLocalRepo(expectedRepoId);
         if (!entry) return;
         chosen = true;
-        store.repos = await api.listRepos();
         await activateRepo(entry.repoId);
         store.selectedPrNumber = null;
       })));
@@ -235,19 +211,12 @@ export function createStore(api: GanderApi): Store {
           store.targetRepoId = null;
           store.targetWorktreePath = null;
           store.selectedPrNumber = null;
-          clearPrSource(false);
-          store.worktrees = [];
         }
-        store.repos = await api.listRepos();
       })));
     },
     async openTarget(target: OpenTarget) {
       await userAction(() => withBusy(() => guard(async () => {
-        // bin/gander can register a repository as it opens one, which happens in the main
-        // process after this list was last read. Re-read before refusing, or the first
-        // open of a checkout the app has not seen always fails.
-        if (!store.repos.some((r) => r.repoId === target.repoId)) store.repos = await api.listRepos();
-        if (!store.repos.some((r) => r.repoId === target.repoId)) {
+        if (!(await api.listRepos()).some((r) => r.repoId === target.repoId)) {
           throw new Error(`${target.repoId} is not registered. Open one of its checkout folders first.`);
         }
         // The bodies of selectRepo and openPr, called without their busy wrappers: nesting
@@ -263,6 +232,99 @@ export function createStore(api: GanderApi): Store {
     },
     async selectRepo(repoId: string) {
       await userAction(() => withBusy(() => guard(() => activateRepo(repoId))));
+    },
+    leaveReview() {
+      localContextGeneration++;
+      store.openingPrNumber = null;
+      store.view = null;
+      store.inboxPreview = null;
+      store.selectedPrNumber = null;
+      store.selectedPath = null;
+    },
+    async openInbox(key, summary) {
+      if (summary) {
+        await userAction(() => guard(async () => {
+          const generation = ++localContextGeneration;
+          const sameReview = store.currentRepoId === key.repoId && store.view?.pr.number === key.prNumber;
+          const previousPath = sameReview ? store.selectedPath : lastPath(key);
+          if (store.targetRepoId !== key.repoId) store.targetWorktreePath = null;
+          store.inboxPreview = { key, pr: summary };
+          store.currentRepoId = key.repoId;
+          store.targetRepoId = key.repoId;
+          store.selectedPrNumber = key.prNumber;
+          store.openingPrNumber = key.prNumber;
+          store.localView = null;
+          if (sameReview && store.view) store.view = { ...store.view, serviceStateFresh: false };
+          else { store.view = null; store.selectedPath = null; }
+          // Start the saved and authoritative reads together. Only the latter can
+          // unlock writes, and an older click must never replace the current one.
+          let preparedArrived = false;
+          void api.cachedPr(key.repoId, key.prNumber).then(cached => {
+            if (!cached || preparedArrived || generation !== localContextGeneration || store.openingPrNumber === null) return;
+            if ((window as unknown as { ganderTraceFinish?: boolean }).ganderTraceFinish) console.log("FINISH_TRACE", JSON.stringify({ at: Date.now(), stage: "renderer.cached", key }));
+            store.view = { ...cached, serviceStateFresh: false };
+            store.selectedPath = landOn(cached.files, previousPath);
+          }, () => { /* The verified read reports failures. */ });
+          try {
+            const unsubscribe = watchInboxPreview(generation, () => { preparedArrived = true; });
+            let view: PrView;
+            try { view = await api.openInboxPr(key, undefined, generation); }
+            finally { unsubscribe(); }
+            if (generation !== localContextGeneration) return;
+            const selected = store.selectedPath ?? previousPath;
+            announceCheckedView(key, view);
+            applyInboxView(key, view, selected);
+          } catch (error) {
+            if (generation === localContextGeneration) throw error;
+          } finally {
+            if (generation === localContextGeneration) store.openingPrNumber = null;
+          }
+        }));
+        return;
+      }
+      await withBusy(() => guard(async () => {
+        const generation = ++localContextGeneration;
+        store.inboxPreview = null;
+        store.openingPrNumber = null;
+        const unsubscribe = watchInboxPreview(generation);
+        try {
+          const view = await api.openInboxPr(key, undefined, generation);
+          if (generation !== localContextGeneration) return;
+          announceCheckedView(key, view);
+          applyInboxView(key, view, lastPath(key));
+        } finally {
+          unsubscribe();
+          if (generation === localContextGeneration) store.openingPrNumber = null;
+        }
+      }));
+    },
+    async finishInbox(request) {
+      if (store.openingPrNumber !== null || store.view?.serviceStateFresh === false || store.writingReview) return false;
+      let finished = false;
+      await withBusy(() => guard(async () => {
+        const generation = ++localContextGeneration;
+        const previous = store.view!;
+        store.openingPrNumber = request.key.prNumber;
+        try {
+          await api.finishInbox(request);
+          finished = generation === localContextGeneration;
+        } catch (error) {
+          // A refused write returns the reader only if they have not since navigated.
+          if (generation === localContextGeneration) {
+            localContextGeneration++;
+            applyInboxView(request.key, previous, store.selectedPath);
+            store.openingPrNumber = null;
+            throw new Error(`Could not finish ${request.key.repoId}#${request.key.prNumber}: ${readable((error as Error).message)}`);
+          }
+          store.error = `Could not finish ${request.key.repoId}#${request.key.prNumber}: ${readable((error as Error).message)}`;
+        } finally {
+          if (generation === localContextGeneration) store.openingPrNumber = null;
+        }
+      }));
+      return finished;
+    },
+    async reopenReview(expectedReviewVersion) {
+      await guard(async () => { await writeReview((context) => api.reopenInbox({ repoId: context.repoId, prNumber: context.prNumber }, context.reviewSessionId!, expectedReviewVersion)); });
     },
     async openPr(prNumber: number) {
       await guard(async () => {
@@ -327,28 +389,17 @@ export function createStore(api: GanderApi): Store {
       const repoId = store.currentRepoId;
       const prNumber = store.view?.pr.number;
       const generation = ++localContextGeneration;
-      const targetRepoId = store.targetRepoId;
-      clearPrSource(targetRepoId !== null);
       serviceStatusRequest++;
       store.openingPrNumber = null;
       store.view = null;
+      store.inboxPreview = null;
       store.selectedPrNumber = null;
       if (!store.localView) store.selectedPath = null;
       await withBusy(() => guard(async () => {
-        // Reopening a review and loading the repository list are independent. A failed
-        // reopen must still leave the new source's list with its own result or error.
-        const results = await Promise.allSettled([
-          repoId && prNumber !== undefined ? applyOpenedPr(repoId, prNumber, generation) : Promise.resolve(),
-          targetRepoId ? loadContexts(targetRepoId) : Promise.resolve(),
-        ]);
-        if (generation !== localContextGeneration) return;
-        const errors = results
-          .filter((result): result is PromiseRejectedResult => result.status === "rejected")
-          .map((result) => (result.reason as Error).message);
-        if (errors.length) throw new Error(errors.join("\n"));
+        if (repoId && prNumber !== undefined) await applyOpenedPr(repoId, prNumber, generation);
       }));
     },
-    async refresh() {
+    async refresh(canApply: (view: PrView) => boolean = () => true) {
       await withBusy(() => guard(async () => {
         if (store.openingPrNumber !== null) return;
         if (store.localView) {
@@ -373,8 +424,9 @@ export function createStore(api: GanderApi): Store {
           const generation = checkoffGeneration;
           const view = await currentReview((context) => api.refreshPr(context.repoId, context.prNumber, context.reviewSessionId));
           if (!view || generation !== checkoffGeneration) return;
+          if (!canApply(view)) { await store.checkService(); return; }
           store.view = view;
-          syncCurrentProgress();
+          if (view.serviceStateFresh !== false) store.inboxPreview = null;
           if (view.serviceStateFresh !== false && previousError !== null
             && store.error === previousError && isReviewConnectionError(previousError)) {
             store.error = null;
@@ -387,13 +439,6 @@ export function createStore(api: GanderApi): Store {
     async fetchNow() {
       await userAction(() => store.refresh());
     },
-    async refreshPrs() {
-      const repoId = store.targetRepoId;
-      if (repoId === null) return;
-      // Deliberately quiet: no busy flag and no error reset, because this also runs when the
-      // window regains focus, where a spinner and a cleared error would arrive unasked for.
-      await guard(() => loadContexts(repoId));
-    },
     async setChecked(path: string, checked: boolean) {
       await guard(async () => {
         const result = await writeReview((context) => api.setChecked(context.repoId, context.prNumber, path, checked, context.reviewSessionId, displayedFiles([path])));
@@ -402,7 +447,6 @@ export function createStore(api: GanderApi): Store {
         store.view = result.view;
         if (result.checkoffError) store.error = result.checkoffError;
         else if (result.githubError !== null) store.error = result.githubError;
-        syncCurrentProgress();
       });
     },
     async setCheckedMany(paths: string[], checked: boolean) {
@@ -413,17 +457,26 @@ export function createStore(api: GanderApi): Store {
         store.view = result.view;
         if (result.checkoffError) store.error = result.checkoffError;
         else if (result.githubError !== null) store.error = result.githubError;
-        syncCurrentProgress();
       });
     },
     async reviewedSnapshot(path: string) {
       if (!store.currentRepoId || !store.view) return null;
-      return (await currentReview((context) => api.reviewedSnapshot(context.repoId, context.prNumber, path, context.reviewSessionId))) ?? null;
+      const checkoff = store.view.files.find(file => file.path === path)?.checkoff;
+      if (!checkoff) throw new Error("The saved snapshot does not match the displayed review. Refresh the review before comparing it.");
+      const displayed = { ...checkoff };
+      const snapshot = await currentReview((context) => api.reviewedSnapshot(context.repoId, context.prNumber, path, context.reviewSessionId, displayed));
+      if (snapshot === undefined) throw new Error("The review changed while the saved snapshot was loading. Refresh the review before comparing it.");
+      return snapshot;
     },
     async imagePreview(path: string) {
       if (store.localView) return api.localImagePreview(path);
       if (!store.currentRepoId || !store.view) return null;
-      return (await currentReview((context) => api.imagePreview(context.repoId, context.prNumber, path, context.reviewSessionId))) ?? null;
+      const file = store.view.files.find(file => file.path === path);
+      if (!file) return null;
+      const displayed = { baseHash: file.baseHash, headHash: file.headHash };
+      const preview = await currentReview((context) => api.imagePreview(context.repoId, context.prNumber, path, context.reviewSessionId, displayed));
+      if (preview === undefined) throw new Error("The review changed while the image was loading. Refresh the review before comparing it.");
+      return preview;
     },
     async captureNoteDraft(target) {
       let id: string | null = null;
@@ -480,6 +533,16 @@ export function createStore(api: GanderApi): Store {
   api.onLocalViewChanged((update) => {
     if (store.localView?.worktree.path !== update.path) return;
     if (update.view === null) {
+      if (update.missing) {
+        localContextGeneration++;
+        localFileRequest++;
+        store.currentRepoId = null;
+        store.localView = null;
+        store.localFiles = [];
+        store.loadedLocalDirectories = [];
+        store.localFile = null;
+        store.selectedPath = null;
+      }
       store.error = update.error;
       return;
     }
@@ -553,35 +616,10 @@ export function createStore(api: GanderApi): Store {
     return store.localFiles.find((entry) => entry.kind === "file")?.path ?? null;
   }
 
-  function clearPrSource(loading: boolean): void {
-    targetContextRequest++;
-    store.prsSourceGeneration++;
-    store.prs = [];
-    store.prsLoading = loading;
-    store.prsError = null;
-  }
-
-  async function loadContexts(repoId: string): Promise<void> {
-    if (store.targetRepoId !== repoId) return;
-    const request = ++targetContextRequest;
-    store.prsLoading = true;
-    const [prs, worktrees] = await Promise.allSettled([api.listPrs(repoId), api.listWorktrees(repoId)]);
-    if (request !== targetContextRequest || store.targetRepoId !== repoId) return;
-    store.prsLoading = false;
-    if (prs.status === "fulfilled") store.prs = prs.value;
-    store.prsError = prs.status === "rejected" ? readable((prs.reason as Error).message) : null;
-    store.worktrees = worktrees.status === "fulfilled" ? worktrees.value : [];
-    const errors = [prs, worktrees]
-      .filter((result): result is PromiseRejectedResult => result.status === "rejected")
-      .map((result) => (result.reason as Error).message);
-    if (errors.length) throw new Error(errors.join("\n"));
-  }
-
-  function preferredWorktreePath(repoId: string): string | null {
-    const registered = store.repos.find((repo) => repo.repoId === repoId)?.localPath;
-    return store.worktrees.find((worktree) => worktree.path === store.targetWorktreePath)?.path
-      ?? store.worktrees.find((worktree) => worktree.path === registered)?.path
-      ?? store.worktrees[0]?.path
+  function preferredWorktreePath(registered: string | undefined, worktrees: LocalWorktree[]): string | null {
+    return worktrees.find((worktree) => worktree.path === store.targetWorktreePath)?.path
+      ?? worktrees.find((worktree) => worktree.path === registered)?.path
+      ?? worktrees[0]?.path
       ?? null;
   }
 
@@ -610,27 +648,69 @@ export function createStore(api: GanderApi): Store {
   }
 
   function writeReview<T>(action: (context: ReturnType<typeof requireOpenPr>) => Promise<T>): Promise<T | undefined> {
+    if (store.view?.diffOutdated && store.view.closedAs && store.view.serviceStateFresh === false) throw new Error(OUTDATED_TERMINAL_DIFF);
     if (store.view?.serviceStateFresh === false) throw new Error(STALE_SERVICE_DATA_WRITE_ERROR);
     if (store.openingPrNumber !== null) {
       throw new Error(`Wait for the pull request to finish opening. ${UNSAVED_CHANGE}`);
     }
-    return currentReview(action);
+    reviewWrites.value++;
+    return currentReview(action).finally(() => { reviewWrites.value--; });
   }
 
-  /** Makes a repository the target and loads its pull requests and worktrees. */
+  function watchInboxPreview(generation: number, received?: () => void): () => void {
+    return api.onInboxPreview((id, preview: InboxPreview) => {
+      if (id !== generation || generation !== localContextGeneration) return;
+      received?.();
+      const { key, view } = preview;
+      if ((window as unknown as { ganderTraceFinish?: boolean }).ganderTraceFinish) console.log("FINISH_TRACE", JSON.stringify({ at: Date.now(), stage: "renderer.preview", key }));
+      const same = store.currentRepoId === key.repoId && store.view?.pr.number === key.prNumber;
+      const path = (same ? store.selectedPath : null) ?? lastPath(key);
+      if (store.targetRepoId !== key.repoId) store.targetWorktreePath = null;
+      store.inboxPreview = { key, pr: view.pr };
+      store.currentRepoId = store.targetRepoId = key.repoId;
+      store.selectedPrNumber = store.openingPrNumber = key.prNumber;
+      store.localView = null;
+      store.view = { ...view, serviceStateFresh: false };
+      store.selectedPath = landOn(view.files, path);
+      void guard(() => store.checkService());
+    });
+  }
+
+  function announceCheckedView(key: InboxKey, view: PrView): void {
+    const preview = store.view;
+    if (!preview || !store.inboxPreview || store.currentRepoId !== key.repoId || preview.pr.number !== key.prNumber) return;
+    if (view.closedAs) return;
+    if ((preview.reviewHeadSha ?? preview.pr.headSha) !== (view.reviewHeadSha ?? view.pr.headSha) || preview.pr.baseRef !== view.pr.baseRef ||
+      preview.files.length !== view.files.length || preview.files.some(file => !view.files.some(current => current.path === file.path && current.baseHash === file.baseHash && current.headHash === file.headHash))) {
+      store.error = "This pull request changed while checking it. Showing the current diff.";
+    }
+  }
+
+  function applyInboxView(selected: InboxKey, view: PrView, previousPath?: string | null): void {
+    const changedProject = store.targetRepoId !== selected.repoId;
+    store.inboxPreview = null;
+    store.targetRepoId = selected.repoId;
+    store.currentRepoId = selected.repoId;
+    store.selectedPrNumber = selected.prNumber;
+    store.view = view;
+    store.localView = null;
+    store.selectedPath = landOn(view.files, previousPath);
+    store.lastFetchAt = new Date().toISOString();
+    if (changedProject) store.targetWorktreePath = null;
+    void guard(() => store.checkService());
+  }
+
+  /** Makes a repository the target and finds its current checkout in Git. */
   async function activateRepo(repoId: string): Promise<void> {
     await prepareTargetRepo(repoId);
-    try {
-      await loadContexts(repoId);
-    } finally {
-      // A GitHub failure must not make a usable local checkout disappear, but a slow
-      // superseded load must not rewrite the target chosen after it either.
-      if (store.targetRepoId === repoId) store.targetWorktreePath = preferredWorktreePath(repoId);
-    }
+    const generation = ++localContextGeneration;
+    const [repos, worktrees] = await Promise.all([api.listRepos(), api.listWorktrees(repoId)]);
+    if (generation === localContextGeneration && store.targetRepoId === repoId) store.targetWorktreePath = preferredWorktreePath(repos.find(repo => repo.repoId === repoId)?.localPath, worktrees);
   }
 
   /** Opens a pull request and lands the view on it, unless a later open superseded this one. */
   async function applyOpenedPr(repoId: string, prNumber: number, generation: number): Promise<void> {
+    store.inboxPreview = null;
     store.selectedPrNumber = prNumber;
     store.openingPrNumber = prNumber;
     let freshArrived = false;
@@ -652,11 +732,10 @@ export function createStore(api: GanderApi): Store {
     }, () => { /* The authoritative open reports errors. */ });
 
     try {
-      const view = await api.openPr(repoId, prNumber);
+      const view = await api.openInboxPr({ repoId, prNumber });
       if (generation !== localContextGeneration) return;
       freshArrived = true;
       show(view);
-      syncCurrentProgress();
       if (view.serviceStateFresh !== false) store.lastFetchAt = new Date().toISOString();
       store.openingPrNumber = null;
       await store.checkService();
@@ -673,8 +752,6 @@ export function createStore(api: GanderApi): Store {
   async function prepareTargetRepo(repoId: string): Promise<void> {
     if (store.targetRepoId === repoId) return;
     if (store.currentRepoId !== null || store.view !== null || store.localView !== null) await clearLoadedView();
-    clearPrSource(true);
-    store.worktrees = [];
     store.targetRepoId = repoId;
     store.targetWorktreePath = null;
     store.selectedPrNumber = null;
@@ -682,9 +759,10 @@ export function createStore(api: GanderApi): Store {
 
   async function clearLoadedView(): Promise<void> {
     localContextGeneration++;
+    store.inboxPreview = null;
     store.openingPrNumber = null;
     localFileRequest++;
-    await api.closeLocal();
+    if (store.localView) await api.closeLocal();
     store.currentRepoId = null;
     store.view = null;
     store.localView = null;

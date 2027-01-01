@@ -15,6 +15,7 @@ test("finds and reveals a pull-request file with Cmd+P", async ({ world }) => {
   const review = new ReviewDriver(app.page);
   await review.open(repository.title);
 
+  await review.selectFile("a.rb");
   await app.page.locator(".tnode.isdir").filter({ hasText: "packages" }).click();
   await expect(review.file(target)).toHaveCount(0);
   await expect(review.file("a.rb")).toHaveClass(/sel/);

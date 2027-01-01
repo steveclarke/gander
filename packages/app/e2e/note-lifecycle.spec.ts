@@ -4,7 +4,7 @@ import { ReviewDriver } from "./drivers/review.js";
 
 test("keeps the code and target visible while composing a note", async ({ world }) => {
   const repository = await world.addRepository({ repoId: "acme/inline-note-composer" });
-  const otherRepository = await world.addRepository({ repoId: "acme/other-review" });
+  const otherRepository = await world.addRepository({ repoId: "acme/other-review", title: "Another project review" });
   const app = await world.launch();
   const review = new ReviewDriver(app.page);
 
@@ -16,7 +16,7 @@ test("keeps the code and target visible while composing a note", async ({ world 
   const composer = drawer.getByRole("form", { name: "New note" });
   const input = composer.getByRole("textbox", { name: "Note text" });
   await expect(drawer).toBeVisible();
-  await expect(composer).toContainText("a.rb:1");
+  await expect(composer).toContainText("a.rb:2");
   await expect(app.page.locator(".monaco-editor:visible").first()).toBeVisible();
   await expect(app.page.getByRole("dialog")).toHaveCount(0);
   await drawer.getByRole("button", { name: "Dock notes below the diff" }).click();
@@ -31,7 +31,7 @@ test("keeps the code and target visible while composing a note", async ({ world 
   await expect(input).toHaveValue("Preserve this unfinished thought");
 
   await review.workbench.selectRepository(otherRepository.repoId);
-  await expect(app.page.locator(".context-title strong")).toHaveText("other-review");
+  await expect(app.page.locator('.local-view[aria-label="Explorer"] .project strong')).toHaveText("other-review");
   await review.open(otherRepository.title);
   await expect(composer).toHaveCount(0);
 });
@@ -61,7 +61,7 @@ test("carries a reviewer note through MCP addressing and reviewer resolution", a
     await agent.markInProgress(pickedUp.notes[0]!.id, "Need the reviewer to choose the intended behavior");
     await review.fetchOrigin();
     await expect(note.getByRole("combobox", { name: "Status for note" })).toHaveValue("in_progress");
-    await expect(note.getByRole("region", { name: "Waiting on reviewer" })).toContainText("choose the intended behavior");
+    await expect(note.getByRole("region", { name: "Question" })).toContainText("choose the intended behavior");
     expect((await agent.notes(repository.repoId, "feature", pickedUp.lastNoteId!)).notes).toEqual([]);
 
     await agent.markAddressed(pickedUp.notes[0]!.id, "The reviewer confirmed the branch is required");
@@ -69,7 +69,7 @@ test("carries a reviewer note through MCP addressing and reviewer resolution", a
     await review.fetchOrigin();
     await expect(note.getByRole("combobox", { name: "Status for note" })).toHaveValue("addressed");
     await expect(note.getByRole("region", { name: "Agent update" })).toContainText("The reviewer confirmed the branch is required");
-    await expect(note.getByRole("region", { name: "Waiting on reviewer" })).toHaveCount(0);
+    await expect(note.getByRole("region", { name: "Question" })).toHaveCount(0);
 
     const noteFilter = app.page.getByRole("combobox", { name: "Filter notes by status" });
     await noteFilter.selectOption("addressed");
@@ -177,7 +177,7 @@ test("keeps note controls fixed and reveals a note's reviewed file in the tree",
   await review.addNote("Keep this file easy to find");
   await review.checkFile("src/nested.ts");
 
-  const fileDisplay = app.page.getByRole("toolbar", { name: "Review file display" });
+  const fileDisplay = app.page.locator(".review-view .panel-head");
   await fileDisplay.getByRole("button", { name: "Hide reviewed files" }).click();
   await expect(review.file("src/nested.ts")).toHaveCount(0);
 
@@ -213,7 +213,7 @@ test("a draft keeps its captured line and source after the head advances", async
     await review.selectFile("a.rb");
     const headLines = page.locator(".modified-in-monaco-diff-editor .view-line");
     await headLines.filter({ hasText: "def go" }).click();
-    const addNote = page.locator(".context-toolbar").getByRole("button", { name: "Add note (N)" });
+    const addNote = page.locator(".filehead").getByRole("button", { name: "Add note (N)" });
     await addNote.click();
     const composer = page.getByRole("form", { name: "New note" });
     const text = "Why does this class need this change?";

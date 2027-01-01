@@ -126,9 +126,9 @@ describe("tree navigation", () => {
     expect(paths(filesAt(files, "README.md"))).toEqual(["README.md"]);
   });
 
-  it("advances to a row holding unmarked work, and wraps once", () => {
-    expect(nextUnmarked(files, "src/app.ts")).toBe("vendor");
-    expect(nextUnmarked(files, "README.md")).toBe("src");
+  it("advances to an unread file, never a folder, and wraps once", () => {
+    expect(nextUnmarked(files, "src/app.ts")).toBe("vendor/bundle.js");
+    expect(nextUnmarked(files, "README.md")).toBe("src/deep/inner.ts");
   });
 
   it("searches backwards too", () => {

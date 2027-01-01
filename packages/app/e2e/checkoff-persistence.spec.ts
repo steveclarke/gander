@@ -52,7 +52,7 @@ test("reviews repositories with independent credentials from a desktop environme
     await review.workbench.selectRepository(repository.repoId);
     // Repository selection finishes by opening its local checkout. Wait for that
     // operation before switching to Pull Requests, which would otherwise race it.
-    await expect(app.page.locator(".context-title strong")).toHaveText(repository.repoId.split("/")[1]!);
+    await expect(app.page.locator('.local-view[aria-label="Explorer"] .project strong')).toHaveText(repository.repoId.split("/")[1]!);
     await expect(app.page.getByRole("complementary", { name: "Explorer" })).toBeVisible();
     await expect(app.page.getByRole("button", { name: "Refresh local changes" })).toBeEnabled();
     await review.open(repository.title);
@@ -65,7 +65,7 @@ test("reviews repositories with independent credentials from a desktop environme
   const reopened = new ReviewDriver(app.page);
   for (const repository of [first, second]) {
     await reopened.workbench.selectRepository(repository.repoId);
-    await expect(app.page.locator(".context-title strong")).toHaveText(repository.repoId.split("/")[1]!);
+    await expect(app.page.locator('.local-view[aria-label="Explorer"] .project strong')).toHaveText(repository.repoId.split("/")[1]!);
     await expect(app.page.getByRole("complementary", { name: "Explorer" })).toBeVisible();
     await expect(app.page.getByRole("button", { name: "Refresh local changes" })).toBeEnabled();
     await reopened.open(repository.title);

@@ -27,17 +27,12 @@ interface Calls {
 function fakeStore(view: PrView): { store: Store; calls: Calls } {
   const calls: Calls = { setChecked: [], setCheckedMany: [] };
   const store: Store = reactive({
-    repos: [],
-    prs: [],
-    prsLoading: false,
-    prsSourceGeneration: 0,
-    prsError: null,
-    worktrees: [],
     currentRepoId: "acme/atlas",
     targetRepoId: "acme/atlas",
     targetWorktreePath: null,
     selectedPrNumber: 1,
     openingPrNumber: null,
+    inboxPreview: null,
     view,
     localView: null,
     selectedPath: view.files[0]!.path,
@@ -50,7 +45,11 @@ function fakeStore(view: PrView): { store: Store; calls: Calls } {
     githubViewedSync: { pending: 0, failed: 0, message: null },
     lastFetchAt: null,
     busy: false,
-    async loadRepos() {},
+    writingReview: false,
+    async finishInbox() { return false; },
+    async reopenReview() {},
+    async openInbox() {},
+    leaveReview() {},
     async loadGithubViewedSync() {},
     async retryGithubViewedSync() {},
     async dismissGithubViewedSync() {},
@@ -68,7 +67,6 @@ function fakeStore(view: PrView): { store: Store; calls: Calls } {
     async reloadReviewServer() {},
     async refresh() {},
     async fetchNow() {},
-    async refreshPrs() {},
     async reviewedSnapshot() { return null; },
     async imagePreview() { return null; },
     async captureNoteDraft() { return null; },
@@ -252,13 +250,13 @@ describe("FileTree", () => {
     const wrapper = mount(FileTree, { props: { store, iconTheme: "catppuccin-mocha" } });
 
     const rows = [
-      { row: dirRow(wrapper, "src"), paddingLeft: "10px" },
-      { row: fileRow(wrapper, "root.rb"), paddingLeft: "10px" },
-      { row: dirRow(wrapper, "nested"), paddingLeft: "26px" },
-      { row: fileRow(wrapper, "src/top.rb"), paddingLeft: "26px" },
-      { row: dirRow(wrapper, "deeper"), paddingLeft: "42px" },
-      { row: fileRow(wrapper, "src/nested/middle.rb"), paddingLeft: "42px" },
-      { row: fileRow(wrapper, "src/nested/deeper/leaf.rb"), paddingLeft: "58px" },
+      { row: dirRow(wrapper, "src"), paddingLeft: "8px" },
+      { row: fileRow(wrapper, "root.rb"), paddingLeft: "8px" },
+      { row: dirRow(wrapper, "nested"), paddingLeft: "20px" },
+      { row: fileRow(wrapper, "src/top.rb"), paddingLeft: "20px" },
+      { row: dirRow(wrapper, "deeper"), paddingLeft: "32px" },
+      { row: fileRow(wrapper, "src/nested/middle.rb"), paddingLeft: "32px" },
+      { row: fileRow(wrapper, "src/nested/deeper/leaf.rb"), paddingLeft: "44px" },
     ];
 
     for (const { row, paddingLeft } of rows) {

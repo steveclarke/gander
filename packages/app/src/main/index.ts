@@ -1,16 +1,17 @@
+import { finishTrace } from "./finish-trace.js";
 import { Inbox } from "./inbox.js";
-import type { InboxKey, InboxRefresh } from "../inbox.js";
-import type { PrFile } from "@gander/shared";
+import type { FinishInboxRequest, FinishInboxResult, InboxKey, InboxPreview, InboxRefresh } from "../inbox.js";
+import type { FileCheckoff, PrFile } from "@gander/shared";
 import { createHash, randomUUID } from "node:crypto";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, type WebContents } from "electron";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { type LocalView, type OpenTarget, type RepoEntry, type PrView, type UpdateNote } from "@gander/shared";
 import { connectionIsFromEnvironment, loadConfig, saveConfig, resolveServiceConnection, type GanderConfig } from "./config.js";
 import { parseOpenTarget } from "./cli.js";
 import { createGitEngine, type GitEngine } from "./git.js";
-import { checkGithubToken, getGithubAccount, getPullRequest, GithubApiError, pullRequestRepository, isPullRequestOpen, isRetryableGithubError, listOpenPrs, createGithubTokenResolver, setFileViewed } from "./github.js";
+import { checkGithubToken, getGithubAccount, getPullRequest, githubApiUrl, GithubApiError, pullRequestRepository, isPullRequestOpen, isRetryableGithubError, listOpenPrs, createGithubTokenResolver, setFileViewed } from "./github.js";
 import { createGithubViewedQueue, GithubAccountMismatchError, type GithubAccount, type GithubViewedQueue } from "./github-viewed-queue.js";
 import { startOpenServer } from "./open-socket.js";
 import { openEndpoint } from "./open-endpoint.mjs";
@@ -42,9 +43,11 @@ const debugPort = process.env.GANDER_DEBUG_PORT;
 if (debugPort && !app.isPackaged) app.commandLine.appendSwitch("remote-debugging-port", debugPort);
 
 let zoomController: ZoomController;
+const pendingFinishes = new Map<number, Promise<unknown>>();
 const localWatchers = new Map<number, LocalViewWatcher>();
 const localViews = new Map<number, LocalView>();
-const localOpenGenerations = new Map<number, number>();
+const reviewOpenGenerations = new Map<number, number>();
+const worktreeOpenGenerations = new Map<number, number>();
 
 function closeLocalView(senderId: number): void {
   localWatchers.get(senderId)?.close();
@@ -53,9 +56,9 @@ function closeLocalView(senderId: number): void {
 }
 
 /** Invalidates any open still in flight for this window, so a superseded one discards its result. */
-function nextLocalOpenGeneration(senderId: number): number {
-  const generation = (localOpenGenerations.get(senderId) ?? 0) + 1;
-  localOpenGenerations.set(senderId, generation);
+function nextOpenGeneration(senderId: number, generations = reviewOpenGenerations): number {
+  const generation = (generations.get(senderId) ?? 0) + 1;
+  generations.set(senderId, generation);
   return generation;
 }
 
@@ -197,13 +200,31 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
   });
 
   const inbox = new Inbox({
-    repos: () => cfg.repos, connection: repoId => resolveServiceConnection(cfg, repoId),
-    withToken: (repoId, operation) => credentials.run(repoId, cfg.githubToken, operation), credentialIdentity: () => configHash(process.env.GANDER_GITHUB_TOKEN ?? cfg.githubToken) ?? "", git, open: (key, revision) => viewOnServer(key.repoId, reviewer => reviewer.openVerifiedPr(key.repoId, key.prNumber, revision)), cachePath: join(app.getPath("userData"), "inbox-candidates.json"),
+    repos: () => cfg.repos, connection: repoId => resolveServiceConnection(cfg, repoId), serviceClient: repoId => routing(repoId).service,
+    withToken: (repoId, operation) => credentials.run(repoId, cfg.githubToken, operation),
+    credentialIdentity: () => configHash(process.env.GANDER_GITHUB_TOKEN ?? cfg.githubToken) ?? "",
+    git, open: (key, revision, prepared, summary, viewer, stackPrs, credentialIdentity) => {
+      if (viewer && credentialIdentity === (configHash(process.env.GANDER_GITHUB_TOKEN ?? cfg.githubToken) ?? "")) {
+        const account = { login: viewer, apiUrl: githubApiUrl() };
+        activeAccounts.set(key.repoId, { configHash: configHash(cfg.githubToken), account });
+        githubViewedQueue.wakeAccount(account, key.repoId);
+      }
+      return viewOnServer(key.repoId, reviewer => reviewer.openVerifiedPr(key.repoId, key.prNumber, revision, prepared, summary, stackPrs));
+    }, cachePath: join(app.getPath("userData"), "inbox-candidates.json"),
+    terminal: async (key, pr, closedAs) => {
+      const { reviewer, sessionId, serverKey } = routing(key.repoId);
+      const view = await reviewer.retainedTerminalPr(key.repoId, pr, closedAs);
+      return { ...view, reviewSessionId: sessionId, reviewServerKey: serverKey };
+    },
     changed: snapshot => {
       for (const window of BrowserWindow.getAllWindows()) window.webContents.send("gander:inboxChanged", snapshot);
     },
   });
   let inboxActive = false;
+  if (launchTarget === null && cfg.repos.length) {
+    inboxActive = true;
+    void inbox.refresh().catch(error => console.warn("Inbox refresh failed", String(error)));
+  }
   function refreshInboxAfterWrite() {
     if (!inboxActive) return;
     inbox.invalidate();
@@ -263,7 +284,7 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
   });
   ipcMain.handle("gander:openLocal", async (event, repoId: string, path: string) => {
     const senderId = event.sender.id;
-    const generation = nextLocalOpenGeneration(senderId);
+    const generation = nextOpenGeneration(senderId, worktreeOpenGenerations);
     const worktrees = await git.listWorktrees(requireRepo(repoId).localPath);
     const selected = worktrees.find((worktree) => worktree.path === path);
     if (!selected) throw new Error(`${path} is not a worktree of ${repoId}`);
@@ -274,9 +295,10 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
         return;
       }
       if (update.view) localViews.set(senderId, update.view);
+      else if (update.missing) closeLocalView(senderId);
       event.sender.send("gander:localViewChanged", update);
     }, view);
-    if (localOpenGenerations.get(senderId) !== generation) {
+    if (worktreeOpenGenerations.get(senderId) !== generation) {
       watcher.close();
       return view;
     }
@@ -308,10 +330,9 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     return git.localImage(view.worktree.path, view.mergeBaseSha, path, file.basePath);
   });
   ipcMain.handle("gander:closeLocal", async (event) => {
-    nextLocalOpenGeneration(event.sender.id);
+    nextOpenGeneration(event.sender.id, worktreeOpenGenerations);
     closeLocalView(event.sender.id);
   });
-  ipcMain.handle("gander:listPrs", async (_e, repoId: string) => (await withReviewSession(routing, repoId, (reviewer) => reviewer.listPrsWithProgress(repoId))).result);
   ipcMain.handle("gander:serviceStatus", async (_e, repoId?: string) => {
     const session = routing(repoId);
     const [status, claimLost] = await Promise.all([
@@ -330,46 +351,63 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     const view = reviewer.cachedPr(repoId, n);
     return view && { ...view, reviewSessionId: sessionId, reviewServerKey: serverKey };
   });
-  async function openReview(senderId: number, repoId: string, n: number): Promise<PrView> {
-    const generation = nextLocalOpenGeneration(senderId);
-    const view = await viewOnServer(repoId, (reviewer) => reviewer.openPr(repoId, n));
-    if (localOpenGenerations.get(senderId) !== generation) return view;
-    // Preserve the live local view when opening the PR fails. The renderer keeps showing
-    // that context, so its watcher and validated file-reading state must remain usable too.
-    closeLocalView(senderId);
-    // Recorded only once the open succeeded, so a pull request that fails to open
-    // is not the one the app tries again on every launch.
-    cfg.lastReview = { repoId, prNumber: n };
-    saveConfig(cfg);
-    return view;
-  }
-  ipcMain.handle("gander:openPr", (event, repoId: string, n: number) => openReview(event.sender.id, repoId, n));
-  ipcMain.handle("gander:inboxSnapshot", () => { inboxActive = true; return inbox.snapshot(); });
+  ipcMain.handle("gander:inboxSnapshot", () => { inboxActive = true; return inbox.hydrate().catch(() => inbox.snapshot()); });
   ipcMain.handle("gander:refreshInbox", (_event, kind?: InboxRefresh) => { inboxActive = true; return inbox.refresh(kind); });
-  function recordInboxOpen(senderId: number, generation: number, key: InboxKey) {
-    if (localOpenGenerations.get(senderId) !== generation) return;
-    closeLocalView(senderId);
+  function recordInboxOpen(senderId: number, generation: number, key: InboxKey, scope?: string) {
+    if (reviewOpenGenerations.get(senderId) !== generation) return;
     cfg.lastReview = key;
     saveConfig(cfg);
+    inbox.prepareAfter(scope, key);
   }
-  ipcMain.handle("gander:openInboxPr", async (event, key: InboxKey) => {
+  function sendInboxPreview(sender: WebContents, generation: number, previewId?: number, publishList = false) {
+    return ({ key, view }: InboxPreview) => {
+      if (previewId === undefined || sender.isDestroyed() || reviewOpenGenerations.get(sender.id) !== generation) return;
+      const { reviewer, sessionId, serverKey } = routing(key.repoId);
+      const cached = reviewer.cachedPr(key.repoId, key.prNumber);
+      const saved = cached && !cached.closedAs && (cached.reviewHeadSha ?? cached.pr.headSha) === view.pr.headSha && cached.pr.baseSha === view.pr.baseSha ? cached : view;
+      // Startup may have found a saved candidate before the renderer's own initial
+      // snapshot request returns. Deliver the list before its first review.
+      if (publishList) sender.send("gander:inboxChanged", inbox.snapshot());
+      sender.send("gander:inboxPreview", previewId, { key, view: { ...saved, serviceStateFresh: false, reviewSessionId: sessionId, reviewServerKey: serverKey } });
+    };
+  }
+  ipcMain.handle("gander:openInboxPr", async (event, key: InboxKey, scope?: string, previewId?: number) => {
     inboxActive = true;
-    const generation = nextLocalOpenGeneration(event.sender.id);
-    const view = await inbox.openPr(key);
-    recordInboxOpen(event.sender.id, generation, key);
+    const generation = nextOpenGeneration(event.sender.id);
+    const view = await inbox.openPr(key, sendInboxPreview(event.sender, generation, previewId));
+    recordInboxOpen(event.sender.id, generation, key, scope);
     return view;
   });
-  ipcMain.handle("gander:openInboxCandidate", async (event, scope?: string, after?: InboxKey) => {
-    inboxActive = true;
-    const generation = nextLocalOpenGeneration(event.sender.id);
-    const result = await inbox.openCandidate({ scope, after });
-    if (result) recordInboxOpen(event.sender.id, generation, result.key);
-    return result;
+  ipcMain.handle("gander:finishInbox", async (event, request: FinishInboxRequest): Promise<FinishInboxResult> => {
+    const { key } = request;
+    const traceKey = `${key.repoId}#${key.prNumber}`;
+    finishTrace("ipc.start", traceKey);
+    const senderId = event.sender.id;
+    if (pendingFinishes.has(senderId)) throw new Error("A review is already being finished.");
+    const write = withReviewSession(routing, key.repoId,
+      reviewer => reviewer.finishReview(request), requireSession(request.reviewSessionId));
+    pendingFinishes.set(senderId, write);
+    let finished;
+    try { ({ result: finished } = await write); }
+    finally { pendingFinishes.delete(senderId); }
+    finishTrace("ipc.finish.end", traceKey);
+    if (finished) inbox.applyEntry(finished);
+    else if (request.files.length === 0) inbox.applyLegacyFinish(key, request.headSha, request.baseSha);
+    void inbox.refresh("service").catch(error => console.warn("Inbox refresh failed", String(error)));
+    finishTrace("ipc.send", traceKey);
+    return { finished };
+  });
+  ipcMain.handle("gander:reopenInbox", async (_e, key: InboxKey, sessionId: string, expectedReviewVersion: number): Promise<void> => {
+    if (!Number.isSafeInteger(expectedReviewVersion) || expectedReviewVersion < 0) throw new Error("Invalid review version.");
+    try {
+      const { result } = await withReviewSession(routing, key.repoId, reviewer => reviewer.reopenReview(key.repoId, key.prNumber, expectedReviewVersion), requireSession(sessionId));
+      inbox.applyEntry(result);
+    } finally { refreshInboxAfterWrite(); }
   });
   ipcMain.handle("gander:refreshPr", async (_e, repoId: string, n: number, sessionId?: string) => viewOnServer(repoId, (reviewer) => reviewer.refreshPr(repoId, n), sessionId));
   ipcMain.handle("gander:setChecked", async (_e, repoId: string, n: number, path: string, checked: boolean, sessionId: string, displayed?: PrFile[]) => checkOnServer(repoId, (reviewer) => reviewer.setChecked(repoId, n, path, checked, displayed), requireSession(sessionId)));
-  ipcMain.handle("gander:reviewedSnapshot", async (_e, repoId: string, n: number, path: string, sessionId: string) => (await withReviewSession(routing, repoId, (reviewer) => reviewer.reviewedSnapshot(repoId, n, path), requireSession(sessionId))).result);
-  ipcMain.handle("gander:imagePreview", async (_e, repoId: string, n: number, path: string, sessionId: string) => (await withReviewSession(routing, repoId, (reviewer) => reviewer.imagePreview(repoId, n, path), requireSession(sessionId))).result);
+  ipcMain.handle("gander:reviewedSnapshot", async (_e, repoId: string, n: number, path: string, sessionId: string, displayed?: FileCheckoff) => (await withReviewSession(routing, repoId, (reviewer) => reviewer.reviewedSnapshot(repoId, n, path, displayed), requireSession(sessionId))).result);
+  ipcMain.handle("gander:imagePreview", async (_e, repoId: string, n: number, path: string, sessionId: string, displayed?: Pick<PrFile, "baseHash" | "headHash">) => (await withReviewSession(routing, repoId, (reviewer) => reviewer.imagePreview(repoId, n, path, displayed), requireSession(sessionId))).result);
   type CapturedDraft = {
     repoId: string;
     prNumber: number;
@@ -377,7 +415,16 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     anchor: ReturnType<Reviewer["captureNote"]>;
     saving: boolean;
   };
-  const draftsByWindow = new WeakMap<WebContents, Map<string, CapturedDraft>>();
+  // The local draft is anchored to the revision and server it was captured on,
+  // even if the window closes before the text is submitted.
+  const draftsPath = join(app.getPath("userData"), "note-draft-anchors.json");
+  const drafts = new Map<string, CapturedDraft>(existsSync(draftsPath)
+    ? JSON.parse(readFileSync(draftsPath, "utf8")) as [string, CapturedDraft][] : []);
+  function persistDrafts(): void {
+    const temporary = `${draftsPath}.tmp`;
+    writeFileSync(temporary, JSON.stringify([...drafts].map(([id, draft]) => [id, { ...draft, saving: false }])), { mode: 0o600 });
+    renameSync(temporary, draftsPath);
+  }
   const serverChanged = "This repository's review server changed. Return to the draft's server to save it.";
   ipcMain.handle("gander:captureNoteDraft", (event, repoId: string, prNumber: number,
     target: { path: string | null; line: number | null }, expectedHead: string, sessionId: string) => {
@@ -390,18 +437,16 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     const anchor = session.reviewer.captureNote(repoId, prNumber, { path: target.path, line: target.line });
     if (anchor.headSha !== expectedHead) throw new Error("The displayed revision changed. Open the note again.");
     const id = randomUUID();
-    let drafts = draftsByWindow.get(event.sender);
-    if (!drafts) draftsByWindow.set(event.sender, drafts = new Map());
     drafts.set(id, { repoId, prNumber, serverKey: session.serverKey, anchor, saving: false });
+    persistDrafts();
     return id;
   });
-  ipcMain.handle("gander:discardNoteDraft", (event, id: string) => {
-    draftsByWindow.get(event.sender)?.delete(id);
+  ipcMain.handle("gander:discardNoteDraft", (_event, id: string) => {
+    if (drafts.delete(id)) persistDrafts();
   });
-  ipcMain.handle("gander:saveNoteDraft", async (event, id: string, text: string, sessionId: string): Promise<PrView | null> => {
-    const drafts = draftsByWindow.get(event.sender);
-    const draft = drafts?.get(id);
-    if (!drafts || !draft || draft.saving) throw new Error("This note draft is unavailable.");
+  ipcMain.handle("gander:saveNoteDraft", async (_event, id: string, text: string, sessionId: string): Promise<PrView | null> => {
+    const draft = drafts.get(id);
+    if (!draft || draft.saving) throw new Error("This note draft is unavailable.");
     const { repoId, serverKey } = draft;
     const expected = requireSession(sessionId);
     function requireDestination() {
@@ -414,6 +459,7 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     try {
       const view = await reviewer.addNote(draft.repoId, draft.prNumber, { ...draft.anchor, text }, requireDestination);
       drafts.delete(id);
+      persistDrafts();
       refreshInboxAfterWrite();
       // The original server has acknowledged the write. A reassignment during
       // the request can suppress the view update without turning it into a retry.
@@ -485,6 +531,7 @@ function installMenu(updates: UpdateController | null): void {
     setZoom: zoomController.set,
     currentZoom: zoomController.current,
     checkForUpdates: updates?.checkManually,
+    command: (id) => (BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0])?.webContents.send("gander:command", id),
   });
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
@@ -552,7 +599,7 @@ async function createWindow(cfg: GanderConfig): Promise<void> {
     webPreferences: {
       preload: join(import.meta.dirname, "../preload/index.mjs"),
       sandbox: false,
-      additionalArguments: appearance.preloadArguments,
+      additionalArguments: [...appearance.preloadArguments, ...((hidden || process.env.GANDER_E2E_HEADFUL === "1") && process.env.GANDER_E2E_TIMING ? [`--gander-e2e-process-start=${Math.round(Date.now() - process.uptime() * 1000)}`] : [])],
     },
   });
   // On macOS the web content paints beneath the traffic lights. Reveal only the themed
@@ -565,6 +612,12 @@ async function createWindow(cfg: GanderConfig): Promise<void> {
   // reviewed files — so a window this preload is attached to must never be allowed to
   // navigate away or spawn a same-preload child window. Electron would otherwise carry the
   // `window.gander` bridge (git + GitHub + service client) to whatever page loads next.
+  win.on("close", event => {
+    const pending = pendingFinishes.get(win.webContents.id);
+    if (!pending) return;
+    event.preventDefault();
+    void pending.then(() => { if (!win.isDestroyed()) win.close(); }, () => {});
+  });
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith("http://") || url.startsWith("https://")) void shell.openExternal(url);
     return { action: "deny" };
@@ -642,5 +695,10 @@ app.whenReady().then(async () => {
     // Losing the socket costs `bin/gander`, not the app. Reviewing by hand still works.
     console.error(`Could not listen for open requests: ${(err as Error).message}`);
   }
+});
+app.on("before-quit", event => {
+  if (!pendingFinishes.size) return;
+  event.preventDefault();
+  void Promise.all([...pendingFinishes.values()]).then(() => app.quit(), () => {});
 });
 app.on("window-all-closed", () => app.quit());

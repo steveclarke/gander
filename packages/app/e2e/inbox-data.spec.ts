@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { join } from "node:path";
+import { readFile, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import type { GanderApi } from "../src/api.js";
 import { expect, test } from "./fixtures/test.js";
@@ -24,8 +25,7 @@ test("warm scratch launch verifies and prepares a candidate while the global lis
       world.github.requireToken(repo.repoId, token);
       world.github.rollupDeniedTokens.add(token);
     }
-    // Forty open pull requests; extra rows have no request to review, so they
-    // need no Git objects in the local fixture.
+    // Forty open pull requests; the two newest have local Git objects.
     const count = index < 4 ? 4 : 3;
     world.github.register(repo.repoId, Array.from({ length: count }, (_, number) => ({
       number: number + 1, title: number === 0 ? repo.title : `Example ${number + 1}`,
@@ -35,11 +35,11 @@ test("warm scratch launch verifies and prepares a candidate while the global lis
   }
   world.github.updatePullRequest(second.repoId, {
     number: second.number, title: second.title, headSha: second.headSha,
-    baseSha: second.baseSha, requestedReviewers: ["e2e-reviewer"], status: "SUCCESS", action: "success",
+    baseSha: second.baseSha, createdAt: "2026-01-02T00:00:00Z", requestedReviewers: ["e2e-reviewer"], status: "SUCCESS", action: "success",
   });
   world.github.updatePullRequest(repository.repoId, {
     number: repository.number, title: repository.title, headSha: repository.headSha,
-    baseSha: repository.baseSha, requestedReviewers: ["e2e-reviewer"], status: "SUCCESS", action: "success",
+    baseSha: repository.baseSha, createdAt: "2026-01-03T00:00:00Z", requestedReviewers: ["e2e-reviewer"], status: "SUCCESS", action: "success",
   });
   world.delayInboxReads(100);
   await world.restartService();
@@ -47,7 +47,7 @@ test("warm scratch launch verifies and prepares a candidate while the global lis
   const app = await world.launch(restricted ? { repositoryCredentials: credentials } : {});
   const refreshStarted = performance.now();
   const first = await app.page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.refreshInbox());
-  expect(first.rows[0]?.needsYou).toBe(true);
+  expect(first.rows[0]?.repoId).toBe(repository.repoId);
   expect(first.rows).toHaveLength(40);
   const initialRefresh = performance.now() - refreshStarted;
   if (restricted) await expect.poll(async () => (await app.page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.inboxSnapshot())).rows.every(row => row.checks === "SUCCESS")).toBe(true);
@@ -70,11 +70,20 @@ test("warm scratch launch verifies and prepares a candidate while the global lis
   for (const repo of [repository, second]) {
     const clone = join(world.clonesPath, repo.repoId.replace("/", "__") + ".git");
     await expect.poll(async () => {
-      try { return (await git("git", ["-C", clone, "rev-parse", "refs/gander/pr/1"])).stdout.trim(); }
+      try {
+        await git("git", ["-C", clone, "cat-file", "-e", `${repo.baseSha}^{commit}`]);
+        return (await git("git", ["-C", clone, "rev-parse", `${repo.headSha}^{commit}`])).stdout.trim();
+      }
       catch { return null; }
     }).toBe(repo.headSha);
   }
   await app.close(false);
+  // An upgrade also has the previous format, which saved facts and candidate keys
+  // but did not yet persist the derived row list.
+  const cachePath = join(world.userDataPath, "inbox-candidates.json");
+  const cached = JSON.parse(await readFile(cachePath, "utf8"));
+  delete cached.rows;
+  await writeFile(cachePath, JSON.stringify(cached));
 
   const timings: number[] = [];
   for (let run = 0; run < runs; run++) {
@@ -83,7 +92,6 @@ test("warm scratch launch verifies and prepares a candidate while the global lis
       number: repository.number, title: repository.title, headSha: repository.headSha,
       baseSha: repository.baseSha, draft: true, requestedReviewers: ["e2e-reviewer"],
     });
-    const expected = obsolete ? second : repository;
     let listFinished = false;
     world.github.beforeInboxList = async () => {
       await new Promise(resolve => setTimeout(resolve, 8_000));
@@ -92,11 +100,14 @@ test("warm scratch launch verifies and prepares a candidate while the global lis
     const priorListRequests = world.github.inboxListRequests;
     const started = performance.now();
     await app.launch();
-    const candidate = await app.page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.openInboxCandidate());
+    const saved = await app.page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.inboxSnapshot());
+    expect(saved.rows.length).toBe(40);
+    expect(saved.refreshing).toBe(true);
+    const view = await app.page.evaluate(key => (window as unknown as { gander: GanderApi }).gander.openInboxPr(key), { repoId: repository.repoId, prNumber: repository.number });
     const elapsed = performance.now() - started;
-    expect(candidate?.key).toEqual({ repoId: expected.repoId, prNumber: expected.number });
-    expect(candidate?.view.files[0]?.headContent).toBeTruthy();
-    expect(world.github.inboxCandidateRequests).toBeGreaterThan(0);
+    expect(view.pr.number).toBe(repository.number);
+    expect(view.pr.draft).toBe(obsolete);
+    expect(view.files[0]?.headContent).toBeTruthy();
     expect(world.github.inboxListRequests).toBeGreaterThan(priorListRequests);
     expect(listFinished).toBe(false);
     expect(elapsed).toBeLessThan(5_000);

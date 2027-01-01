@@ -1,6 +1,6 @@
 import { type InboxEntry, type InboxRequest } from "@gander/shared";
 export { mapWorkers } from "./worker-pool.js";
-import { createServiceClient } from "./service-client.js";
+import { createServiceClient, type ServiceClient } from "./service-client.js";
 import type { InboxKey } from "../inbox.js";
 
 export interface InboxConnection { url: string; token: string }
@@ -18,8 +18,7 @@ function requestFor(keys: readonly InboxKey[]): InboxRequest {
   return { repositories: [...repositories].map(([repoId, prNumbers]) => ({ repoId, prNumbers })) };
 }
 
-export async function readInbox(connection: InboxConnection, keys: readonly InboxKey[]): Promise<Map<string, InboxRead>> {
-  const client = createServiceClient(() => connection);
+export async function readInbox(connection: InboxConnection, keys: readonly InboxKey[], client: ServiceClient = createServiceClient(() => connection), bulk = false): Promise<Map<string, InboxRead>> {
   const status = await client.status();
   if (status.state === "unreachable" || status.state === "incompatible") throw new Error(status.reason);
   const supportsFinish = Number(status.serviceVersion.match(/^0\.11\.(\d+)/)?.[1]) >= 3;
@@ -35,7 +34,7 @@ export async function readInbox(connection: InboxConnection, keys: readonly Inbo
       batch.push(key);
       cursor++;
     }
-    const entries = await client.getInbox(requestFor(batch).repositories);
+    const entries = await client.getInbox(requestFor(batch).repositories, bulk);
     const expected = new Set(batch.map(inboxKey));
     for (const entry of entries) {
       if (!expected.delete(inboxKey(entry))) throw new Error("Inbox returned an unexpected or duplicate review");

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -48,6 +48,16 @@ describe("local repository registration", () => {
 
     await expect(repositoryFromLocalPath(git, fixture.dir, "acme/atlas"))
       .rejects.toThrow("That folder belongs to acme/beacon, not acme/atlas");
+  });
+
+  it("locates the same repository after its checkout moves", async () => {
+    const { fixture, git } = await repositoryFixture("example/atlas");
+    const moved = `${fixture.dir}-moved`;
+    renameSync(fixture.dir, moved);
+    paths.push(moved);
+    await expect(repositoryFromLocalPath(git, moved, "example/atlas")).resolves.toEqual({
+      repoId: "example/atlas", url: "https://github.com/example/atlas.git", localPath: realpathSync.native(moved),
+    });
   });
 
   // bin/gander runs inside a checkout, so asking it to open a pull request should not

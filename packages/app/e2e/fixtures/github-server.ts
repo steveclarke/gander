@@ -29,6 +29,9 @@ export interface PullRequestFixture {
   closedAs?: "merged" | "closed";
   draft?: boolean;
   updatedAt?: string;
+  createdAt?: string;
+  changedFiles?: number;
+  opinionatedReviews?: string[];
   requestedReviewers?: string[];
   checks?: string | null;
   status?: string;
@@ -57,6 +60,8 @@ export class GithubServer {
   private readonly repositoryTokens = new Map<string, string>();
   private readonly tokenAccounts = new Map<string, string>();
   private readonly repositories = new Map<string, RepositoryResponse>();
+  graphqlDelay = 0;
+  restDelay = 0;
   beforeInboxList?: () => void | Promise<void>;
   beforeInboxCandidate?: () => void | Promise<void>;
   inboxListRequests = 0;
@@ -78,6 +83,10 @@ export class GithubServer {
   private constructor() {
     this.server = Fastify({ logger: false });
     this.server.addHook("onRequest", async () => { this.githubRequests++; });
+    this.server.addHook("preHandler", async request => {
+      const delay = request.url === "/graphql" ? this.graphqlDelay : this.restDelay;
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    });
     this.server.post<{ Body: { query?: string; variables?: { ids?: string[]; input?: { pullRequestId?: string; path?: string }; [key: string]: unknown } } }>(
       "/graphql",
       async (request, reply) => {
@@ -125,15 +134,19 @@ export class GithubServer {
           if (deniedField) return { errors: [{ message: this.rollupUnavailableTokens.has(token) && deniedField === "statusCheckRollup" ? "Something went wrong while reading statusCheckRollup" : `Resource not accessible for ${deniedField}`, path: ["repository", deniedField] }] };
           await this.beforeInboxCandidate?.();
           const repoId = `${variables.owner}/${variables.name}`;
+          const number = Number(variables.number);
+          const repo = this.repositories.get(repoId);
+          if (repo) repo.detailsCount.set(number, (repo.detailsCount.get(number) ?? 0) + 1);
+          await this.beforeDetails?.(repoId, number);
           const pr = this.repositories.get(repoId)?.pullRequests.find(pr => pr.number === variables.number);
           if (!this.accepts(request.headers.authorization, repoId)) return { errors: [{ message: "Repository forbidden" }] };
           if (!pr || this.unavailableRepositories.has(repoId)) return { errors: [{ message: "Pull request unavailable" }] };
           return { data: { viewer, rateLimit, repository: { pullRequest: this.graphqlPr(repoId, pr, query) } } };
         }
-        if (request.body.query?.includes("query InboxReviewRequests")) {
+        if (request.body.query?.includes("query InboxOpinionatedReviews")) {
           for (const [repoId, repo] of this.repositories) {
             const pr = repo.pullRequests.find(pr => this.pullRequestId(repoId, pr.number) === variables.id);
-            if (pr && this.accepts(request.headers.authorization, repoId)) return { data: { rateLimit, node: { reviewRequests: this.graphqlRequests(pr, Number(variables.cursor ?? 0)) } } };
+            if (pr && this.accepts(request.headers.authorization, repoId)) return { data: { rateLimit, node: { latestOpinionatedReviews: this.graphqlReviews(pr, Number(variables.cursor ?? 0)) } } };
           }
           return { errors: [{ message: "Pull request unavailable" }] };
         }
@@ -299,11 +312,11 @@ export class GithubServer {
     };
   }
 
-  private graphqlRequests(pr: PullRequestFixture, offset = 0) {
-    const logins = pr.requestedReviewers ?? [];
+  private graphqlReviews(pr: PullRequestFixture, offset = 0) {
+    const reviews = pr.opinionatedReviews ?? [];
     return {
-      pageInfo: { hasNextPage: logins.length > offset + 20, endCursor: String(offset + 20) },
-      nodes: logins.slice(offset, offset + 20).map(login => ({ requestedReviewer: { login } })),
+      pageInfo: { hasNextPage: reviews.length > offset + 20, endCursor: String(offset + 20) },
+      nodes: reviews.slice(offset, offset + 20).map(state => ({ state })),
     };
   }
 
@@ -314,9 +327,10 @@ export class GithubServer {
       headRefOid: pr.headSha, baseRefOid: pr.baseSha, headRefName: pr.headRef ?? "feature", baseRefName: pr.baseRef ?? "main",
       state: pr.closedAs === "merged" ? "MERGED" : pr.closedAs === "closed" ? "CLOSED" : "OPEN",
       isDraft: pr.draft ?? false, updatedAt: pr.updatedAt ?? "2026-01-01T00:00:00.000Z",
-      author: { login: author.login, __typename: author.type ?? "User" },
+      author: { login: author.login, __typename: author.type ?? "User", name: author.name ?? null, avatarUrl: author.avatarUrl ?? "" },
       assignees: { nodes: (pr.assignees ?? []).map(actor => ({ login: actor.login, name: actor.name ?? null, avatarUrl: actor.avatarUrl ?? "" })) },
-      reviewRequests: this.graphqlRequests(pr),
+      latestOpinionatedReviews: this.graphqlReviews(pr),
+      createdAt: pr.createdAt ?? pr.updatedAt ?? "2026-01-01T00:00:00.000Z", changedFiles: pr.changedFiles ?? 2,
       commits: { nodes: [{ commit: { oid: pr.headSha, ...(query.includes("statusCheckRollup") ? { statusCheckRollup: pr.checks ? { state: pr.checks } : null } : {}),
         ...(query.includes("status { state contexts") ? { status: pr.status ? { state: pr.status, contexts: [{ state: pr.status }] } : null } : {}) } }] },
     };

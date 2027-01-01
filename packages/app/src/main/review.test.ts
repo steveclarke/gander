@@ -9,7 +9,7 @@ import { buildServer } from "../../../service/src/server.js";
 import { openStorage, type Storage } from "../../../service/src/storage.js";
 import { makeFixtureRepo, type FixtureRepo } from "./fixtures.js";
 import { createGitEngine, type GitEngine } from "./git.js";
-import { createServiceClient, ServiceConnectionError } from "./service-client.js";
+import { createServiceClient } from "./service-client.js";
 import { STALE_SERVICE_DATA_WRITE_ERROR } from "../service-errors.js";
 import { createReviewer as createRealReviewer, type Reviewer, type ReviewerDeps } from "./review.js";
 
@@ -81,7 +81,7 @@ describe("review pipeline", () => {
       getPr: async () => ({ pr }),
       enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "first-machine",
     });
-    await stacked.listPrsWithProgress(repo);
+    await stacked.openPr(repo, pr.number);
     await advanceReviewedFile();
     listedSibling = { ...sibling, headSha: (await currentPr(fixture)).headSha };
     await service.setPrContext(repo, sibling.number, {
@@ -159,7 +159,7 @@ describe("review pipeline", () => {
     expect(storage.listNotes(repo, 1)).toEqual([]);
   });
 
-  it("opens the review and lists progress when remote ref verification fails", async () => {
+  it("opens the review without mutating saved state when remote ref verification fails", async () => {
     const repo = "acme/atlas";
     await reviewer.openPr(repo, 1);
     await reviewer.setChecked(repo, 1, "a.rb", true);
@@ -189,12 +189,7 @@ describe("review pipeline", () => {
 
     expect((await failing.openPr(repo, 1)).files[0]).toMatchObject({ checked: false, changedSince: true });
     expect(checks).toHaveLength(1);
-    const progress = await failing.listPrsWithProgress(repo);
-    expect(progress.map((item) => item.reviewProgress)).toEqual([{ done: 0, total: 2 }, { done: 0, total: 2 }]);
-    expect(checks).toEqual([
-      ["refs/pull/1/head", "refs/heads/main"],
-      ["refs/pull/1/head", "refs/heads/main", "refs/pull/2/head"],
-    ]);
+    expect(checks).toEqual([["refs/pull/1/head", "refs/heads/main"]]);
     expect(storage.getReview(repo, 1).files[0]).toEqual(old);
     expect(storage.getReview(repo, 2).files[0]?.checked).toBe(true);
   });
@@ -227,7 +222,7 @@ describe("review pipeline", () => {
     expect(storage.getReview(repo, 1).files[0]?.headHash).toBe(view.files[0]!.headHash);
   });
 
-  it("preserves a checkoff saved by another client during the PR list fetch", async () => {
+  it("preserves a checkoff saved by another client during the review fetch", async () => {
     const repo = "acme/atlas";
     await reviewer.openPr(repo, 1);
     await reviewer.setChecked(repo, 1, "a.rb", true);
@@ -247,22 +242,22 @@ describe("review pipeline", () => {
     const summaries = createReviewer({
       git: {
         ...git,
-        async fetchPrs(clone, prs) {
+        async fetchPr(clone, prNumber, baseRef, known) {
           await other.openPr(repo, 1);
           await other.setChecked(repo, 1, "a.rb", true);
-          await git.fetchPrs(clone, prs);
+          await git.fetchPr(clone, prNumber, baseRef, known);
         },
       },
       service: service(), listPrs: async () => [await currentPr(fixture)],
       enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "test-machine",
     });
 
-    const listed = await summaries.listPrsWithProgress(repo);
+    const view = await summaries.openPr(repo, 1);
     expect(storage.getReview(repo, 1).files[0]).toMatchObject({ checked: true, machine: "other-machine" });
-    expect(listed[0]?.reviewProgress).toEqual({ done: 1, total: 2 });
+    expect(view.files.filter(file => file.checked)).toHaveLength(1);
   });
 
-  it.each([SERVICE_VERSION, "0.11.0"])("protects checkoffs with a lagging listing on service %s", async (version) => {
+  it.each([SERVICE_VERSION, "0.11.0"])("protects checkoffs when the reviewed content changes on service %s", async (version) => {
     await server.close();
     const methods: string[] = [];
     server = buildServer({ storage, token: "t", version });
@@ -294,64 +289,7 @@ describe("review pipeline", () => {
     const newest = storage.getReview(repo, 1).files[0];
     expect(newest).toMatchObject({ checked: true, machine: "test-machine" });
 
-    methods.length = 0;
-    expect((await lagging.listPrsWithProgress(repo))[0]?.reviewProgress).toEqual({ done: 0, total: 2 });
-    expect(methods).toEqual(["GET", "GET"]);
     expect(storage.getReview(repo, 1).files[0]).toEqual(newest);
-  });
-
-  it("derives menu progress from current file content with one batched fetch", async () => {
-    const beforeReview = await reviewer.listPrsWithProgress("acme/atlas");
-    expect(beforeReview[0]?.reviewProgress).toBeNull();
-
-    await reviewer.openPr("acme/atlas", 1);
-    await reviewer.setCheckedMany("acme/atlas", 1, ["a.rb", "b.rb"], true);
-
-    let batchFetches = 0;
-    let individualFetches = 0;
-    const baseEngine = createGitEngine(clonesRoot);
-    const countingEngine: GitEngine = {
-      ...baseEngine,
-      async fetchPr(clone, prNumber, baseRef) {
-        individualFetches += 1;
-        return baseEngine.fetchPr(clone, prNumber, baseRef);
-      },
-      async fetchPrs(clone, prs) {
-        batchFetches += 1;
-        return baseEngine.fetchPrs(clone, prs);
-      },
-    };
-    const summaryService = createServiceClient(() => ({ url: `http://127.0.0.1:${port}`, token: "t" }));
-    const summaries = createReviewer({
-      git: countingEngine,
-      service: summaryService,
-      listPrs: async () => [await currentPr(fixture)],
-      enqueueFilesViewed: () => {},
-      repoUrl: () => fixture.dir,
-      machine: "test-machine",
-    });
-
-    expect((await summaries.listPrsWithProgress("acme/atlas"))[0]?.reviewProgress).toEqual({ done: 2, total: 2 });
-    expect(batchFetches).toBe(1);
-    expect(individualFetches).toBe(0);
-
-    await server.close();
-    await expect(summaries.listPrsWithProgress("acme/atlas")).rejects.toThrow(ServiceConnectionError);
-
-    await fixture.git(["checkout", "feature"]);
-    writeFileSync(join(fixture.dir, "a.rb"), "class A\n  def go; puts 1; end\nend\n");
-    await fixture.git(["add", "-A"]);
-    await fixture.git(["commit", "--amend", "-m", "change reviewed content"]);
-    await fixture.git(["update-ref", "refs/pull/1/head", await fixture.git(["rev-parse", "HEAD"])]);
-    await fixture.git(["checkout", "main"]);
-
-    server = buildServer({ storage, token: "t", version: SERVICE_VERSION });
-    await server.listen({ port, host: "127.0.0.1" });
-
-    expect((await summaries.listPrsWithProgress("acme/atlas"))[0]?.reviewProgress).toEqual({ done: 1, total: 2 });
-    expect(storage.getReview("acme/atlas", 1).files.find((file) => file.path === "a.rb")?.checked).toBe(false);
-    await expect(summaryService.putFileState("acme/atlas", 1, { path: "b.rb", checked: false }))
-      .rejects.toThrow(STALE_SERVICE_DATA_WRITE_ERROR);
   });
 
   it("openPr returns the PR's files with contents and unchecked state", async () => {
@@ -610,7 +548,6 @@ describe("review pipeline", () => {
     expect(loaded.files.find((file) => file.path === "a.rb")!.checked).toBe(false);
 
     await server.close();
-    await expect(reviewer.listPrsWithProgress("acme/atlas")).rejects.toThrow(ServiceConnectionError);
 
     await expect(reviewer.setChecked("acme/atlas", 1, "a.rb", true)).rejects.toThrow(
       /not saved and will not be retried/i,
@@ -835,6 +772,35 @@ it("keeps a closed review writable when the base tip moved but the merge base di
   expect(view.files.find(file => file.path === "a.rb")?.checked).toBe(true);
 });
 
+it.each([
+  { state: "same merge base", outdated: false },
+  { state: "changed merge base", outdated: true },
+  { state: "unreadable merge base", outdated: false },
+])("uses the same terminal diff warning on refresh and selection for $state", async ({ state, outdated }) => {
+  const repo = "acme/atlas";
+  let live = await currentPr(fixture);
+  let closed = false;
+  const client = createRealReviewer({
+    git: createGitEngine(clonesRoot),
+    service: createServiceClient(() => ({ url: `http://127.0.0.1:${port}`, token: "t" })),
+    listPrs: async () => [live],
+    getPr: async () => ({ pr: live, ...(closed ? { closedAs: "merged" as const } : {}) }),
+    enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "test-machine",
+  });
+  const original = await client.openPr(repo, 1);
+  if (state === "changed merge base") await fixture.git(["merge", "--ff-only", "feature"]);
+  else await advanceUnrelatedBase();
+  live = await currentPr(fixture);
+  if (state === "unreadable merge base") live = { ...live, baseSha: "0".repeat(40) };
+  expect(live.baseSha).not.toBe(original.pr.baseSha);
+  closed = true;
+  const refreshed = await client.refreshPr(repo, 1);
+  const selected = await client.retainedTerminalPr(repo, live, "merged");
+  expect([refreshed.diffOutdated, selected.diffOutdated]).toEqual([outdated, outdated]);
+  expect(selected.files.map(file => file.headHash)).toEqual(original.files.map(file => file.headHash));
+  expect(selected.serviceStateFresh).toBe(false);
+});
+
 it("rechecks a changed file in one click after an unrelated base tip advance", async () => {
   const repo = "acme/atlas";
   await reviewer.openPr(repo, 1);
@@ -876,7 +842,6 @@ it("keeps unrelated closed files writable when the recorded base cannot be fetch
   expect(retained.files.find(file => file.path === "a.rb")?.checkoffStale).toBe(true);
   await expect(old.setChecked(repo, 1, "a.rb", true)).rejects.toThrow(/reload/i);
   expect(storage.getReview(repo, 1).files[0]).toEqual(current);
-  // b.rb is no longer in the new diff, but nobody has reviewed it.
   expect((await old.setChecked(repo, 1, "b.rb", true)).view.files.find(file => file.path === "b.rb")?.checked).toBe(true);
 });
 
@@ -935,4 +900,182 @@ it("opens the exact verified base even when the fetched base ref has advanced", 
   const view = await exact.openVerifiedPr(repo, 1, { headSha: pr.headSha, baseSha: pr.baseSha });
   expect(view.reviewHeadSha).toBe(pr.headSha);
   expect(view.files.map(file => file.path)).toEqual(["a.rb", "b.rb"]);
+});
+
+it("re-verifies an exact open after waiting for an earlier load", async () => {
+  const repo = "acme/atlas";
+  const verified = await currentPr(fixture);
+  let hold = false;
+  let entered!: () => void;
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; });
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const client = createRealReviewer({
+    git: createGitEngine(clonesRoot),
+    service: createServiceClient(() => ({ url: `http://127.0.0.1:${port}`, token: "t" })),
+    listPrs: async () => [await currentPr(fixture)],
+    getPr: async () => {
+      const pr = await currentPr(fixture);
+      if (hold) { hold = false; entered(); await held; }
+      return { pr };
+    },
+    enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "test-machine",
+  });
+  await client.openPr(repo, 1);
+  hold = true;
+  const earlier = client.refreshPr(repo, 1);
+  await waiting;
+  const opening = client.openVerifiedPr(repo, 1, verified, undefined, verified);
+  const settled = Promise.allSettled([earlier, opening]);
+  try {
+    await advanceReviewedFile();
+    release();
+    const [, result] = await settled;
+    expect(result).toMatchObject({ status: "rejected", reason: expect.objectContaining({ message: expect.stringContaining("changed during verification") }) });
+  } finally { release(); await settled; }
+});
+
+it("re-verifies an exact open when an intervening write requires a retry", async () => {
+  const repo = "acme/atlas";
+  const verified = await currentPr(fixture);
+  const service = createServiceClient(() => ({ url: `http://127.0.0.1:${port}`, token: "t" }));
+  let hold = false;
+  let entered!: () => void;
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; });
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const client = createRealReviewer({
+    git: createGitEngine(clonesRoot),
+    service: { ...service, getReview: async (...args) => {
+      const state = await service.getReview(...args);
+      if (hold) { hold = false; entered(); await held; }
+      return state;
+    } },
+    listPrs: async () => [await currentPr(fixture)], getPr: async () => ({ pr: await currentPr(fixture) }),
+    enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "test-machine",
+  });
+  await client.openPr(repo, 1);
+  hold = true;
+  const opening = client.openVerifiedPr(repo, 1, verified, undefined, verified);
+  const settled = Promise.allSettled([opening]);
+  await waiting;
+  try {
+    await client.setChecked(repo, 1, "a.rb", true);
+    await advanceReviewedFile();
+    release();
+    const [result] = await settled;
+    expect(result).toMatchObject({ status: "rejected", reason: expect.objectContaining({ message: expect.stringContaining("changed during verification") }) });
+  } finally { release(); await settled; }
+});
+
+it("rejects a reviewed snapshot or image read that no longer matches the displayed file hashes", async () => {
+  const repo = "acme/atlas";
+  const first = await reviewer.openPr(repo, 1);
+  const saved = first.files.find(file => file.path === "a.rb")!;
+  const checked = (await reviewer.setChecked(repo, 1, saved.path, true)).view.files.find(file => file.path === saved.path)!.checkoff!;
+  expect(await reviewer.reviewedSnapshot(repo, 1, saved.path, checked)).toBe(saved.headContent);
+  await advanceReviewedFile();
+  const second = await reviewer.refreshPr(repo, 1);
+  const live = second.files.find(file => file.path === saved.path)!;
+  const rechecked = (await reviewer.setChecked(repo, 1, live.path, true)).view.files.find(file => file.path === live.path)!.checkoff!;
+  await expect(reviewer.reviewedSnapshot(repo, 1, saved.path, checked)).rejects.toThrow("does not match the displayed review");
+  expect(await reviewer.reviewedSnapshot(repo, 1, live.path, rechecked)).toBe(live.headContent);
+  await expect(reviewer.imagePreview(repo, 1, saved.path, { baseHash: saved.baseHash, headHash: saved.headHash })).rejects.toThrow("changed since the displayed review");
+});
+
+it("a late open refresh cannot replace an explicitly selected terminal view", async () => {
+  const repo = "acme/atlas";
+  let live = await currentPr(fixture);
+  let closed = false;
+  let gate: Promise<void> | null = null;
+  let entered!: () => void;
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; });
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const client = createRealReviewer({
+    git: createGitEngine(clonesRoot),
+    service: createServiceClient(() => ({ url: `http://127.0.0.1:${port}`, token: "t" })),
+    listPrs: async () => [live],
+    getPr: async () => {
+      const details = { pr: live, ...(closed ? { closedAs: "merged" as const } : {}) };
+      if (gate) { const pending = gate; gate = null; entered(); await pending; }
+      return details;
+    },
+    enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "test-machine",
+  });
+  const original = await client.openPr(repo, 1);
+  gate = held;
+  const refreshing = client.refreshPr(repo, 1);
+  await waiting;
+  try {
+    await advanceReviewedFile();
+    live = { ...await currentPr(fixture), title: "Live merged title" };
+    closed = true;
+    const retained = await client.retainedTerminalPr(repo, live, "merged");
+    expect(retained).toMatchObject({ closedAs: "merged", diffOutdated: true, serviceStateFresh: false });
+    release();
+    const after = await refreshing;
+    expect(after).toMatchObject({ closedAs: "merged", diffOutdated: true, serviceStateFresh: false });
+    expect(after.pr.title).toBe(live.title);
+    expect(after.files).toEqual(original.files);
+  } finally { release(); await refreshing.catch(() => {}); }
+});
+
+it.each([
+  { encoding: "Latin-1", bytes: Buffer.from("city,café\n", "latin1"), expected: "city,caf�\n" },
+  { encoding: "binary", bytes: Buffer.from([0x00, 0x01, 0xfe]), expected: null },
+])("returns the saved $encoding snapshot when its raw Git hash differs from decoded text", async ({ bytes, expected }) => {
+  const repo = "acme/atlas";
+  const path = "data.csv";
+  await fixture.git(["checkout", "feature"]);
+  writeFileSync(join(fixture.dir, path), bytes);
+  await fixture.git(["add", path]);
+  await fixture.git(["commit", "-m", "Add the reviewed data file"]);
+  await fixture.git(["update-ref", "refs/pull/1/head", await fixture.git(["rev-parse", "HEAD"])]);
+  await fixture.git(["checkout", "main"]);
+  const first = await reviewer.openPr(repo, 1);
+  const file = first.files.find(candidate => candidate.path === path)!;
+  expect(file.headContent).toBe(expected);
+  expect(file.headHash).not.toBeNull();
+  await reviewer.setChecked(repo, 1, path, true);
+  await fixture.git(["checkout", "feature"]);
+  writeFileSync(join(fixture.dir, path), "city,updated\n");
+  await fixture.git(["commit", "-am", "Change the reviewed data"]);
+  await fixture.git(["update-ref", "refs/pull/1/head", await fixture.git(["rev-parse", "HEAD"])]);
+  await fixture.git(["checkout", "main"]);
+  const live = (await reviewer.refreshPr(repo, 1)).files.find(candidate => candidate.path === path)!;
+  expect(live.changedSince).toBe(true);
+  expect(live.checkoff?.headHash).toBe(file.headHash);
+  await expect(reviewer.reviewedSnapshot(repo, 1, path, live.checkoff!)).resolves.toBe(expected);
+});
+
+it("rejects a snapshot when another reviewer replaces its checkoff during the content read", async () => {
+  const repo = "acme/atlas";
+  const service = createServiceClient(() => ({ url: `http://127.0.0.1:${port}`, token: "t" }));
+  let enter!: () => void;
+  let release!: () => void;
+  const entered = new Promise<void>(resolve => { enter = resolve; });
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const client = createReviewer({
+    git: createGitEngine(clonesRoot),
+    service: { ...service, async getSnapshot(repoId, number, path) {
+      const snapshot = await service.getSnapshot(repoId, number, path);
+      enter();
+      await held;
+      return snapshot;
+    } },
+    listPrs: async () => [await currentPr(fixture)],
+    enqueueFilesViewed: () => {}, repoUrl: () => fixture.dir, machine: "first-machine",
+  });
+  await client.openPr(repo, 1);
+  const checked = (await client.setChecked(repo, 1, "a.rb", true)).view.files.find(file => file.path === "a.rb")!.checkoff!;
+  const pending = client.reviewedSnapshot(repo, 1, "a.rb", checked);
+  await entered;
+  try {
+    await advanceReviewedFile();
+    await reviewer.openPr(repo, 1);
+    await reviewer.setChecked(repo, 1, "a.rb", true);
+    release();
+    await expect(pending).rejects.toThrow("does not match the displayed review");
+  } finally { release(); await pending.catch(() => {}); }
 });

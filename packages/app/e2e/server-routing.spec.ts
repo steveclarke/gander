@@ -1,5 +1,5 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { GanderApi } from "../src/api.js";
 import { SERVICE_VERSION } from "@gander/shared";
 import { test, expect } from "./fixtures/test.js";
@@ -39,18 +39,18 @@ test("two repositories keep separate servers through reviews, settings and resta
     const response = await fetch(`${world.serviceUrl}/api/reviews/${encodeURIComponent(team.repoId)}/1`, { headers: { Authorization: `Bearer ${world.serviceToken}` } });
     expect((await response.json()).files).toEqual([]);
     await review.openNotes();
-    const images = resolve(import.meta.dirname, "../../../docs/qa/server-per-repository");
-    await mkdir(images, { recursive: true });
-    await app.page.screenshot({ path: join(images, "team-review.png") });
-    await testInfo.attach("team-review", { path: join(images, "team-review.png"), contentType: "image/png" });
+    const reviewImage = testInfo.outputPath("team-review.png");
+    await app.page.screenshot({ path: reviewImage });
+    await testInfo.attach("team-review", { path: reviewImage, contentType: "image/png" });
     const settings = new SettingsDriver(app.page);
     await settings.open(); await settings.openConnectionCategory();
     await expect(app.page.locator(".connection-status")).toHaveText(["Connected", "Connected"]);
     await expect(settings.repository(personal.repoId)).toContainText("Notes save to Personal");
     await expect(settings.repository(team.repoId)).toContainText("Notes save to Team");
     await app.page.setViewportSize({ width: 1360, height: 1000 });
-    await app.page.screenshot({ path: join(images, "servers.png") });
-    await testInfo.attach("servers", { path: join(images, "servers.png"), contentType: "image/png" });
+    const serversImage = testInfo.outputPath("servers.png");
+    await app.page.screenshot({ path: serversImage });
+    await testInfo.attach("servers", { path: serversImage, contentType: "image/png" });
     await app.restart();
     review = new ReviewDriver(app.page);
     await review.workbench.selectRepository(personal.repoId);
@@ -63,7 +63,7 @@ test("two repositories keep separate servers through reviews, settings and resta
     await review.open(team.title); await review.expectProgress(1, 2);
     await expect(review.file("b.rb").getByRole("checkbox")).toHaveAttribute("aria-checked", "true");
     await review.openNotes(); await expect(app.page.locator(".note-item")).toContainText("QA example");
-    const oldView = await app.page.evaluate(async (repoId) => (window as unknown as { gander: GanderApi }).gander.openPr(repoId, 1), team.repoId);
+    const oldView = await app.page.evaluate(async (repoId) => (window as unknown as { gander: GanderApi }).gander.openInboxPr({ repoId, prNumber: 1 }), team.repoId);
     const originalNote = storage.listNotes(team.repoId, 1)[0]!;
     const created = await fetch(`${world.serviceUrl}/api/reviews/${encodeURIComponent(team.repoId)}/1/notes`, {
       method: "POST", headers: { Authorization: `Bearer ${world.serviceToken}`, "Content-Type": "application/json" },
@@ -110,7 +110,7 @@ for (const openReview of [false, true]) {
       const { page } = await world.launch({ connectionFromEnvironment: false });
       const review = new ReviewDriver(page);
       const row = review.pullRequest(repo.title);
-      const refresh = page.getByRole("button", { name: "Refresh pull requests" });
+      const refresh = page.getByRole("button", { name: "Refresh" });
       await review.workbench.openPullRequests();
       await expect(row).toBeVisible();
       if (openReview) {
@@ -120,27 +120,29 @@ for (const openReview of [false, true]) {
         // Seed the original server through the real IPC without opening a renderer review.
         await page.evaluate(async ({ repoId, number }) => {
           const api = (window as unknown as { gander: GanderApi }).gander;
-          const view = await api.openPr(repoId, number);
+          const view = await api.openInboxPr({ repoId, prNumber: number });
           await api.setChecked(repoId, number, "a.rb", true, view.reviewSessionId);
         }, { repoId: repo.repoId, number: repo.number });
         await refresh.click();
       }
-      await expect(row).toContainText("1/2 reviewed");
+      await expect.poll(async () => page.evaluate(async repoId => (await (window as unknown as { gander: GanderApi }).gander.inboxSnapshot()).rows.find(row => row.repoId === repoId)?.review?.files.filter(file => file.checked).length, repo.repoId)).toBe(1);
+      await review.workbench.openPullRequests();
       await row.hover();
       await world.stopService();
       await page.evaluate((repoId) =>
         (window as unknown as { gander: GanderApi }).gander.setRepoServer(repoId, "destination"), repo.repoId);
-      await expect(page.locator(".pull-section .empty.failed")).toContainText("Could not list pull requests.");
-      await expect(row).toHaveCount(0);
+      await expect.poll(() => page.evaluate(async () => (await (window as unknown as { gander: GanderApi }).gander.inboxSnapshot()).rows.some(row => !!row.service.error))).toBe(true);
+      await expect.poll(async () => page.evaluate(async repoId => (await (window as unknown as { gander: GanderApi }).gander.inboxSnapshot()).rows.find(row => row.repoId === repoId)?.review?.files.filter(file => file.checked).length ?? 0, repo.repoId)).toBe(0);
       await expect(page.getByText("Loading pull requests…")).toHaveCount(0);
       await expect(page.locator(".target-status")).toHaveCount(0);
 
       await world.startService();
       // Trigger the normal health/focus refresh without moving the pointer off the sidebar.
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await review.workbench.openPullRequests();
       await expect(row).toBeVisible();
-      await expect(row).not.toContainText("reviewed");
-      await expect(page.locator(".pull-section .empty.failed")).toHaveCount(0);
+      await expect.poll(async () => page.evaluate(async repoId => (await (window as unknown as { gander: GanderApi }).gander.inboxSnapshot()).rows.find(row => row.repoId === repoId)?.review?.files.length, repo.repoId)).toBe(0);
+      await expect.poll(() => page.evaluate(async () => (await (window as unknown as { gander: GanderApi }).gander.inboxSnapshot()).rows.some(row => !!row.service.error))).toBe(false);
     } finally {
       await origin.close();
       storage.close();
@@ -169,6 +171,51 @@ test("adds a tested server while existing repositories keep their migrated serve
   await restarted.open(); await restarted.openConnectionCategory();
   await expect(app.page.locator(".server-row")).toHaveCount(2);
   await expect(restarted.repository(repo.repoId)).toContainText("Notes save to Review server");
+});
+
+test("keeps a local checkout readable through review server changes and Finish", async ({ world }) => {
+  const repo = await world.addLocalRepository({ repoId: "example/checkout-review", title: "Review beside the checkout" });
+  const next = await world.addRepository({ repoId: "example/next-review", title: "Read the next review" });
+  world.github.updatePullRequest(next.repoId, { ...next, requestedReviewers: ["e2e-reviewer"] });
+  const storage = openStorage(join(world.root, "checkout-origin.db"));
+  const service = buildServer({ storage, token: "origin-token", version: SERVICE_VERSION });
+  const originUrl = await service.listen({ host: "127.0.0.1", port: 0 });
+  try {
+    const config = JSON.parse(await readFile(world.configPath, "utf8"));
+    delete config.serviceUrl; delete config.serviceToken;
+    config.servers = [
+      { id: "origin", name: "Original", url: originUrl, token: "origin-token" },
+      { id: "destination", name: "Replacement", url: world.serviceUrl, token: world.serviceToken },
+    ];
+    for (const entry of config.repos) entry.serverId = "origin";
+    await writeFile(world.configPath, JSON.stringify(config), { mode: 0o600 });
+    const { page } = await world.launch({ connectionFromEnvironment: false });
+    const review = new ReviewDriver(page);
+    await review.workbench.selectRepository(repo.repoId);
+    await review.workbench.selectWorktree("feature");
+    const explorer = page.locator('.local-view[aria-label="Explorer"]');
+    await explorer.locator(".tnode").filter({ hasText: "a.rb" }).click();
+    await expect(page.locator(".editor-area .view-lines")).toContainText("changed_locally");
+    await review.open(repo.title);
+    await page.evaluate(async repoId => (window as unknown as { gander: GanderApi }).gander.setRepoServer(repoId, "destination"), repo.repoId);
+    await expect(page.locator("footer")).toContainText("Notes: Replacement");
+    await expect(page.getByRole("button", { name: "Add note (N)" })).toBeEnabled();
+    await review.checkFile("a.rb");
+    await review.checkFile("b.rb");
+    await page.getByRole("button", { name: "Finish", exact: true }).click();
+    await expect(page.locator(".pulls-view")).toBeVisible();
+    await review.open(next.title);
+    await expect(page.getByRole("button", { name: "Add note (N)" })).toBeEnabled();
+    await page.locator('.rail-action[data-view="explorer"]').click();
+    await expect(explorer.locator(".project strong")).toHaveText("checkout-review");
+    await expect(explorer.locator(".project")).toContainText("feature");
+    await explorer.locator(".tnode").filter({ hasText: "untracked.txt" }).click();
+    await expect(page.locator(".editor-area .view-lines")).toContainText("new");
+    await expect(page.locator(".error-banner")).toHaveCount(0);
+  } finally {
+    await service.close();
+    storage.close();
+  }
 });
 
 for (const inFlight of [false, true]) {
@@ -210,7 +257,7 @@ for (const inFlight of [false, true]) {
       async function route(serverId: string, name: string): Promise<void> {
         await page.evaluate(({ repoId, serverId }) =>
           (window as unknown as { gander: GanderApi }).gander.setRepoServer(repoId, serverId), { repoId: repo.repoId, serverId });
-        await expect(page.locator("footer")).toContainText(`Notes save to ${name}`);
+        await expect(page.locator("footer")).toContainText(`Notes: ${name}`);
         await expect(page.getByRole("button", { name: "Fetch origin" })).toBeEnabled();
       }
 
@@ -251,7 +298,7 @@ for (const inFlight of [false, true]) {
         expect(storage.listNotes(repo.repoId, 1)).toHaveLength(1);
       } else {
         await expect(draft).toHaveValue(text);
-        await expect(composer).toContainText("a.rb:1");
+        await expect(composer).toContainText("a.rb:2");
         expect(storage.listNotes(repo.repoId, 1)).toEqual([]);
       }
     } finally {

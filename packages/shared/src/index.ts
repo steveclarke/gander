@@ -213,14 +213,6 @@ export interface PrSummary {
   headSha: string;
 }
 
-export interface ReviewProgress { done: number; total: number; }
-
-/** GitHub's pull request summary joined with content-derived review progress. */
-export interface PrListItem extends PrSummary {
-  /** null until at least one file has a retained review snapshot. */
-  reviewProgress: ReviewProgress | null;
-}
-
 export interface RepoEntry {
   /** The review server selected at registration; absent until one is configured. */
   serverId?: string;

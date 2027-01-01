@@ -2,7 +2,7 @@
 import { computed, watch } from "vue";
 import type { Store } from "../store.js";
 import { buildTree, dirState, filesUnder, type TreeNode } from "../tree.js";
-import { collapsedDirs, cursor, reviewTreeFiles, toggleCollapsed } from "../tree-nav.js";
+import { collapsedDirs, collapsedLocalDirs, cursor, reviewTreeFiles, swapFolded } from "../tree-nav.js";
 import { iconThemeShowsExplorerArrows } from "../icon-theme.js";
 import { useTreeIcons, treeTypographyStyle } from "../composables/use-tree-icons.js";
 import { basename } from "../paths.js";
@@ -23,11 +23,18 @@ const props = withDefaults(defineProps<{
   showStatus?: boolean;
   jumpTargets?: ReadonlyMap<string, JumpTarget>;
 }>(), { showStatus: true });
+const emit = defineEmits<{ select: [path: string] }>();
 
+const STATUS: Record<string, string> = { M: "Changed", A: "New", D: "Deleted", R: "Renamed" };
 const depth = computed(() => props.depth ?? 0);
 const nodes = computed(() => props.nodes ?? buildTree(reviewTreeFiles(props.files ?? props.store.files())));
 const showStatus = computed(() => props.showStatus);
 const local = computed(() => props.store.isLocal());
+const folded = computed(() => local.value ? collapsedLocalDirs : collapsedDirs);
+function toggleFolder(path: string): void {
+  if (!local.value) cursor.value = path;
+  if (folded.value.has(path)) folded.value.delete(path); else folded.value.add(path);
+}
 const rootTypographyStyle = computed(() => treeTypographyStyle(depth.value, props.typography));
 const { fileIcon, folderIcon } = useTreeIcons(() => props.iconTheme);
 
@@ -68,8 +75,11 @@ function dirAriaChecked(node: TreeNode & { type: "dir" }): boolean | "mixed" {
 // Directory paths carry no PR identity, and `store.openPr` reassigns `view` in one step
 // (never through a null in between), so switching PRs within the same repo never unmounts
 // this component. Clear stale collapse state whenever the reviewed PR changes.
-const prIdentity = computed(() => `${props.store.currentRepoId ?? ""}#${props.store.view?.pr.number ?? props.store.localView?.worktree.path ?? ""}`);
-watch(prIdentity, () => { if (depth.value === 0) collapsedDirs.clear(); });
+const prIdentity = computed(() => JSON.stringify([props.store.view?.reviewServerKey, props.store.currentRepoId, props.store.view?.pr.number, props.store.localView?.worktree.path]));
+watch(prIdentity, (to, from) => {
+  if (depth.value !== 0) return;
+  if (local.value) collapsedLocalDirs.clear(); else swapFolded(from, to);
+});
 
 function checkDir(node: TreeNode & { type: "dir" }) {
   const files = filesUnder(node).filter((file): file is PrFile => "checked" in file);
@@ -102,16 +112,18 @@ function jumpShortcut(path: string): string | undefined {
       <div
         v-if="node.type === 'dir'"
         class="tnode isdir"
-        :class="{ cur: node.path === cursor }"
-        :style="{ paddingLeft: `${10 + depth * 16}px` }"
+        :aria-expanded="!folded.has(node.path)"
+        :title="`${folded.has(node.path) ? 'Unfold' : 'Fold'} ${node.path}`"
+        :class="{ cur: !local && node.path === cursor }"
+        :style="{ paddingLeft: `${8 + depth * 12}px`, '--compact-indent': `${2 + Math.min(depth, 3) * 4}px` }"
         :aria-keyshortcuts="jumpShortcut(node.path)"
         role="button"
         tabindex="0"
-        @click="cursor = node.path; toggleCollapsed(node.path)"
-        @keydown.enter.space.prevent="toggleCollapsed(node.path)"
+        @click="toggleFolder(node.path)"
+        @keydown.enter.space.prevent="toggleFolder(node.path)"
       >
         <component
-          :is="collapsedDirs.has(node.path) ? ChevronRight : ChevronDown"
+          :is="folded.has(node.path) ? ChevronRight : ChevronDown"
           v-if="iconThemeShowsExplorerArrows(iconTheme)"
           class="hierarchy-slot chev"
           :size="14"
@@ -123,6 +135,7 @@ function jumpShortcut(path: string): string | undefined {
           :class="{ on: dirStateFor(node) === 'all', part: dirStateFor(node) === 'some' }"
           role="checkbox"
           :aria-checked="dirAriaChecked(node)"
+          :title="dirStateFor(node) === 'all' ? 'Unmark folder' : 'Mark folder reviewed'"
           tabindex="0"
           @click.stop="checkDir(node)"
           @keydown.enter.space.stop.prevent="checkDir(node)"
@@ -131,7 +144,7 @@ function jumpShortcut(path: string): string | undefined {
           <Check v-else :size="12" :stroke-width="3" />
         </span>
         <span v-else class="review-slot" aria-hidden="true" />
-        <FileIcon :icon="folderIcon(node.name, !collapsedDirs.has(node.path))" />
+        <FileIcon :icon="folderIcon(node.name, !folded.has(node.path))" />
         <span class="fname">
           <template v-for="(part, index) in nameParts(node.path, node.name)" :key="index">
             <mark v-if="part.matched" class="jump-match">{{ part.text }}</mark>
@@ -141,24 +154,26 @@ function jumpShortcut(path: string): string | undefined {
         <span v-if="jumpTargets?.get(node.path)?.label" class="jump-label" aria-hidden="true">{{ jumpTargets.get(node.path)?.label }}</span>
       </div>
       <FileTree
-        v-if="node.type === 'dir' && !collapsedDirs.has(node.path)"
+        v-if="node.type === 'dir' && !folded.has(node.path)"
         :store="store"
         :icon-theme="iconTheme"
         :nodes="node.children"
         :depth="depth + 1"
         :show-status="showStatus"
         :jump-targets="jumpTargets"
+        @select="emit('select', $event)"
       />
       <div
         v-if="node.type === 'file'"
         class="tnode"
-        :class="{ sel: node.file.path === store.selectedPath, cur: node.file.path === cursor, checked: reviewFile(node)?.checked }"
-        :style="{ paddingLeft: `${10 + depth * 16}px` }"
+        :class="{ sel: node.file.path === store.selectedPath, cur: !local && node.file.path === cursor, checked: reviewFile(node)?.checked }"
+        :style="{ paddingLeft: `${8 + depth * 12}px`, '--compact-indent': `${2 + Math.min(depth, 3) * 4}px` }"
         :aria-keyshortcuts="jumpShortcut(node.file.path)"
+        :title="node.file.path"
         role="button"
         tabindex="0"
-        @click="cursor = node.file.path; store.select(node.file.path)"
-        @keydown.enter.space.prevent="store.select(node.file.path)"
+        @click="emit('select', node.file.path)"
+        @keydown.enter.space.prevent="emit('select', node.file.path)"
       >
         <span class="hierarchy-slot" aria-hidden="true" />
         <span
@@ -167,6 +182,7 @@ function jumpShortcut(path: string): string | undefined {
           :class="{ on: reviewFile(node)?.checked }"
           role="checkbox"
           :aria-checked="reviewFile(node)?.checked"
+          :title="reviewFile(node)?.checked ? 'Unmark reviewed' : 'Mark reviewed'"
           tabindex="0"
           @click.stop="toggleFile(node.file.path, reviewFile(node)?.checked ?? false)"
           @keydown.enter.space.stop.prevent="toggleFile(node.file.path, reviewFile(node)?.checked ?? false)"
@@ -186,8 +202,8 @@ function jumpShortcut(path: string): string | undefined {
                once there is more than one. -->
           <span v-if="noteCounts.get(node.file.path)! > 1" class="note-count">{{ noteCounts.get(node.file.path) }}</span>
         </span>
-        <span v-if="reviewFile(node)?.changedSince" class="delta-mark" title="Changed since your review" />
-        <span v-if="showStatus" class="st" :class="node.file.status">{{ node.file.status }}</span>
+        <span v-if="reviewFile(node)?.changedSince" class="delta-mark" title="Changed since review" />
+        <span v-if="showStatus" class="st" :class="node.file.status" :title="STATUS[node.file.status]">{{ node.file.status }}</span>
       </div>
     </template>
   </div>

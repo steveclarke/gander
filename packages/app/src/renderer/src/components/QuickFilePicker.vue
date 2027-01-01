@@ -51,20 +51,22 @@ function move(delta: 1 | -1): void {
   activeIndex.value = (activeIndex.value + delta + matches.value.length) % matches.value.length;
 }
 
-function choose(path = matches.value[activeIndex.value]?.path): void {
-  if (path !== undefined) finish("select", path);
+function choose(path = matches.value[activeIndex.value]?.path, pointer = false): void {
+  if (path !== undefined) finish("select", path, pointer);
 }
 
-async function finish(action: "close" | "select", path?: string): Promise<void> {
+async function finish(action: "close" | "select", path?: string, pointer = false): Promise<void> {
   dialog.value?.close();
   if (action === "select" && path !== undefined) emit("select", path);
   else emit("close");
   await nextTick();
-  if (returnFocus?.isConnected) returnFocus.focus();
+  if (pointer) {
+    if (document.activeElement === returnFocus) returnFocus?.blur();
+  } else if (returnFocus?.isConnected) returnFocus.focus();
 }
 
 function closeFromBackdrop(event: MouseEvent): void {
-  if (event.target === event.currentTarget) void finish("close");
+  if (event.target === event.currentTarget) void finish("close", undefined, event.detail > 0);
 }
 
 function pathParts(path: string, matchIndices: number[]): Array<{ text: string; matched: boolean }> {
@@ -117,7 +119,7 @@ function pathParts(path: string, matchIndices: number[]): Array<{ text: string; 
           role="option"
           :aria-selected="index === activeIndex"
           @mousemove="activeIndex = index"
-          @click="choose(match.path)"
+          @click="choose(match.path, $event.detail > 0)"
         >
           <FileIcon :icon="fileIcon(match.path)" />
           <span class="path">
