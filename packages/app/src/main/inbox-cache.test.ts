@@ -9,6 +9,7 @@ import { makeFixtureRepo, type FixtureRepo } from "./fixtures.js";
 import { createGitEngine } from "./git.js";
 import { createInboxCache, type InboxDeps } from "./inbox-cache.js";
 import { Inbox } from "./inbox.js";
+import { inboxContent } from "./inbox-content.js";
 import { createReviewer } from "./review.js";
 import { createServiceClient } from "./service-client.js";
 import { getInboxPr, getPullRequest, listInboxPrs, listOpenPrs, createGithubTokenResolver, enrichInboxChecks } from "./github.js";
@@ -102,6 +103,18 @@ describe("cross-project inbox integration", () => {
     }
   });
 
+  it.each(["0.11.2", "0.11.4"])("uses the server's Finish capability when every file is checked (%s)", async version => {
+    const { cache, deps, repositories, services } = await integration(version);
+    const repo = repositories[0]!;
+    const { pr } = await getInboxPr(repo.repoId, 1, github.token);
+    const files = await inboxContent(deps.git, repo.repoId, repo.url, pr);
+    for (const file of files) services[0]!.storage.putFileState(repo.repoId, 1, { ...file, checked: true, machine: "fixture" });
+    const row = (await cache.refresh()).rows.find(row => row.repoId === repo.repoId);
+    expect(row?.supportsFinish).toBe(version === "0.11.4");
+    expect(row?.needsYou).toBe(version === "0.11.4");
+    expect(row?.reason).toBe(version === "0.11.4" ? "Review requested" : "Reviewed");
+  });
+
   it("groups three restricted credentials, uses each viewer, falls back to checks, and refreshes immediately", async () => {
     const repoIds = ["cedar/first", "birch/second", "maple/third"];
     const { deps, pr } = await integration("0.11.3", undefined, repoIds);
@@ -132,7 +145,7 @@ describe("cross-project inbox integration", () => {
     await vi.waitFor(() => expect(cache.snapshot().rows.every(row => row.pr.owner?.name === "Example Reviewer")).toBe(true));
     const firstRequests = github.githubRequests;
     const warmStarted = performance.now();
-    const warm = await cache.refresh();
+    const warm = await cache.refresh("force");
     expect(warm.rows).toHaveLength(40);
     expect(github.inboxListRequests).toBe(9);
     expect(github.checkRequests).toBe(40);
@@ -140,7 +153,7 @@ describe("cross-project inbox integration", () => {
     console.log(`40 PRs, three owners: initial rows ${firstMs.toFixed(0)} ms, ${firstRequests} total requests; quiet refresh ${(performance.now() - warmStarted).toFixed(0)} ms, ${github.githubRequests - firstRequests} total requests (including asynchronous enrichment)`);
     const down = repoIds[0]!;
     github.unavailableRepositories.add(down);
-    const next = await cache.refresh();
+    const next = await cache.refresh("force");
     expect(next.rows).toHaveLength(40);
     expect(next.repositories[down]?.error).toBeTruthy();
     expect(next.repositories[repoIds[1]!]?.error).toBeNull();
@@ -184,7 +197,7 @@ describe("cross-project inbox integration", () => {
     expect(first.rows.every(row => row.checks === null && row.github.error === null)).toBe(true);
     expect(github.inboxListRequests).toBe(3);
     await vi.waitFor(() => expect(github.checkRequests).toBe(4));
-    await cache.refresh();
+    await cache.refresh("force");
     for (const repo of repositories) {
       const detail = await getInboxPr(repo.repoId, 1, github.token);
       await enrichInboxChecks(repo.repoId, [detail.pr], github.token);
@@ -230,10 +243,105 @@ describe("cross-project inbox integration", () => {
     const { cache, repositories, pr } = await integration();
     await cache.refresh();
     github.updatePullRequest(repositories[0]!.repoId, { ...pr, title: "Changed immediately" });
-    expect((await cache.refresh()).rows.find(row => row.repoId === repositories[0]!.repoId)?.pr.title).toBe("Changed immediately");
+    expect((await cache.refresh("all")).rows.find(row => row.repoId === repositories[0]!.repoId)?.pr.title).toBe(pr.title);
+    expect(github.inboxListRequests).toBe(1);
+    expect((await cache.refresh("force")).rows.find(row => row.repoId === repositories[0]!.repoId)?.pr.title).toBe("Changed immediately");
     expect(github.inboxListRequests).toBe(2);
     await cache.refresh("service");
     expect(github.inboxListRequests).toBe(2);
+  });
+
+  it("coalesces force presses during a listing and throttles automatic all refresh", async () => {
+    const { cache } = await integration();
+    let entered!: () => void;
+    let release!: () => void;
+    const firstEntered = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    github.beforeInboxList = async () => { entered(); await gate; };
+    const automatic = cache.refresh("all");
+    await firstEntered;
+    const first = cache.refresh("force");
+    const second = cache.refresh("force");
+    const third = cache.refresh("force");
+    expect(second).toBe(first);
+    expect(third).toBe(first);
+    expect(cache.refresh("all")).toBe(automatic);
+    github.beforeInboxList = undefined;
+    release();
+    await Promise.all([automatic, first, second, third]);
+    expect(github.inboxListRequests).toBe(2);
+    await cache.refresh("all");
+    expect(github.inboxListRequests).toBe(2);
+  });
+
+  it("keeps a late check mark across a newer service refresh", async () => {
+    let serviceGate: Promise<void> | undefined;
+    const { cache, pr, repositories } = await integration("0.11.4", async () => { await serviceGate; });
+    github.rollupDeniedTokens.add(github.token);
+    const repoId = repositories[0]!.repoId;
+    github.register(repoId, [{ ...pr, action: "success" }]);
+    let actionsRelease!: () => void;
+    const actionsGate = new Promise<void>(resolve => { actionsRelease = resolve; });
+    github.beforeActions = async () => { await actionsGate; return undefined; };
+    await cache.refresh();
+    let serviceRelease!: () => void;
+    serviceGate = new Promise<void>(resolve => { serviceRelease = resolve; });
+    const newer = cache.refresh("service");
+    try {
+      actionsRelease();
+      await vi.waitFor(() => expect(cache.snapshot().rows.find(row => row.repoId === repoId)?.checks).toBe("SUCCESS"));
+    } finally { serviceRelease(); await newer; }
+    expect(cache.snapshot().rows.find(row => row.repoId === repoId)?.checks).toBe("SUCCESS");
+  });
+
+  it("discards late check marks after a repository changes sign-in", async () => {
+    const { deps, pr, repositories } = await integration();
+    const repoId = repositories[0]!.repoId;
+    const oldToken = github.token;
+    let token = oldToken;
+    deps.withToken = (repo, operation) => operation(repo === repoId ? token : oldToken);
+    github.rollupDeniedTokens.add(oldToken);
+    github.register(repoId, [{ ...pr, requestedReviewers: [], action: "success" }]);
+    let entered!: () => void;
+    let release!: () => void;
+    const enteredGate = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    github.beforeActions = async repo => {
+      if (repo === repoId) { entered(); await gate; }
+      return undefined;
+    };
+    const cache = createInboxCache(deps);
+    await cache.refresh();
+    await enteredGate;
+    const detail = await getInboxPr(repoId, 1, oldToken);
+    try {
+      token = "fixture-new-token";
+      github.requireToken(repoId, token);
+      await cache.refresh("force");
+      expect(cache.snapshot().rows.find(row => row.repoId === repoId)?.checks).toBeNull();
+    } finally { release(); }
+    await enrichInboxChecks(repoId, [detail.pr], oldToken);
+    expect(cache.snapshot().rows.find(row => row.repoId === repoId)?.checks).toBeNull();
+  });
+
+  it("uses only the latest Actions run for each workflow and event", async () => {
+    const { pr, repositories } = await integration();
+    const repoId = repositories[0]!.repoId;
+    github.rollupDeniedTokens.add(github.token);
+    const run = { workflow_id: 7, event: "pull_request", run_number: 2, run_attempt: 1, status: "completed", conclusion: "success" };
+    const older = { ...run, run_number: 1, conclusion: "cancelled" };
+    const cancelledAttempt = { ...run, run_attempt: 1, conclusion: "cancelled" };
+    const retry = { ...run, run_attempt: 2 };
+    github.register(repoId, [{ ...pr, actionRuns: [older, cancelledAttempt, retry] }]);
+    async function checks() {
+      const listing = await listInboxPrs([repoId], github.token);
+      const source = listing.repositories[repoId];
+      if (!source || "error" in source) throw new Error("Missing listing");
+      return (await enrichInboxChecks(repoId, source.prs, github.token))[0]?.checks;
+    }
+    expect(await checks()).toBe("SUCCESS");
+    github.register(repoId, [{ ...pr, headSha: "c".repeat(40), actionRuns: [retry, { ...run, event: "push", conclusion: "failure" }] }]);
+    expect(await checks()).toBe("FAILURE");
   });
 
   it("uses the signed-in viewer for each credential when verifying requests", async () => {

@@ -29,4 +29,4 @@ export interface InboxSnapshot {
   repositories: Record<string, InboxSource>;
 }
 
-export type InboxRefresh = "all" | "service";
+export type InboxRefresh = "all" | "service" | "force";
