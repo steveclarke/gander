@@ -29,7 +29,7 @@ interface CachedCandidateList {
 }
 
 type GithubFacts = { pr: GithubInboxPr; source: InboxSource; viewer: string; credentialHash: string };
-type CheckMark = { headSha: string; credentialHash: string; viewer: string; checks: string | null };
+type CheckMark = { headSha: string; credentialHash: string; viewer: string; checks: string | null; listingSequence: number };
 const credentialHash = (token: string) => createHash("sha256").update(token).digest("hex");
 interface ContentFacts { head: string; base: string; files: ChangedFile[] }
 
@@ -200,6 +200,7 @@ export function createInboxCache(deps: InboxDeps) {
           continue;
         }
         nextSources[repo.repoId] = { observedAt: source.observedAt, error: null };
+        const sourceHash = credentialHash(source.token);
         const numbers = new Set(source.prs.map(pr => pr.number));
         for (const [key, value] of nextGit) {
           if (key.startsWith(repo.repoId + "#") && !numbers.has(value.pr.number)) {
@@ -215,7 +216,7 @@ export function createInboxCache(deps: InboxDeps) {
             }
             try {
               const detail = await getInboxPr(repo.repoId, value.pr.number, source.token);
-              nextGit.set(key, { pr: detail.pr, source: fresh(), viewer: detail.viewer, credentialHash: credentialHash(source.token) });
+              nextGit.set(key, { pr: detail.pr, source: fresh(), viewer: detail.viewer, credentialHash: sourceHash });
               if (detail.pr.state !== "OPEN") {
                 terminalThisTick.add(key);
                 nextContent.delete(key);
@@ -227,8 +228,9 @@ export function createInboxCache(deps: InboxDeps) {
         }
         for (const pr of source.prs) {
           const key = inboxKey({ repoId: repo.repoId, prNumber: pr.number });
-          if (current()) checkMarks.delete(key);
-          nextGit.set(key, { pr, source: nextSources[repo.repoId]!, viewer: source.viewer, credentialHash: credentialHash(source.token) });
+          const mark = checkMarks.get(key);
+          if (current() && mark && (mark.headSha !== pr.headRefOid || mark.credentialHash !== sourceHash || mark.viewer !== source.viewer)) checkMarks.delete(key);
+          nextGit.set(key, { pr, source: nextSources[repo.repoId]!, viewer: source.viewer, credentialHash: sourceHash });
           seenThisTick.add(key);
         }
       }
@@ -250,7 +252,9 @@ export function createInboxCache(deps: InboxDeps) {
             const key = inboxKey({ repoId: repo.repoId, prNumber: mark.prNumber });
             const fact = github.get(key);
             if (!fact || fact.pr.headRefOid !== mark.headSha || fact.credentialHash !== hash || fact.viewer !== source.viewer) continue;
-            checkMarks.set(key, { headSha: mark.headSha, credentialHash: hash, viewer: source.viewer, checks: mark.checks });
+            const previousMark = checkMarks.get(key);
+            if (previousMark && previousMark.listingSequence > tick) continue;
+            checkMarks.set(key, { headSha: mark.headSha, credentialHash: hash, viewer: source.viewer, checks: mark.checks, listingSequence: tick });
             github.set(key, withCheckMark(key, fact));
           }
           rows = rows.map(row => rowWithCheck(row, publishedFacts));

@@ -210,6 +210,84 @@ describe("cross-project inbox integration", () => {
     expect(github.checkRequests).toBe(4);
   });
 
+  it("keeps the last check mark visible through automatic and forced listings", async () => {
+    const repoId = "example/marks";
+    const { cache, deps, pr, advancePoll } = await integration("0.11.4", undefined, [repoId]);
+    github.rollupDeniedTokens.add(github.token);
+    const observations: Array<string | null> = [];
+    deps.changed = snapshot => {
+      const row = snapshot.rows.find(row => row.repoId === repoId);
+      if (row) observations.push(row.checks);
+    };
+    let headSha = pr.headSha;
+    const action = (state: string) => github.register(repoId, [{ ...pr, headSha, requestedReviewers: [], action: state }]);
+    action("failure");
+    await cache.refresh();
+    await vi.waitFor(() => expect(cache.snapshot().rows[0]?.checks).toBe("FAILURE"));
+
+    async function delayedRefresh(kind: "all" | "force", next: string, previous: string | null) {
+      let entered!: () => void;
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      const started = new Promise<void>(resolve => { entered = resolve; });
+      github.beforeActions = async () => { entered(); await gate; return undefined; };
+      observations.length = 0;
+      action(next);
+      try {
+        const first = await cache.refresh(kind);
+        await started;
+        expect(first.rows[0]?.checks).toBe(previous);
+        expect(cache.snapshot().rows[0]?.checks).toBe(previous);
+        expect(observations.length).toBeGreaterThan(0);
+        expect(observations.every(mark => mark === previous)).toBe(true);
+      } finally { release(); }
+      await vi.waitFor(() => expect(cache.snapshot().rows[0]?.checks).toBe(next.toUpperCase()));
+      if (previous !== null) expect(observations).not.toContain(null);
+    }
+    advancePoll();
+    await delayedRefresh("all", "success", "FAILURE");
+    await delayedRefresh("force", "pending", "SUCCESS");
+    headSha = "e".repeat(40);
+    await delayedRefresh("force", "failure", null);
+  });
+
+  it("ignores an older check answer that arrives after a newer listing's answer", async () => {
+    const repoId = "example/mark-order";
+    const { cache, deps, pr } = await integration("0.11.4", undefined, [repoId]);
+    github.rollupDeniedTokens.add(github.token);
+    const first = { ...pr, requestedReviewers: [], action: "failure" };
+    const second = { ...pr, number: 2, headSha: "d".repeat(40), requestedReviewers: [], action: "success" };
+    github.register(repoId, [first, second]);
+    let entered!: () => void;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const enteredGate = new Promise<void>(resolve => { entered = resolve; });
+    github.beforeActions = async (_repo, sha) => {
+      if (sha === second.headSha) { entered(); await gate; }
+      return undefined;
+    };
+    await cache.refresh();
+    await enteredGate;
+    github.updatePullRequest(repoId, { ...first, action: "pending" });
+    github.updatePullRequest(repoId, { ...second, closedAs: "merged" });
+    const firstMarks: Array<string | null> = [];
+    let olderPublished!: () => void;
+    const olderPublication = new Promise<void>(resolve => { olderPublished = resolve; });
+    deps.changed = snapshot => {
+      firstMarks.push(snapshot.rows.find(row => row.prNumber === 1)?.checks ?? null);
+      if (snapshot.rows.find(row => row.prNumber === 2)?.checks === "SUCCESS") olderPublished();
+    };
+    try {
+      await cache.refresh("force");
+      await vi.waitFor(() => expect(cache.snapshot().rows.find(row => row.prNumber === 1)?.checks).toBe("PENDING"));
+      firstMarks.length = 0;
+    } finally { release(); }
+    await olderPublication;
+    expect(firstMarks).toContain("PENDING");
+    expect(firstMarks.every(mark => mark === "PENDING")).toBe(true);
+    expect(cache.snapshot().rows.find(row => row.prNumber === 1)?.checks).toBe("PENDING");
+  });
+
   it("rechecks red marks on the same head and rechecks green marks only on force", async () => {
     const repoId = "example/rerun";
     const { cache, pr, advancePoll } = await integration("0.11.4", undefined, [repoId]);

@@ -64,7 +64,7 @@ export class GithubServer {
   statusDeniedTokens = new Set<string>();
   actionsDeniedTokens = new Set<string>();
   checkRequests = 0;
-  beforeActions?: (repoId: string) => Promise<number | undefined>;
+  beforeActions?: (repoId: string, headSha: string) => Promise<number | undefined>;
   githubRequests = 0;
   inboxCandidateRequests = 0;
   conditionalListRequests = 0;
@@ -231,7 +231,7 @@ export class GithubServer {
       github.checkRequests++;
       const repoId = `${request.params.owner}/${request.params.repo}`;
       if (!github.accepts(request.headers.authorization, repoId) || github.actionsDeniedTokens.has(request.headers.authorization?.slice(7) ?? "")) return reply.code(403).send({ message: "Resource not accessible" });
-      const status = await github.beforeActions?.(repoId);
+      const status = await github.beforeActions?.(repoId, request.query.head_sha);
       if (status) return reply.code(status).send({ message: "Resource not accessible" });
       const pr = github.repositories.get(repoId)?.pullRequests.find(pr => pr.headSha === request.query.head_sha);
       return { workflow_runs: pr?.actionRuns ?? (pr?.action ? [{ workflow_id: 1, event: "pull_request", run_number: 1, run_attempt: 1, status: pr.action === "pending" ? "in_progress" : "completed", conclusion: pr.action === "pending" ? null : pr.action }] : []) };

@@ -55,7 +55,8 @@ Checks from either available source contribute to the displayed mark, and a
 missing permission leaves the pull request available. Green fallback marks
 are cached by credential, repository and head commit for the running app.
 Automatic listings recheck red, pending and unknown marks, and a forced
-refresh rechecks green marks too.
+refresh rechecks green marks too. The last mark remains visible while a new
+check read is in progress for the same repository, credential and head.
 
 ### Windows owner-specific credentials
 

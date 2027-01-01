@@ -64,7 +64,7 @@ test("warm scratch launch verifies and prepares a candidate while the global lis
     await expect.poll(() => world.github.conditionalListRequests).toBe(12);
     expect(world.github.inboxListRequests).toBe(9);
     await expect.poll(async () => (await app.page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.inboxSnapshot())).rows.every(row => row.checks === "SUCCESS")).toBe(true);
-    expect(world.github.checkRequests).toBe(80);
+    await expect.poll(() => world.github.checkRequests).toBe(80);
   }
   console.log(`40 PRs, three owners: first refresh ${initialRefresh.toFixed(0)} ms, ${initialRequests} GitHub total requests; forced refresh ${forceRefresh.toFixed(0)} ms, ${world.github.githubRequests - initialRequests} total requests`);
   for (const repo of [repository, second]) {
