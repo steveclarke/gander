@@ -53,6 +53,7 @@ const accept = (note: Note): void => { void props.store.updateNote(note.id, { st
         <p v-if="handoff?.message" class="message">{{ handoff.message }}</p>
         <p class="facts">
           <span>By {{ ownerName(row, viewer).replace("You", "you") }}</span>
+          <span v-if="store.view?.closedAs">{{ store.view.closedAs === "merged" ? "Merged" : "Closed" }}</span>
           <span v-if="row.checks === 'SUCCESS'"><Check :size="13" class="ok" />Checks passed</span>
           <span v-else-if="row.checks === 'PENDING'"><Clock :size="13" />Checks running</span>
           <span v-else-if="row.checks === 'FAILURE' || row.checks === 'ERROR'" class="bad"><CircleX :size="13" />Checks failed</span>

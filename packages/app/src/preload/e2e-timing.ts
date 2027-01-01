@@ -3,7 +3,7 @@ export function createE2eTiming(processStartedAt: number, measureLaunch: boolean
   const launch = { firstChange: null as number | null, list: null as number | null };
   let action: { kind: "click" | "finish"; key: string; start: number; firstChange: number | null; unlock: number | null } | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  const selectedKey = () => document.querySelector<HTMLElement>(".inbox-row.selected")?.dataset.inboxKey ?? null;
+  const selectedKey = () => document.querySelector<HTMLElement>(".top-bar .command")?.dataset.inboxKey ?? null;
 
   function firstChangeVisible(key: string): boolean {
     const [repoId] = JSON.parse(key) as [string, number];
@@ -22,8 +22,9 @@ export function createE2eTiming(processStartedAt: number, measureLaunch: boolean
     timer = null;
     const now = Date.now();
     if (measureLaunch && now - processStartedAt < 30_000) {
-      if (launch.list === null && document.querySelectorAll(".inbox-row").length === 40) launch.list = now - processStartedAt;
-      if (launch.firstChange === null && firstChangeVisible(JSON.stringify(["example/speed-0", 1]))) launch.firstChange = now - processStartedAt;
+      if (launch.list === null && document.querySelectorAll(".pull-row").length === 40) launch.list = now - processStartedAt;
+      const key = selectedKey();
+      if (launch.firstChange === null && key && firstChangeVisible(key)) launch.firstChange = now - processStartedAt;
     }
     if (action && now - action.start < 30_000) {
       const key = selectedKey();
@@ -45,7 +46,7 @@ export function createE2eTiming(processStartedAt: number, measureLaunch: boolean
   }
 
   document.addEventListener("click", event => {
-    const key = (event.target as Element | null)?.closest<HTMLElement>(".inbox-row")?.dataset.inboxKey;
+    const key = (event.target as Element | null)?.closest<HTMLElement>(".pull-row")?.dataset.inboxKey;
     if (key) start("click", key);
   }, true);
   window.addEventListener("keydown", event => {

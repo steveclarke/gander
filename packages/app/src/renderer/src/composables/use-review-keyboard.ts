@@ -4,7 +4,7 @@ import { bindingFor, isPrefix, type Command, type Prefix } from "../keymap.js";
 import { collapsedDirs, cursor, edge, filesAt, nextUnmarked, parentOf, rowAt, step, unfoldTo } from "../tree-nav.js";
 import { useTreeJump, type TreeJump } from "../tree-jump.js";
 import type { Store } from "../store.js";
-import type { WorkbenchMode } from "./use-workbench.js";
+import type { WorkbenchMode } from "../panels.js";
 
 /** The two things only the diff editor can do, reached from the keymap. */
 export interface DiffCommands {

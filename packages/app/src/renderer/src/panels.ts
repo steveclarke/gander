@@ -11,6 +11,8 @@ import { clamp } from "./layout.js";
 export const VIEW_IDS = ["pulls", "review", "explorer", "changes"] as const;
 export type ViewId = (typeof VIEW_IDS)[number];
 export type Side = "left" | "right";
+export type WorkbenchMode = "explorer" | "changes" | "pulls" | "settings";
+export type SettingsCategory = "workbench" | "editor" | "connection";
 
 export const VIEW_LABEL: Record<ViewId, string> = {
   pulls: "Pull Requests", review: "Review Files", explorer: "Explorer", changes: "Current Diff",

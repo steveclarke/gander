@@ -78,7 +78,6 @@ export function createInboxCache(deps: InboxDeps) {
   let lastList = 0;
   let pending: Promise<InboxSnapshot> | null = null;
   let refreshing = false;
-  const listeners = new Set<() => void>();
   const backgroundGitWaiters: Array<() => void> = [];
   let backgroundGit = 0;
   async function withBackgroundGit<T>(action: () => Promise<T>): Promise<T> {
@@ -103,11 +102,6 @@ export function createInboxCache(deps: InboxDeps) {
   }
   function publish() {
     deps.changed(snapshot());
-    for (const listener of listeners) listener();
-  }
-  function subscribe(listener: () => void) {
-    listeners.add(listener);
-    return () => { listeners.delete(listener); };
   }
   function configIdentity(repos: RepoEntry[]) {
     return createHash("sha256").update(JSON.stringify([githubApiUrl(), deps.credentialIdentity(), repos.map(repo => [repo.repoId, repo.serverId, deps.connection(repo.repoId)])])).digest("hex");
@@ -304,7 +298,6 @@ export function createInboxCache(deps: InboxDeps) {
         // The successful GitHub listing already disproves these old candidate keys.
         // Wake launch selection before waiting for slower review servers.
         candidates = { ...candidates, keys: candidates.keys.filter(key => !absentSinceLaunch.has(inboxKey(key))) };
-        for (const listener of listeners) listener();
       }
       // Start the likely first candidates' immutable Git reads while the review
       // servers are answering. Final eligibility still comes from the live join.
@@ -476,20 +469,6 @@ export function createInboxCache(deps: InboxDeps) {
     return task;
   }
 
-  async function refreshCurrent(): Promise<InboxSnapshot> {
-    let task = refresh("service");
-    for (;;) {
-      try { await task; }
-      catch (error) {
-        if (!pending || pending === task) throw error;
-      }
-      // Writes invalidate the sequence and can start a replacement while a previous
-      // list is still in flight. The caller waiting for candidates follows that replacement.
-      if (!pending || pending === task) return snapshot();
-      task = pending;
-    }
-  }
-
   async function hydrate(): Promise<InboxSnapshot> {
     reset(configIdentity(deps.repos()));
     return snapshot();
@@ -513,7 +492,7 @@ export function createInboxCache(deps: InboxDeps) {
     return { pr, files, notes: [], reviewHeadSha: prepared.headSha, serviceStateFresh: false };
   }
 
-  async function verify(key: InboxKey, eligibleOnly: boolean): Promise<{ summary: PrSummary; closedAs?: "merged" | "closed"; viewer: string; prepared?: PreparedInboxContent; stackPrs?: PrSummary[] } | null> {
+  async function verify(key: InboxKey): Promise<{ summary: PrSummary; closedAs?: "merged" | "closed"; viewer: string; prepared?: PreparedInboxContent; stackPrs?: PrSummary[] } | null> {
     const repos = deps.repos();
     const repo = repos.find(repo => repo.repoId === key.repoId);
     if (!repo) return null;
@@ -521,19 +500,8 @@ export function createInboxCache(deps: InboxDeps) {
     finishTrace("verify.live.start", inboxKey(key));
     const row = rows.find(row => inboxKey(row) === inboxKey(key));
     const known = identity === fingerprint ? row?.pr : undefined;
-    // REST is authoritative for stack membership. An automatic candidate also needs
-    // GraphQL's complete reviewer requests; its fresh stack listing runs alongside it.
+    // REST verifies the explicitly requested review and its current stack membership.
     const detailsRead = deps.withToken(key.repoId, async token => {
-      if (eligibleOnly) {
-        const [live, stackPrs] = await Promise.all([getInboxPr(key.repoId, key.prNumber, token), readStackMetadata(key.repoId, token, true)]);
-        const closedAs = live.pr.state === "OPEN" ? undefined : live.pr.state === "MERGED" ? "merged" as const : "closed" as const;
-        if (closedAs) return { summary: summary(live.pr), closedAs, viewer: live.viewer, live: live.pr, stackPrs };
-        const metadata = stackPrs.find(pr => pr.number === key.prNumber);
-        if (!metadata || metadata.headSha !== live.pr.headRefOid || metadata.baseSha !== live.pr.baseRefOid || metadata.baseRef !== live.pr.baseRefName) {
-          throw new Error("The pull request changed while checking its stack. Try again.");
-        }
-        return { summary: summary(live.pr, metadata), viewer: live.viewer, live: live.pr, stackPrs, closedAs };
-      }
       // A rejected credential may be replaced by one belonging to another account.
       // Ask the credential used for this open who it belongs to, alongside the PR read.
       const [details, account, stackPrs] = await Promise.all([
@@ -544,16 +512,16 @@ export function createInboxCache(deps: InboxDeps) {
       // A remembered owner name is display metadata only. Never inherit its stack.
       const display = { ...details.pr, owner: known?.owner?.login === details.pr.owner?.login ? known?.owner ?? null : details.pr.owner };
       const siblings = stackPrs?.some(pr => pr.number === key.prNumber && pr.headSha === display.headSha && pr.stack?.id === display.stack?.id && pr.stack?.position === display.stack?.position && pr.stack?.size === display.stack?.size) ? stackPrs : undefined;
-      return { summary: display, viewer: account.login, live: undefined, stackPrs: siblings, closedAs: details.closedAs };
+      return { summary: display, viewer: account.login, stackPrs: siblings, closedAs: details.closedAs };
     });
     const [details, reads] = await Promise.all([
       detailsRead,
       readInbox(deps.connection(key.repoId), [key], deps.serviceClient?.(key.repoId)).then(value => ({ value }), error => ({ error })),
     ]);
     finishTrace("verify.live.end", inboxKey(key));
-    const { summary: display, closedAs, live, stackPrs } = details;
+    const { summary: display, closedAs, stackPrs } = details;
     if (fingerprint !== configIdentity(deps.repos())) return null;
-    if (closedAs) return eligibleOnly ? null : { summary: display, closedAs, viewer: details.viewer };
+    if (closedAs) return { summary: display, closedAs, viewer: details.viewer };
     if ("error" in reads) throw reads.error;
     const review = reads.value.get(inboxKey(key));
     if (!review) return null;
@@ -566,30 +534,23 @@ export function createInboxCache(deps: InboxDeps) {
       rows = rows.map(current => current === row ? { ...row, review: review.entry, supportsFinish: review.supportsFinish } : current);
       publish();
     }
-    if (eligibleOnly && (!live || !classify(live, details.viewer, review, prepared.files).needsYou)) return null;
     return { summary: display, viewer: details.viewer, prepared, stackPrs };
   }
 
-  async function candidateKeys(scope?: string, after?: InboxKey): Promise<InboxKey[]> {
-    const fingerprint = configIdentity(deps.repos());
-    const cached = candidates?.identity === fingerprint ? candidates.keys : [];
-    const live = identity === fingerprint ? rows.filter(row => row.needsYou).map(({ repoId, prNumber }) => ({ repoId, prNumber })) : [];
-    const previous = after && identity === fingerprint && rows.find(row => inboxKey(row) === inboxKey(after));
-    const stack = previous && previous.pr.stack;
-    const siblings = stack && previous ? rows.filter(row => row.repoId === previous.repoId && row.needsYou && row.pr.stack?.id === stack.id && row.pr.stack.position > stack.position)
-      .sort((a, b) => a.pr.stack!.position - b.pr.stack!.position)
-      .map(({ repoId, prNumber }) => ({ repoId, prNumber })) : [];
-    const unique = new Map([...siblings, ...cached, ...live].map(key => [inboxKey(key), key]));
-    return [...unique.values()].filter(key => (!scope || key.repoId === scope) && (!after || inboxKey(key) !== inboxKey(after)));
+  async function prepareReview(key: InboxKey): Promise<void> {
+    const repo = deps.repos().find(repo => repo.repoId === key.repoId);
+    const pr = github.get(inboxKey(key))?.pr;
+    if (!repo || !pr || pr.state !== "OPEN" || oversized.has(preparedKey(repo, pr))) return;
+    finishTrace("prepare.start", inboxKey(key));
+    const result = await filesFor(repo, pr);
+    finishTrace("prepare.end", inboxKey(key), { files: result.files.length });
   }
 
   async function prepareCandidates(options: { scope?: string; after?: InboxKey }): Promise<void> {
-    const keys = await candidateKeys(options.scope, options.after);
     if (options !== activePreparation) return;
     const generation = preparationGeneration;
     const repos = deps.repos();
-    const ready = new Set(keys.map(inboxKey));
-    const next = [...keys, ...rows.filter(row => !ready.has(inboxKey(row)) && (!options.after || inboxKey(row) !== inboxKey(options.after))).map(({ repoId, prNumber }) => ({ repoId, prNumber }))];
+    const next = rows.filter(row => !options.after || inboxKey(row) !== inboxKey(options.after)).map(({ repoId, prNumber }) => ({ repoId, prNumber }));
     finishTrace("prepare.batch", options.after ? inboxKey(options.after) : "startup", { keys: next.map(inboxKey), scope: options.scope });
     await mapWorkers(next, 2, async key => {
       if (generation !== preparationGeneration || options !== activePreparation) return;
@@ -645,5 +606,5 @@ export function createInboxCache(deps: InboxDeps) {
     rows = orderInbox(rows.map(current => inboxKey(current) === id ? { ...current, needsYou: false, reason: "Reviewed" } : current));
     publish();
   }
-  return { snapshot, hydrate, preview, refresh, refreshCurrent, verify, candidateKeys, prepareAfter, invalidate, applyEntry, applyLegacyFinish, subscribe };
+  return { snapshot, hydrate, preview, refresh, verify, prepareAfter, prepareReview, invalidate, applyEntry, applyLegacyFinish };
 }

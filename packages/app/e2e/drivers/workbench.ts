@@ -15,7 +15,7 @@ export class WorkbenchDriver {
     await this.openExplorer();
     const trigger = this.page.locator('.local-view[aria-label="Explorer"] .project');
     await trigger.click();
-    await this.page.getByRole("menuitem").filter({ hasText: branch }).click();
+    await this.page.getByRole("menuitemradio", { name: branch, exact: true }).click();
     await expect(trigger).toContainText(branch);
   }
 
@@ -24,7 +24,7 @@ export class WorkbenchDriver {
     const trigger = this.page.locator('.local-view[aria-label="Explorer"] .project');
     await trigger.click();
     const name = repoId.split("/").at(-1) ?? repoId;
-    await this.page.getByRole("menuitem", { name, exact: true }).click();
+    await this.page.getByRole("menuitemradio", { name, exact: true }).click();
     await expect(trigger).toContainText(name);
   }
 

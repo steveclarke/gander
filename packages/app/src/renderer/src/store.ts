@@ -71,7 +71,7 @@ export interface Store {
   openTarget(target: OpenTarget): Promise<void>;
   selectRepo(repoId: string): Promise<void>;
   openPr(prNumber: number): Promise<void>;
-  openInbox(key?: InboxKey, scope?: string, after?: InboxKey, summary?: PrSummary): Promise<void>;
+  openInbox(key: InboxKey, summary?: PrSummary): Promise<void>;
   leaveReview(): void;
   openLocal(path: string): Promise<void>;
   loadLocalDirectory(directory: string): Promise<void>;
@@ -297,8 +297,8 @@ export function createStore(api: GanderApi): Store {
       store.selectedPrNumber = null;
       store.selectedPath = null;
     },
-    async openInbox(key, scope, after, summary) {
-      if (key && summary) {
+    async openInbox(key, summary) {
+      if (summary) {
         await userAction(() => guard(async () => {
           const generation = ++localContextGeneration;
           const sameReview = store.currentRepoId === key.repoId && store.view?.pr.number === key.prNumber;
@@ -328,7 +328,7 @@ export function createStore(api: GanderApi): Store {
           try {
             const unsubscribe = watchInboxPreview(generation, () => { preparedArrived = true; });
             let view: PrView;
-            try { view = await api.openInboxPr(key, scope, generation); }
+            try { view = await api.openInboxPr(key, undefined, generation); }
             finally { unsubscribe(); }
             if (generation !== localContextGeneration) return;
             const selected = store.selectedPath ?? previousPath;
@@ -346,22 +346,12 @@ export function createStore(api: GanderApi): Store {
         const generation = ++localContextGeneration;
         store.inboxPreview = null;
         store.openingPrNumber = null;
-        const previous = { key: store.currentRepoId && store.view ? { repoId: store.currentRepoId, prNumber: store.view.pr.number } : null, view: store.view, path: store.selectedPath };
         const unsubscribe = watchInboxPreview(generation);
         try {
-          const candidate = key ? { key, view: await api.openInboxPr(key, scope, generation) } : await api.openInboxCandidate(scope, after, generation);
+          const view = await api.openInboxPr(key, undefined, generation);
           if (generation !== localContextGeneration) return;
-          if (!candidate) {
-            if (previous.key && previous.view) applyInboxView(previous.key, previous.view, previous.path);
-            else {
-              const showedPreview = store.inboxPreview !== null;
-              store.leaveReview();
-              if (showedPreview) store.error = "The displayed pull request no longer needs your review.";
-            }
-            return;
-          }
-          announceCheckedView(candidate.key, candidate.view);
-          applyInboxView(candidate.key, candidate.view, store.selectedPath);
+          announceCheckedView(key, view);
+          applyInboxView(key, view, lastPath(key));
         } finally {
           unsubscribe();
           if (generation === localContextGeneration) store.openingPrNumber = null;

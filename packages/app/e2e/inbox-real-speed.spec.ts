@@ -28,7 +28,7 @@ async function launchMilestones(page: Page, started: number) {
     const deadline = Date.now() + 30_000;
     const observe = () => {
       const now = Date.now();
-      if (list === undefined && document.querySelectorAll(".inbox-row").length === 40) list = now - started;
+      if (list === undefined && document.querySelectorAll(".pull-row").length === 40) list = now - started;
       if (firstChange === undefined && [...document.querySelectorAll(".view-line")].some(element => {
         if (!element.textContent?.includes("firstChangedLine0")) return false;
         const viewport = element.closest(".monaco-editor")?.getBoundingClientRect();
@@ -85,13 +85,14 @@ test("real network inbox launch, prepared clicks, revisits and Finish", async ({
   let app = await world.launch();
   let page = app.page;
   // Inside timings exclude Playwright attachment, input transport and screenshot-tracing overhead; outside elapsed times remain alongside them.
-  const outsideFirstLaunch = await launchMilestones(page, started);
-  const firstLaunch = await insideLaunch(page);
-  await expect(page.locator(".context-title")).toContainText(titles[0]!);
-  const launch = [firstLaunch.firstChange];
-  const list = [firstLaunch.list];
-  const outside = { launch: [outsideFirstLaunch.firstChange], list: [outsideFirstLaunch.list], files: [] as number[], unlock: [] as number[], revisitFiles: [] as number[], revisitUnlock: [] as number[], finish: [] as number[] };
-  trace("speed.launch.firstChange", { ms: launch[0], outsideMs: outside.launch[0] });
+  await expect(page.locator(".pull-row")).toHaveCount(40, { timeout: 30_000 });
+  await expect(page.locator(".top-bar .command")).toContainText("No pull request open");
+  const coldOutside = Date.now() - started;
+  let coldList = 0;
+  await expect.poll(async () => { coldList = (await readTiming(page)).launch.list ?? 0; return coldList; }).toBeGreaterThan(0);
+  const launch: number[] = [];
+  const list = [coldList];
+  const outside = { launch: [] as number[], list: [coldOutside], files: [] as number[], unlock: [] as number[], revisitFiles: [] as number[], revisitUnlock: [] as number[], finish: [] as number[] };
   trace("speed.launch.list", { ms: list[0], outsideMs: outside.list[0] });
   expect(await page.evaluate(async () => (await (window as unknown as { gander: GanderApi }).gander.inboxSnapshot()).rows.length)).toBe(40);
   const files: number[] = [], unlock: number[] = [], revisitFiles: number[] = [], revisitUnlock: number[] = [], finish: number[] = [];
@@ -99,11 +100,11 @@ test("real network inbox launch, prepared clicks, revisits and Finish", async ({
     await expect.poll(() => app.prepared(`example/speed-${index}`, number), { timeout: 60_000 }).toBe(true);
     await new ReviewDriver(page).workbench.openPullRequests();
     const key = JSON.stringify([`example/speed-${index}`, number]);
-    const row = page.locator(`[data-inbox-key='${key}']`);
+    const row = page.locator(`.pull-row[data-inbox-key='${key}']`);
     started = Date.now();
     trace("speed.click.start", { index, number });
     await row.click();
-    await expect.poll(() => row.getAttribute("aria-selected"), { intervals: [10, 20, 50] }).toBe("true");
+    await expect.poll(() => page.locator(".top-bar .command").getAttribute("data-inbox-key"), { intervals: [10, 20, 50] }).toBe(key);
     await firstChange(page, index);
     const outsidePaint = Date.now() - started;
     await expect.poll(() => page.getByRole("button", { name: "Add note (N)" }).isEnabled(), { intervals: [10, 20, 50], timeout: 30_000 }).toBe(true);
@@ -148,7 +149,7 @@ test("real network inbox launch, prepared clicks, revisits and Finish", async ({
   await expect.poll(() => app.prepared("example/speed-1", 1), { timeout: 60_000 }).toBe(true);
   await expect(page.getByRole("button", { name: "Add note (N)" })).toBeEnabled();
   for (const path of ["0-first.ts", "a.rb", "b.rb"]) await new ReviewDriver(page).checkFile(path);
-  await expect(page.locator(".review-footer button")).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Finish and Open Next" })).toBeEnabled();
   started = Date.now();
   trace("speed.finish.start");
   await page.keyboard.press("f");
@@ -159,19 +160,19 @@ test("real network inbox launch, prepared clicks, revisits and Finish", async ({
   trace("speed.finish.firstChange", { ms: finish[0], outsideMs: outside.finish[0], insideStartedAt: initialFinish.start });
   for (let run = 1; run < 20; run++) {
     await expect(page.getByRole("button", { name: "Add note (N)" })).toBeEnabled({ timeout: 30_000 });
-    const selected = await page.locator(".inbox-row.selected").getAttribute("data-inbox-key");
+    const selected = await page.locator(".top-bar .command").getAttribute("data-inbox-key");
     const checks = page.locator(".tnode [role=checkbox]");
     for (let index = 0; index < await checks.count(); index++) {
       const checkbox = checks.nth(index);
       if (await checkbox.getAttribute("aria-checked") !== "true") await checkbox.click();
       await expect(checkbox).toHaveAttribute("aria-checked", "true");
     }
-    await expect(page.locator(".review-footer button")).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Finish and Open Next" })).toBeEnabled();
     started = Date.now();
     trace("speed.finish.start", { run });
     await page.keyboard.press("f");
-    await expect.poll(() => page.locator(".inbox-row.selected").getAttribute("data-inbox-key"), { intervals: [10, 20, 50] }).not.toBe(selected);
-    const next = JSON.parse((await page.locator(".inbox-row.selected").getAttribute("data-inbox-key"))!) as [string, number];
+    await expect.poll(() => page.locator(".top-bar .command").getAttribute("data-inbox-key"), { intervals: [10, 20, 50] }).not.toBe(selected);
+    const next = JSON.parse((await page.locator(".top-bar .command").getAttribute("data-inbox-key"))!) as [string, number];
     await firstChange(page, Number(next[0].split("-").at(-1)));
     outside.finish.push(Date.now() - started);
     const timing = await insideAction(page, "finish", selected!, true, false);
@@ -187,11 +188,11 @@ test("real network inbox launch, prepared clicks, revisits and Finish", async ({
   await writeFile(testInfo.outputPath("real-speed.json"), JSON.stringify({ samples, outside, p95: results, outsideP95: Object.fromEntries(Object.entries(outside).map(([key, values]) => [key, p95(values)])), residentMb }, null, 2));
   trace("speed.summary", { ...results, residentMb, outsideP95: Object.fromEntries(Object.entries(outside).map(([key, values]) => [key, p95(values)])) });
   // A cold launch also prepares the first review without a saved list.
-  expect(launch[0]).toBeLessThanOrEqual(3000);
+  expect(coldList).toBeLessThanOrEqual(3000);
   expect(residentMb).toBeLessThanOrEqual(1000);
   expect.soft(results.launch).toBeLessThanOrEqual(2000);
   expect.soft(results.list).toBeLessThanOrEqual(results.launch! + 100);
-  expect.soft(p95(list.map((time, index) => time - launch[index]!))).toBeLessThanOrEqual(100);
+  expect.soft(p95(list.slice(1).map((time, index) => time - launch[index]!))).toBeLessThanOrEqual(100);
   expect.soft(results.files).toBeLessThanOrEqual(200);
   expect.soft(results.revisitFiles).toBeLessThanOrEqual(200);
   expect.soft(results.unlock).toBeLessThanOrEqual(1500);
@@ -233,7 +234,7 @@ for (const action of ["switch", "refuse", "refuse after switch", "quit"] as cons
     try {
       await page.keyboard.press("f");
       await held.arrived;
-      await expect(page.locator(".context-title")).toContainText(second.title);
+      await expect(page.locator(".top-bar .command")).toContainText(second.title);
       await expect(page.getByRole("button", { name: "Add note (N)" })).toBeDisabled();
       expect((await entry()).finish).toBeNull();
       if (action === "switch") await review.open(third.title);
@@ -242,29 +243,29 @@ for (const action of ["switch", "refuse", "refuse after switch", "quit"] as cons
         await review.workbench.openPullRequests();
         await review.pullRequest(third.title).click();
         await selection.arrived;
-        await expect(page.locator(".context-title")).toContainText(third.title);
+        await expect(page.locator(".top-bar .command")).toContainText(third.title);
       }
       if (action === "refuse" || action === "refuse after switch") world.uncheckFileInService(first, "a.rb");
       if (action === "quit") await app.requestQuit();
       expect(page.isClosed()).toBe(false);
       held.release();
       if (action === "refuse") {
-        await expect(page.locator(".context-title")).toContainText(first.title);
+        await expect(page.locator(".top-bar .command")).toContainText(first.title);
         await expect(page.locator(".error-banner")).toBeVisible();
         expect((await entry()).finish).toBeNull();
       } else if (action === "refuse after switch") {
         await expect(page.locator(".error-banner")).toBeVisible();
-        await expect(page.locator(".context-title")).toContainText(third.title);
+        await expect(page.locator(".top-bar .command")).toContainText(third.title);
         await expect(page.locator(".error-banner")).toContainText(`${first.repoId}#1`);
-        await expect(page.getByText("Opening #1…")).toBeVisible();
+        await expect(page.getByText("Checking for newer commits…")).toBeVisible();
         expect((await entry()).finish).toBeNull();
         selection.release();
         await expect(page.getByRole("button", { name: "Add note (N)" })).toBeEnabled();
         await review.checkFile("a.rb");
-        await expect(page.locator(".context-title")).toContainText(third.title);
+        await expect(page.locator(".top-bar .command")).toContainText(third.title);
       } else {
         await expect.poll(async () => (await entry()).finish?.headSha).toBe(first.headSha);
-        if (action === "switch") await expect(page.locator(".context-title")).toContainText(third.title);
+        if (action === "switch") await expect(page.locator(".top-bar .command")).toContainText(third.title);
         else await expect.poll(() => page.isClosed()).toBe(true);
       }
     } finally { held.release(); selection.release(); }
@@ -288,7 +289,7 @@ test("legacy work service opens a prepared PR without downloading its large revi
   const app = await world.launch();
   const page = app.page;
   const review = new ReviewDriver(page);
-  await expect(page.locator(".inbox-row")).toHaveCount(40, { timeout: 30_000 });
+  await expect(page.locator(".pull-row")).toHaveCount(40, { timeout: 30_000 });
   await expect.poll(() => app.prepared(large.repoId, 1), { timeout: 30_000 }).toBe(true);
   const samples: number[] = [], outsideSamples: number[] = [];
   for (let run = 0; run < 3; run++) {

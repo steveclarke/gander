@@ -13,10 +13,9 @@ import type { NoteDraft, NoteTarget } from "./selection.js";
 import { useReviewKeyboard } from "./composables/use-review-keyboard.js";
 import { useWindowZoom } from "./composables/use-window-zoom.js";
 import { useBackgroundRefresh } from "./composables/use-background-refresh.js";
-import type { SettingsCategory } from "./composables/use-workbench.js";
 import {
   defaultWidth, dismissFloating, hide, isDocked, isFloating, isOnTop, isVisible, maxWidth, MIN_WIDTH, moveView, other, panels,
-  RAIL_WIDTH, resetPanels, setKeep, setWidth, show, toggleSide, VIEW_IDS, VIEW_LABEL, viewsOn, type Side, type ViewId,
+  RAIL_WIDTH, resetPanels, setKeep, setWidth, show, toggleSide, VIEW_IDS, VIEW_LABEL, viewsOn, type Side, type ViewId, type SettingsCategory,
 } from "./panels.js";
 import { drag } from "./panel-drag.js";
 import { age, clock, finishedAt, sectionOf, shortRepo } from "./pull-words.js";
@@ -123,7 +122,7 @@ async function reopenLast(): Promise<void> {
   if (!row) return;
   reopening.value = null;
   remember(keyOf(row));
-  await store.openInbox(keyOf(row), undefined, undefined, row.pr);
+  await store.openInbox(keyOf(row), row.pr);
 }
 /** It was merged or closed meanwhile, so the list is where to go on from. */
 function nothingToReopen(): void {
@@ -143,7 +142,7 @@ async function openReview(row: InboxRow, via: "choice" | "history" = "choice"): 
   if (same(key, openKey.value)) { enterReview(); return; }
   // A note that was being written comes back with its review; the drawer opens for it.
   drawerOpen.value = noteDrafts.has(id(key));
-  const opening = store.openInbox(key, undefined, undefined, row.pr);
+  const opening = store.openInbox(key, row.pr);
   enterReview();
   await opening;
 }
@@ -234,6 +233,9 @@ const nextRow = computed<InboxRow | null>(() => {
   const after = [...order.slice(from + 1), ...order.slice(0, Math.max(0, from))];
   return after.map(name => waiting.find(row => id(row) === name)).find(row => row !== undefined) ?? waiting[0] ?? null;
 });
+watch(() => nextRow.value && id(nextRow.value), () => {
+  if (nextRow.value) void api.prepareInboxPr(keyOf(nextRow.value)).catch(error => { console.warn("Could not prepare named next review", readable((error as Error).message)); });
+});
 const answersLeft = computed(() => store.view?.notes.filter(note => note.state === "addressed").length ?? 0);
 const complete = computed(() => !!store.view && store.view.files.every(file => file.checked) && answersLeft.value === 0);
 const handoffRevision = computed(() => openRow.value?.review?.handoffState.revision ?? 0);
@@ -250,6 +252,7 @@ function reopenFinished(): void {
   if (canReopen.value && version !== undefined) void store.reopenReview(version);
 }
 const blocked = computed(() => {
+  if (store.view?.closedAs) return store.view.closedAs === "merged" ? "This pull request was merged" : "This pull request was closed";
   if (finished.value) return "";
   if (noteDraft.value) return "Save or discard your note first";
   if (store.serviceStatus.state === "unreachable" || store.serviceStatus.state === "incompatible") return "The review server cannot be reached";
@@ -265,7 +268,7 @@ async function finish(then: "next" | "list"): Promise<void> {
   const next = then === "next" ? nextRow.value : null;
   if (!finished.value) {
     const done = await store.finishInbox({
-      key, reviewSessionId: view.reviewSessionId!, headSha: headSha.value, baseSha: view.pr.baseSha, openNext: false,
+      key, reviewSessionId: view.reviewSessionId!, headSha: headSha.value, baseSha: view.pr.baseSha,
       ...(next ? { nextKey: keyOf(next) } : {}),
       reviewVersion: openRow.value?.review?.reviewVersion ?? 0, handoffRevision: handoffRevision.value,
       notes: JSON.parse(JSON.stringify(view.notes)), files: JSON.parse(JSON.stringify(view.files)),
@@ -547,7 +550,7 @@ onBeforeUnmount(() => stops.forEach(stop => stop()));
 <template>
   <div class="app">
     <TopBar
-      :project="openKey ? nameOf(openKey) : reopening ? nameOf(reopening.key) : null" :title="openPull?.title ?? reopening?.title ?? null" :needs="inbox ? needsRows.length : null" :open="inbox ? openCount : null"
+      :project="openKey ? nameOf(openKey) : reopening ? nameOf(reopening.key) : null" :title="openPull?.title ?? reopening?.title ?? null" :review-key="openKey ? JSON.stringify([openKey.repoId, openKey.prNumber]) : null" :needs="inbox ? needsRows.length : null" :open="inbox ? openCount : null"
       :back="label(backAt)" :forward="label(forwardAt)" :left-open="sideShown('left')" :right-open="sideShown('right')" :has-left="left.length > 0" :has-right="right.length > 0"
       :picker-open="pickerOpen" :integrated-title-bar="integratedTitleBar"
       @pick="pickerOpen = true" @back="go(backAt)" @forward="go(forwardAt)" @toggle-left="toggle('left')" @toggle-right="toggle('right')"

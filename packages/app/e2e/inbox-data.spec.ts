@@ -91,7 +91,6 @@ test("warm scratch launch verifies and prepares a candidate while the global lis
       number: repository.number, title: repository.title, headSha: repository.headSha,
       baseSha: repository.baseSha, draft: true, requestedReviewers: ["e2e-reviewer"],
     });
-    const expected = obsolete ? second : repository;
     let listFinished = false;
     world.github.beforeInboxList = async () => {
       await new Promise(resolve => setTimeout(resolve, 8_000));
@@ -103,11 +102,11 @@ test("warm scratch launch verifies and prepares a candidate while the global lis
     const saved = await app.page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.inboxSnapshot());
     expect(saved.rows.length).toBe(12);
     expect(saved.refreshing).toBe(true);
-    const candidate = await app.page.evaluate(() => (window as unknown as { gander: GanderApi }).gander.openInboxCandidate());
+    const view = await app.page.evaluate(key => (window as unknown as { gander: GanderApi }).gander.openInboxPr(key), { repoId: repository.repoId, prNumber: repository.number });
     const elapsed = performance.now() - started;
-    expect(candidate?.key).toEqual({ repoId: expected.repoId, prNumber: expected.number });
-    expect(candidate?.view.files[0]?.headContent).toBeTruthy();
-    expect(world.github.inboxCandidateRequests).toBeGreaterThan(0);
+    expect(view.pr.number).toBe(repository.number);
+    expect(view.pr.draft).toBe(obsolete);
+    expect(view.files[0]?.headContent).toBeTruthy();
     expect(world.github.inboxListRequests).toBeGreaterThan(priorListRequests);
     expect(listFinished).toBe(false);
     expect(elapsed).toBeLessThan(5_000);

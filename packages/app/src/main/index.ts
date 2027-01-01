@@ -393,14 +393,7 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     recordInboxOpen(event.sender.id, generation, key, scope);
     return view;
   });
-  ipcMain.handle("gander:openInboxCandidate", async (event, scope?: string, after?: InboxKey, previewId?: number) => {
-    inboxActive = true;
-    const generation = nextLocalOpenGeneration(event.sender.id);
-    const result = await inbox.openCandidate({ scope, after }, sendInboxPreview(event.sender, generation, previewId, true));
-    if (result && localOpenGenerations.get(event.sender.id) === generation && !event.sender.isDestroyed()) event.sender.send("gander:inboxChanged", inbox.snapshot());
-    if (result) recordInboxOpen(event.sender.id, generation, result.key, scope);
-    return result;
-  });
+  ipcMain.handle("gander:prepareInboxPr", (_event, key: InboxKey) => inbox.prepareReview(key));
   ipcMain.handle("gander:finishInbox", async (event, request: FinishInboxRequest, previewId?: number): Promise<FinishInboxResult> => {
     const { key, scope } = request;
     const traceKey = `${key.repoId}#${key.prNumber}`;
@@ -420,9 +413,10 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     // immediately; opening still awaits its actual result.
     void approved.catch(() => {});
     const preview = sendInboxPreview(event.sender, generation, previewId);
-    const nextRead = (request.nextKey
-      ? inbox.openNamedCandidate(request.nextKey, preview, approved)
-      : request.openNext === false ? Promise.resolve(null) : inbox.openCandidate({ scope, after: key }, preview, approved))
+    const named = request.nextKey;
+    const nextRead = (named
+      ? inbox.openPr(named, preview, approved).then(view => ({ key: named, view }))
+      : Promise.resolve(null))
       .then(next => ({ next }), error => ({ next: null, nextError: (error as Error).message }));
     let finished;
     try { ({ result: finished } = await write); }

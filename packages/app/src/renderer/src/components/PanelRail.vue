@@ -57,7 +57,7 @@ function onKeydown(event: KeyboardEvent, id: ViewId | null): void {
       <span v-if="id === 'pulls' && badge" class="badge" aria-hidden="true">{{ badge }}</span>
     </button>
     <span class="spacer" :class="{ 'gap-end': gapBefore === 'end' }" />
-    <button v-if="settingsOpen !== undefined" class="rail-action" type="button" :class="{ active: settingsOpen }" aria-label="Settings (Ctrl+,)" title="Settings (Ctrl+,)" @click="emit('settings')" @keydown="onKeydown($event, null)"><Settings :size="21" :stroke-width="1.75" /></button>
+    <button v-if="settingsOpen !== undefined" class="rail-action" type="button" :class="{ active: settingsOpen }" aria-label="Editor settings" title="Settings (Ctrl+,)" @click="emit('settings')" @keydown="onKeydown($event, null)"><Settings :size="21" :stroke-width="1.75" /></button>
   </nav>
 </template>
 

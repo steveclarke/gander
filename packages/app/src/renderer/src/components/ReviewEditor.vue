@@ -29,8 +29,8 @@ defineExpose({
     <DiffPane ref="diffPane" :store="store" :editor-settings="editorSettings" class="diff" @add-note="emit('addNote', $event)">
       <template #actions>
         <span class="notes">
-          <button type="button" aria-label="Add a note (N)" title="Add a note (N)" @click="emit('addNote')"><Plus :size="14" />Note</button>
-          <button type="button" :aria-pressed="drawerOpen" aria-label="Show or hide the notes (Shift+N)" title="Show or hide the notes (Shift+N)" @click="emit('update:drawerOpen', !drawerOpen)"><MessageSquare :size="14" />{{ count }}</button>
+          <button type="button" aria-label="Add note (N)" title="Add a note (N)" :disabled="store.openingPrNumber !== null || store.view?.serviceStateFresh === false || store.writingReview" @click="emit('addNote')"><Plus :size="14" />Note</button>
+          <button type="button" :aria-pressed="drawerOpen" aria-label="Notes" title="Show or hide the notes (Shift+N)" @click="emit('update:drawerOpen', !drawerOpen)"><MessageSquare :size="14" />{{ count }}</button>
         </span>
       </template>
     </DiffPane>

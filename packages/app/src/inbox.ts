@@ -47,7 +47,6 @@ export interface FinishInboxRequest {
   scope?: string;
   /** A named candidate is verified in parallel with Finish; never substitute another PR. */
   nextKey?: InboxKey;
-  openNext?: boolean;
   files: PrFile[];
 }
 
