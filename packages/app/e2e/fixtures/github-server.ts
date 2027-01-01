@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import Fastify, { type FastifyInstance } from "fastify";
 
 export interface GithubActorFixture {
@@ -26,6 +27,13 @@ export interface PullRequestFixture {
   baseRef?: string;
   headRef?: string;
   closedAs?: "merged" | "closed";
+  draft?: boolean;
+  updatedAt?: string;
+  requestedReviewers?: string[];
+  checks?: string | null;
+  status?: string;
+  action?: string;
+  actionRuns?: Array<{ workflow_id: number; event: string; run_number: number; run_attempt: number; status: string; conclusion: string | null }>;
   user?: GithubActorFixture;
   assignees?: GithubActorFixture[];
   stack?: { id: number; size: number; position: number };
@@ -49,6 +57,19 @@ export class GithubServer {
   private readonly repositoryTokens = new Map<string, string>();
   private readonly tokenAccounts = new Map<string, string>();
   private readonly repositories = new Map<string, RepositoryResponse>();
+  beforeInboxList?: () => void | Promise<void>;
+  beforeInboxCandidate?: () => void | Promise<void>;
+  inboxListRequests = 0;
+  rollupDeniedTokens = new Set<string>();
+  rollupUnavailableTokens = new Set<string>();
+  statusDeniedTokens = new Set<string>();
+  actionsDeniedTokens = new Set<string>();
+  checkRequests = 0;
+  beforeActions?: (repoId: string, headSha: string) => Promise<number | undefined>;
+  githubRequests = 0;
+  inboxCandidateRequests = 0;
+  conditionalListRequests = 0;
+  unavailableRepositories = new Set<string>();
   beforeDetails?: (repoId: string, number: number) => void | Promise<void>;
   private viewedMutationGate: Promise<void> | null = null;
   private releaseViewedMutation: (() => void) | null = null;
@@ -56,11 +77,65 @@ export class GithubServer {
 
   private constructor() {
     this.server = Fastify({ logger: false });
-    this.server.post<{ Body: { query?: string; variables?: { id?: string; ids?: string[]; input?: { pullRequestId?: string; path?: string } } } }>(
+    this.server.addHook("onRequest", async () => { this.githubRequests++; });
+    this.server.post<{ Body: { query?: string; variables?: { ids?: string[]; input?: { pullRequestId?: string; path?: string }; [key: string]: unknown } } }>(
       "/graphql",
       async (request, reply) => {
         if (!this.accepts(request.headers.authorization)) {
           return reply.code(401).send({ message: "Bad credentials" });
+        }
+        const variables = request.body.variables ?? {};
+        const token = request.headers.authorization?.slice(7) ?? "";
+        const query = request.body.query ?? "";
+        const deniedField = query.includes("statusCheckRollup") && (this.rollupDeniedTokens.has(token) || this.rollupUnavailableTokens.has(token)) ? "statusCheckRollup" : query.includes("status { state contexts") && this.statusDeniedTokens.has(token) ? "status" : null;
+        const rateLimit = { cost: 36, remaining: 4000, resetAt: "2026-12-31T00:00:00.000Z" };
+        const viewer = { login: this.tokenAccounts.get(request.headers.authorization?.slice(7) ?? "") ?? "e2e-reviewer" };
+        if (request.body.query?.includes("query InboxListing")) {
+          this.inboxListRequests++;
+          if (deniedField) return { errors: [{ message: this.rollupUnavailableTokens.has(token) && deniedField === "statusCheckRollup" ? "Something went wrong while reading statusCheckRollup" : `Resource not accessible for ${deniedField}`, path: ["r0", "pullRequests", "nodes", "0", "commits", "nodes", "0", "commit", deniedField] }] };
+          // Capture responses before the gate so a late response can represent older facts.
+          const data: Record<string, unknown> = { viewer, rateLimit };
+          const errors: Array<{ message: string; path: string[] }> = [];
+          const offset = Number(variables.cursor ?? 0);
+          for (let index = 0; typeof variables[`owner${index}`] === "string"; index++) {
+            const repoId = `${variables[`owner${index}`]}/${variables[`name${index}`]}`;
+            const alias = `r${index}`;
+            const repo = this.repositories.get(repoId);
+            if (!this.accepts(request.headers.authorization, repoId)) {
+              errors.push({ message: "Repository forbidden", path: [alias] });
+              data[alias] = null;
+              continue;
+            }
+            if (!repo || this.unavailableRepositories.has(repoId)) {
+              errors.push({ message: "Repository unavailable", path: [alias] });
+              data[alias] = null;
+              continue;
+            }
+            const prs = repo.pullRequests.filter(pr => !pr.closedAs);
+            data[alias] = { pullRequests: {
+              totalCount: prs.length, pageInfo: { hasNextPage: prs.length > offset + 100, endCursor: String(offset + 100) },
+              nodes: prs.slice(offset, offset + 100).map(pr => this.graphqlPr(repoId, pr, query)),
+            } };
+          }
+          await this.beforeInboxList?.();
+          return { data, errors };
+        }
+        if (request.body.query?.includes("query InboxCandidate")) {
+          this.inboxCandidateRequests++;
+          if (deniedField) return { errors: [{ message: this.rollupUnavailableTokens.has(token) && deniedField === "statusCheckRollup" ? "Something went wrong while reading statusCheckRollup" : `Resource not accessible for ${deniedField}`, path: ["repository", deniedField] }] };
+          await this.beforeInboxCandidate?.();
+          const repoId = `${variables.owner}/${variables.name}`;
+          const pr = this.repositories.get(repoId)?.pullRequests.find(pr => pr.number === variables.number);
+          if (!this.accepts(request.headers.authorization, repoId)) return { errors: [{ message: "Repository forbidden" }] };
+          if (!pr || this.unavailableRepositories.has(repoId)) return { errors: [{ message: "Pull request unavailable" }] };
+          return { data: { viewer, rateLimit, repository: { pullRequest: this.graphqlPr(repoId, pr, query) } } };
+        }
+        if (request.body.query?.includes("query InboxReviewRequests")) {
+          for (const [repoId, repo] of this.repositories) {
+            const pr = repo.pullRequests.find(pr => this.pullRequestId(repoId, pr.number) === variables.id);
+            if (pr && this.accepts(request.headers.authorization, repoId)) return { data: { rateLimit, node: { reviewRequests: this.graphqlRequests(pr, Number(variables.cursor ?? 0)) } } };
+          }
+          return { errors: [{ message: "Pull request unavailable" }] };
         }
         if (request.body.query?.includes("query PullRequestOwnerNames")) {
           const actors = [...this.repositories.values()].flatMap(({ pullRequests }) =>
@@ -113,8 +188,15 @@ export class GithubServer {
         repository.requestCount += 1;
         await repository.onList?.(repository.requestCount);
         if (request.query.page && request.query.page !== "1") return [];
-        return repository.pullRequests.filter((pullRequest) => !pullRequest.closedAs)
-          .map((pullRequest) => github.restPullRequest(repoId, pullRequest));
+        const rows = repository.pullRequests.filter(pullRequest => !pullRequest.closedAs)
+          .map(pullRequest => github.restPullRequest(repoId, pullRequest));
+        const etag = '"' + createHash("sha256").update(JSON.stringify(rows)).digest("hex") + '"';
+        reply.header("etag", etag).header("x-ratelimit-remaining", "4000").header("x-ratelimit-reset", String(Math.floor(Date.now() / 1000) + 3600));
+        if (request.headers["if-none-match"] === etag) {
+          github.conditionalListRequests++;
+          return reply.code(304).send();
+        }
+        return rows;
       },
     );
     github.server.get<{ Params: { owner: string; repo: string; number: string } }>(
@@ -138,6 +220,23 @@ export class GithubServer {
         };
       },
     );
+    github.server.get<{ Params: { owner: string; repo: string; sha: string } }>("/repos/:owner/:repo/commits/:sha/status", async (request, reply) => {
+      github.checkRequests++;
+      const { owner, repo, sha } = request.params;
+      const repoId = `${owner}/${repo}`;
+      if (!github.accepts(request.headers.authorization, repoId) || github.statusDeniedTokens.has(request.headers.authorization?.slice(7) ?? "")) return reply.code(403).send({ message: "Resource not accessible" });
+      const pr = github.repositories.get(repoId)?.pullRequests.find(pr => pr.headSha === sha);
+      return { state: pr?.status ?? "PENDING", total_count: pr?.status ? 1 : 0 };
+    });
+    github.server.get<{ Params: { owner: string; repo: string }; Querystring: { head_sha: string } }>("/repos/:owner/:repo/actions/runs", async (request, reply) => {
+      github.checkRequests++;
+      const repoId = `${request.params.owner}/${request.params.repo}`;
+      if (!github.accepts(request.headers.authorization, repoId) || github.actionsDeniedTokens.has(request.headers.authorization?.slice(7) ?? "")) return reply.code(403).send({ message: "Resource not accessible" });
+      const status = await github.beforeActions?.(repoId, request.query.head_sha);
+      if (status) return reply.code(status).send({ message: "Resource not accessible" });
+      const pr = github.repositories.get(repoId)?.pullRequests.find(pr => pr.headSha === request.query.head_sha);
+      return { workflow_runs: pr?.actionRuns ?? (pr?.action ? [{ workflow_id: 1, event: "pull_request", run_number: 1, run_attempt: 1, status: pr.action === "pending" ? "in_progress" : "completed", conclusion: pr.action === "pending" ? null : pr.action }] : []) };
+    });
     github.url = await github.server.listen({ host: "127.0.0.1", port: 0 });
     return github;
   }
@@ -200,13 +299,36 @@ export class GithubServer {
     };
   }
 
+  private graphqlRequests(pr: PullRequestFixture, offset = 0) {
+    const logins = pr.requestedReviewers ?? [];
+    return {
+      pageInfo: { hasNextPage: logins.length > offset + 20, endCursor: String(offset + 20) },
+      nodes: logins.slice(offset, offset + 20).map(login => ({ requestedReviewer: { login } })),
+    };
+  }
+
+  private graphqlPr(repoId: string, pr: PullRequestFixture, query: string) {
+    const author = pr.user ?? defaultAuthor;
+    return {
+      id: this.pullRequestId(repoId, pr.number), number: pr.number, title: pr.title,
+      headRefOid: pr.headSha, baseRefOid: pr.baseSha, headRefName: pr.headRef ?? "feature", baseRefName: pr.baseRef ?? "main",
+      state: pr.closedAs === "merged" ? "MERGED" : pr.closedAs === "closed" ? "CLOSED" : "OPEN",
+      isDraft: pr.draft ?? false, updatedAt: pr.updatedAt ?? "2026-01-01T00:00:00.000Z",
+      author: { login: author.login, __typename: author.type ?? "User" },
+      assignees: { nodes: (pr.assignees ?? []).map(actor => ({ login: actor.login, name: actor.name ?? null, avatarUrl: actor.avatarUrl ?? "" })) },
+      reviewRequests: this.graphqlRequests(pr),
+      commits: { nodes: [{ commit: { oid: pr.headSha, ...(query.includes("statusCheckRollup") ? { statusCheckRollup: pr.checks ? { state: pr.checks } : null } : {}),
+        ...(query.includes("status { state contexts") ? { status: pr.status ? { state: pr.status, contexts: [{ state: pr.status }] } : null } : {}) } }] },
+    };
+  }
+
   private restPullRequest(repoId: string, pullRequest: PullRequestFixture) {
     return {
       node_id: this.pullRequestId(repoId, pullRequest.number),
       number: pullRequest.number,
       title: pullRequest.title,
       body: "",
-      draft: false,
+      draft: pullRequest.draft ?? false,
       user: restActor(pullRequest.user ?? defaultAuthor),
       assignees: (pullRequest.assignees ?? []).map(restActor),
       stack: pullRequest.stack,

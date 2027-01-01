@@ -1,3 +1,5 @@
+import { mapWorkers } from "./worker-pool.js";
+import { InboxRequestSchema, InboxResponseSchema, type InboxEntry, type InboxRequest } from "@gander/shared";
 import { checkoffBatches } from "./checkoff-batches.js";
 import { z } from "zod";
 import { describeNetworkError } from "./network-error.js";
@@ -13,6 +15,7 @@ export class CheckConflictError extends Error {
 }
 
 export interface ServiceClient {
+  getInbox(repositories: InboxRequest["repositories"]): Promise<InboxEntry[]>;
   getReview(repoId: string, prNumber: number): Promise<ReviewState>;
   listReviews(repoId: string): Promise<ReviewState[]>;
   putFileState(repoId: string, prNumber: number, input: PutFileState): Promise<FileCheckoff>;
@@ -122,6 +125,7 @@ export function createServiceClient(connection: Connection): ServiceClient {
     body?: unknown,
     options: {
       allowBeforeRecoveryRead?: boolean;
+      readOnly?: boolean;
       beforeSend?: () => void;
       reviewKey?: string;
       onConflict?: (body: unknown) => unknown;
@@ -130,8 +134,9 @@ export function createServiceClient(connection: Connection): ServiceClient {
   ): Promise<unknown> => {
     const { url: baseUrl, token } = connection();
     if (baseUrl === "") throw new Error("No Gander service configured — set the service URL and token in Settings");
-    await ensureCompatible(baseUrl, method);
-    if (method !== "GET" && recoveryGeneration > 0 && !options.allowBeforeRecoveryRead
+    const readOnly = method === "GET" || options.readOnly;
+    await ensureCompatible(baseUrl, readOnly ? "GET" : method);
+    if (!readOnly && recoveryGeneration > 0 && !options.allowBeforeRecoveryRead
       && (options.reviewKey === undefined || !reviewsReadSinceRecovery.has(options.reviewKey))) {
       throw new ServiceConnectionError(STALE_SERVICE_DATA_WRITE_ERROR);
     }
@@ -143,11 +148,11 @@ export function createServiceClient(connection: Connection): ServiceClient {
     options.beforeSend?.();
     let res: Response;
     try {
-      res = await fetch(`${baseUrl}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+      res = await fetch(`${baseUrl}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), ...(options.readOnly ? { signal: AbortSignal.timeout(15_000) } : {}) });
     } catch (err) {
       const detail = describeNetworkError(err);
       recordStatus(baseUrl, { state: "unreachable", reason: unreachableReason(baseUrl, detail) });
-      const consequence = method === "GET" ? "" : ` ${UNSAVED_CHANGE}`;
+      const consequence = readOnly ? "" : ` ${UNSAVED_CHANGE}`;
       throw new ServiceConnectionError(`Gander service unreachable at ${baseUrl}: ${detail}.${consequence}`);
     }
     if (res.status === 409 && options.onConflict) return options.onConflict(await res.json());
@@ -183,6 +188,30 @@ export function createServiceClient(connection: Connection): ServiceClient {
     throw new CheckConflictError(conflict.path, conflict.current);
   }
   return {
+    getInbox: async repositories => {
+      const path = "/api/inbox";
+      const request = InboxRequestSchema.parse({ repositories });
+      const status = await ensureCompatible(connection().url, "GET");
+      if (Number(status.serviceVersion.match(/^0\.11\.(\d+)/)?.[1]) >= 3) {
+        return validate(InboxResponseSchema, path, await req("POST", path, request, { readOnly: true })).entries;
+      }
+      const reviews = await mapWorkers(request.repositories, 4, async ({ repoId }) => {
+        const path = `/api/reviews/${enc(repoId)}`;
+        return validate(ReviewStateSchema.array(), path, await req("GET", path));
+      });
+      const byKey = new Map(reviews.flat().map(review => [reviewKey(review.repoId, review.prNumber), review.files]));
+      return mapWorkers(request.repositories.flatMap(({ repoId, prNumbers }) => prNumbers.map(prNumber => ({ repoId, prNumber }))), 4, async key => {
+        const path = `${reviewPath(key.repoId, key.prNumber)}/notes`;
+        const notes = validate(NoteSchema.array(), path, await req("GET", path));
+        return {
+          ...key, files: byKey.get(reviewKey(key.repoId, key.prNumber)) ?? [], reviewVersion: 0,
+          handoffState: { revision: 0, handoff: null }, finish: null,
+          addressedNoteIds: notes.filter(note => note.state === "addressed").map(note => note.id),
+          inProgressNoteIds: notes.filter(note => note.state === "in_progress" && note.inProgressNote === null).map(note => note.id),
+          waitingNoteIds: notes.filter(note => note.state === "in_progress" && note.inProgressNote !== null).map(note => note.id),
+        };
+      });
+    },
     getReview: async (repoId, prNumber) => {
       const path = reviewPath(repoId, prNumber);
       await ensureCompatible(connection().url, "GET");

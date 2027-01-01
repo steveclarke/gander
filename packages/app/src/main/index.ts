@@ -1,3 +1,5 @@
+import { Inbox } from "./inbox.js";
+import type { InboxKey, InboxRefresh } from "../inbox.js";
 import type { PrFile } from "@gander/shared";
 import { createHash, randomUUID } from "node:crypto";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, type WebContents } from "electron";
@@ -5,7 +7,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { existsSync } from "node:fs";
 import { type LocalView, type OpenTarget, type RepoEntry, type PrView, type UpdateNote } from "@gander/shared";
-import { connectionIsFromEnvironment, loadConfig, saveConfig, type GanderConfig } from "./config.js";
+import { connectionIsFromEnvironment, loadConfig, saveConfig, resolveServiceConnection, type GanderConfig } from "./config.js";
 import { parseOpenTarget } from "./cli.js";
 import { createGitEngine, type GitEngine } from "./git.js";
 import { checkGithubToken, getGithubAccount, getPullRequest, GithubApiError, pullRequestRepository, isPullRequestOpen, isRetryableGithubError, listOpenPrs, createGithubTokenResolver, setFileViewed } from "./github.js";
@@ -194,12 +196,27 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     machine: hostname(),
   });
 
+  const inbox = new Inbox({
+    repos: () => cfg.repos, connection: repoId => resolveServiceConnection(cfg, repoId),
+    withToken: (repoId, operation) => credentials.run(repoId, cfg.githubToken, operation), credentialIdentity: () => configHash(process.env.GANDER_GITHUB_TOKEN ?? cfg.githubToken) ?? "", git, open: (key, revision) => viewOnServer(key.repoId, reviewer => reviewer.openVerifiedPr(key.repoId, key.prNumber, revision)), cachePath: join(app.getPath("userData"), "inbox-candidates.json"),
+    changed: snapshot => {
+      for (const window of BrowserWindow.getAllWindows()) window.webContents.send("gander:inboxChanged", snapshot);
+    },
+  });
+  let inboxActive = false;
+  function refreshInboxAfterWrite() {
+    if (!inboxActive) return;
+    inbox.invalidate();
+    void inbox.refresh("service").catch(error => console.warn("Inbox refresh failed", String(error)));
+  }
+
   const viewOnServer = async (repoId: string, action: (reviewer: Reviewer) => Promise<PrView>, expected?: string) => {
     const { result, sessionId, serverKey } = await withReviewSession(routing, repoId, action, expected);
     return { ...result, reviewSessionId: sessionId, reviewServerKey: serverKey };
   };
   const checkOnServer = async (repoId: string, action: (reviewer: Reviewer) => Promise<CheckoffResult>, expected: string) => {
     const { result, sessionId, serverKey } = await withReviewSession(routing, repoId, action, expected);
+    refreshInboxAfterWrite();
     return { ...result, view: { ...result.view, reviewSessionId: sessionId, reviewServerKey: serverKey } };
   };
   const requireSession = (sessionId: unknown): string => {
@@ -313,8 +330,7 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     const view = reviewer.cachedPr(repoId, n);
     return view && { ...view, reviewSessionId: sessionId, reviewServerKey: serverKey };
   });
-  ipcMain.handle("gander:openPr", async (event, repoId: string, n: number) => {
-    const senderId = event.sender.id;
+  async function openReview(senderId: number, repoId: string, n: number): Promise<PrView> {
     const generation = nextLocalOpenGeneration(senderId);
     const view = await viewOnServer(repoId, (reviewer) => reviewer.openPr(repoId, n));
     if (localOpenGenerations.get(senderId) !== generation) return view;
@@ -326,6 +342,29 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     cfg.lastReview = { repoId, prNumber: n };
     saveConfig(cfg);
     return view;
+  }
+  ipcMain.handle("gander:openPr", (event, repoId: string, n: number) => openReview(event.sender.id, repoId, n));
+  ipcMain.handle("gander:inboxSnapshot", () => { inboxActive = true; return inbox.snapshot(); });
+  ipcMain.handle("gander:refreshInbox", (_event, kind?: InboxRefresh) => { inboxActive = true; return inbox.refresh(kind); });
+  function recordInboxOpen(senderId: number, generation: number, key: InboxKey) {
+    if (localOpenGenerations.get(senderId) !== generation) return;
+    closeLocalView(senderId);
+    cfg.lastReview = key;
+    saveConfig(cfg);
+  }
+  ipcMain.handle("gander:openInboxPr", async (event, key: InboxKey) => {
+    inboxActive = true;
+    const generation = nextLocalOpenGeneration(event.sender.id);
+    const view = await inbox.openPr(key);
+    recordInboxOpen(event.sender.id, generation, key);
+    return view;
+  });
+  ipcMain.handle("gander:openInboxCandidate", async (event, scope?: string, after?: InboxKey) => {
+    inboxActive = true;
+    const generation = nextLocalOpenGeneration(event.sender.id);
+    const result = await inbox.openCandidate({ scope, after });
+    if (result) recordInboxOpen(event.sender.id, generation, result.key);
+    return result;
   });
   ipcMain.handle("gander:refreshPr", async (_e, repoId: string, n: number, sessionId?: string) => viewOnServer(repoId, (reviewer) => reviewer.refreshPr(repoId, n), sessionId));
   ipcMain.handle("gander:setChecked", async (_e, repoId: string, n: number, path: string, checked: boolean, sessionId: string, displayed?: PrFile[]) => checkOnServer(repoId, (reviewer) => reviewer.setChecked(repoId, n, path, checked, displayed), requireSession(sessionId)));
@@ -375,6 +414,7 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
     try {
       const view = await reviewer.addNote(draft.repoId, draft.prNumber, { ...draft.anchor, text }, requireDestination);
       drafts.delete(id);
+      refreshInboxAfterWrite();
       // The original server has acknowledged the write. A reassignment during
       // the request can suppress the view update without turning it into a retry.
       if (!cfg.repos.some((repo) => repo.repoId === draft.repoId) || routing(draft.repoId).sessionId !== expected) return null;
@@ -383,12 +423,21 @@ async function bootstrap(): Promise<{ cfg: GanderConfig; git: GitEngine; githubV
       draft.saving = false;
     }
   });
-  ipcMain.handle("gander:updateNote", async (_e, repoId: string, n: number, id: number, input: UpdateNote, sessionId: string) => viewOnServer(repoId, (reviewer) => reviewer.updateNote(repoId, n, id, input), requireSession(sessionId)));
-  ipcMain.handle("gander:deleteNote", async (_e, repoId: string, n: number, id: number, sessionId: string) => viewOnServer(repoId, (reviewer) => reviewer.deleteNote(repoId, n, id), requireSession(sessionId)));
+  ipcMain.handle("gander:updateNote", async (_e, repoId: string, n: number, id: number, input: UpdateNote, sessionId: string) => {
+    const view = await viewOnServer(repoId, reviewer => reviewer.updateNote(repoId, n, id, input), requireSession(sessionId));
+    refreshInboxAfterWrite();
+    return view;
+  });
+  ipcMain.handle("gander:deleteNote", async (_e, repoId: string, n: number, id: number, sessionId: string) => {
+    const view = await viewOnServer(repoId, reviewer => reviewer.deleteNote(repoId, n, id), requireSession(sessionId));
+    refreshInboxAfterWrite();
+    return view;
+  });
   ipcMain.handle("gander:setCheckedMany", async (_e, repoId: string, n: number, paths: string[], checked: boolean, sessionId: string, displayed?: PrFile[]) => checkOnServer(repoId, (reviewer) => reviewer.setCheckedMany(repoId, n, paths, checked, displayed), requireSession(sessionId)));
   // Connection is deliberately not part of the settings document: that document is
   // editable as JSON in the app, and the token does not belong on screen in a text editor.
   registerServersIpc(ipcMain, cfg, saveConfig, () => {
+    refreshInboxAfterWrite();
     for (const window of BrowserWindow.getAllWindows()) window.webContents.send("gander:serversChanged");
   }, repositoryServers);
   ipcMain.handle("gander:setGithubToken", async (_e, token: string) => {

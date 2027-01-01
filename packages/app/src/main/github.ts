@@ -209,18 +209,54 @@ async function lookupOwnerNames(
   }
 }
 
-export async function listOpenPrs(repoId: string, token: string, fetchImpl: typeof fetch = fetch): Promise<PrSummary[]> {
+interface RestInboxPage { etag: string; prs: GhPr[] }
+interface RestInboxBudget { remaining: number; resetAt: number; retryAt: number; pages: Map<string, RestInboxPage> }
+const restInboxBudgets = new Map<string, RestInboxBudget>();
+
+function restInboxBudget(apiUrl: string, token: string): RestInboxBudget {
+  const key = `${apiUrl}|${createHash("sha256").update(token).digest("hex")}`;
+  const state = restInboxBudgets.get(key) ?? { remaining: Infinity, resetAt: 0, retryAt: 0, pages: new Map() };
+  restInboxBudgets.set(key, state);
+  return state;
+}
+
+export async function listOpenPrs(repoId: string, token: string, fetchImpl: typeof fetch = fetch, conditional = false): Promise<PrSummary[]> {
   const headers = githubHeaders(token);
   const apiUrl = githubApiUrl();
+  const budget = conditional ? restInboxBudget(apiUrl, token) : null;
   const all: GhPr[] = [];
   let page = 1;
   for (;;) {
-    const res = await fetchImpl(`${apiUrl}/repos/${repoId}/pulls?state=open&per_page=${PER_PAGE}&page=${page}`, { headers });
-    if (!res.ok) {
-      const detail = (await res.text()).split(token).join("[redacted]");
-      throw new GithubApiError(`GitHub API ${res.status} for ${repoId}: ${detail}`, retryableHttpError(res.status, detail), credentialRejected(res.status, detail));
+    const url = `${apiUrl}/repos/${repoId}/pulls?state=open&per_page=${PER_PAGE}&page=${page}`;
+    const previous = budget?.pages.get(url);
+    if (budget && (Date.now() < budget.retryAt || budget.remaining < 1 && Date.now() < budget.resetAt)) {
+      throw new Error("GitHub REST rate limit: try again after the server reset.");
     }
-    const prs = await githubJson<GhPr[]>(res);
+    const res = await fetchImpl(url, {
+      headers: previous ? { ...headers, "If-None-Match": previous.etag } : headers,
+      ...(conditional ? { signal: AbortSignal.timeout(15_000) } : {}),
+    });
+    if (budget) {
+      const remaining = res.headers.get("x-ratelimit-remaining");
+      const reset = res.headers.get("x-ratelimit-reset");
+      if (remaining !== null) budget.remaining = Number(remaining);
+      if (reset !== null) budget.resetAt = Number(reset) * 1000;
+      const retryAfter = res.headers.get("retry-after");
+      if (retryAfter !== null) budget.retryAt = /^\d+$/.test(retryAfter)
+        ? Date.now() + Number(retryAfter) * 1000 : Date.parse(retryAfter);
+    }
+    let prs: GhPr[];
+    if (res.status === 304 && previous) prs = previous.prs;
+    else {
+      if (!res.ok) {
+        const detail = (await res.text()).split(token).join("[redacted]");
+        throw new GithubApiError(`GitHub API ${res.status} for ${repoId}: ${detail}`, retryableHttpError(res.status, detail), credentialRejected(res.status, detail));
+      }
+      prs = await githubJson<GhPr[]>(res);
+      const etag = res.headers.get("etag");
+      if (etag) budget?.pages.set(url, { etag, prs });
+      else budget?.pages.delete(url);
+    }
     all.push(...prs);
     if (prs.length < PER_PAGE) break;
     page += 1;
@@ -395,4 +431,365 @@ export function createGithubTokenResolver(execute: ExecFileFn = runCredential) {
       return result!;
     },
   };
+}
+
+const inboxPageInfo = z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() });
+const inboxRequests = z.object({
+  pageInfo: inboxPageInfo,
+  nodes: z.array(z.object({ requestedReviewer: z.object({ login: z.string().optional() }).nullable() })),
+});
+export const InboxGithubPrSchema = z.object({
+  id: z.string(), number: z.number().int(), title: z.string(),
+  headRefOid: z.string(), baseRefOid: z.string(), headRefName: z.string(), baseRefName: z.string(),
+  state: z.enum(["OPEN", "CLOSED", "MERGED"]), isDraft: z.boolean(), updatedAt: z.string(),
+  author: z.object({ login: z.string(), __typename: z.string() }).nullable(),
+  assignees: z.object({ nodes: z.array(z.object({ login: z.string(), name: z.string().nullable(), avatarUrl: z.string() })) }),
+  reviewRequests: inboxRequests,
+  commits: z.object({ nodes: z.array(z.object({ commit: z.object({
+    oid: z.string(), statusCheckRollup: z.object({ state: z.string() }).nullish(),
+    status: z.object({ state: z.string(), contexts: z.array(z.object({ state: z.string() })) }).nullish(),
+  }) })) }).default({ nodes: [] }),
+});
+const inboxPrPage = z.object({ pullRequests: z.object({
+  pageInfo: inboxPageInfo, nodes: z.array(InboxGithubPrSchema),
+}) });
+const inboxRate = z.object({ cost: z.number(), remaining: z.number(), resetAt: z.string() });
+
+export type GithubInboxPr = z.infer<typeof InboxGithubPrSchema>;
+export type GithubInboxRate = z.infer<typeof inboxRate>;
+export interface GithubInboxListing {
+  viewer: string | null;
+  repositories: Record<string, { prs: GithubInboxPr[]; observedAt: number } | { error: string; credentialRejected?: boolean }>;
+  rate: GithubInboxRate | null;
+}
+
+function inboxGraphqlError(errors: Array<{ message: string }>, token: string) {
+  const detail = errors.map(error => error.message.split(token).join("[redacted]")).join("\n");
+  return new GithubApiError(detail, retryableGraphqlError(detail), !retryableGraphqlError(detail) && /forbidden|resource not accessible|bad credentials|could not resolve|not authorized/i.test(detail));
+}
+
+const inboxFields = `id number title headRefOid baseRefOid headRefName baseRefName state isDraft updatedAt
+  author { login __typename }
+  assignees(first: 1) { nodes { login name avatarUrl } }
+  reviewRequests(first: 20) { pageInfo { hasNextPage endCursor } nodes { requestedReviewer { ... on User { login } ... on Team { slug } } } }
+`;
+const inboxCommitFields = (checks: string) => checks ? `commits(last: 1) { nodes { commit { oid ${checks} } } }` : "";
+
+interface InboxRateState {
+  rate: GithubInboxRate | null;
+  retryAt: number;
+  failures: number;
+  rollupDenied?: boolean;
+  statusDenied?: boolean;
+}
+const inboxRateStates = new Map<string, InboxRateState>();
+
+function inboxRateState(token: string): InboxRateState {
+  const key = `${githubApiUrl()}|${createHash("sha256").update(token).digest("hex")}`;
+  const state = inboxRateStates.get(key) ?? { rate: null, retryAt: 0, failures: 0 };
+  inboxRateStates.set(key, state);
+  return state;
+}
+
+function requireInboxBudget(state: InboxRateState, estimatedCost: number) {
+  if (Date.now() < state.retryAt) throw new Error(`GitHub retry available at ${new Date(state.retryAt).toISOString()}`);
+  if (state.rate && Date.parse(state.rate.resetAt) > Date.now() && state.rate.remaining - estimatedCost < 200)
+    throw new Error(`GitHub rate limit reserve reached until ${state.rate.resetAt}`);
+}
+
+function recordInboxRate(state: InboxRateState, data: InboxGraphqlData | undefined) {
+  const rate = inboxRate.safeParse(data?.rateLimit);
+  if (rate.success) state.rate = rate.data;
+}
+
+interface InboxGraphqlData {
+  viewer?: { login: string };
+  rateLimit?: unknown;
+  [alias: string]: unknown;
+}
+
+/** Variables preserve the exact registered repository spelling in result keys. */
+export function inboxListingQuery(repoIds: readonly string[], cursor: string | null = null, checks = "statusCheckRollup { state }") {
+  const variables: Record<string, unknown> = { cursor };
+  const declarations = ["$cursor: String"];
+  const selections = repoIds.map((repoId, i) => {
+    const [owner, name] = repoId.split("/");
+    variables[`owner${i}`] = owner;
+    variables[`name${i}`] = name;
+    declarations.push(`$owner${i}: String!, $name${i}: String!`);
+    return `r${i}: repository(owner: $owner${i}, name: $name${i}) {
+      pullRequests(first: 100, states: OPEN, after: $cursor) {
+        totalCount pageInfo { hasNextPage endCursor } nodes { ${inboxFields} ${inboxCommitFields(checks)} }
+      }
+    }`;
+  });
+  return { query: `query InboxListing(${declarations.join(", ")}) {
+    viewer { login } ${selections.join("\n")} rateLimit { cost remaining resetAt }
+  }`, variables };
+}
+
+async function inboxGraphql(query: string, variables: Record<string, unknown>, token: string, fetchImpl: typeof fetch) {
+  const res = await fetchImpl(`${githubApiUrl()}/graphql`, {
+    method: "POST", headers: { ...githubHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify({ query, variables }), signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) {
+    const detail = (await res.text()).split(token).join("[redacted]");
+    const state = inboxRateState(token);
+    if (res.status === 403 || res.status === 429) {
+      const retryAfter = res.headers.get("retry-after");
+      const reset = res.headers.get("x-ratelimit-reset");
+      const retryTime = retryAfter === null ? 0 : /^\d+$/.test(retryAfter)
+        ? Date.now() + Number(retryAfter) * 1000 : Date.parse(retryAfter);
+      const resetTime = res.headers.get("x-ratelimit-remaining") === "0" && reset ? Number(reset) * 1000 : 0;
+      state.retryAt = Math.max(state.retryAt, retryTime || 0, resetTime || 0);
+    }
+    throw new GithubApiError(`GitHub API ${res.status}: ${detail}`, retryableHttpError(res.status, detail), credentialRejected(res.status, detail));
+  }
+  return await res.json() as { data?: InboxGraphqlData; errors?: Array<{ message: string; path?: string[] }> };
+}
+
+// Fine-grained credentials can reject the aggregate checks field. Keep that
+// capability decision scoped to the credential, while continuing to read PRs.
+async function inboxRequest(token: string, fetchImpl: typeof fetch, build: (checks: string) => { query: string; variables: Record<string, unknown> }) {
+  const state = inboxRateState(token);
+  let mode = state.rollupDenied ? state.statusDenied ? "none" : "status" : "rollup";
+  for (;;) {
+    const checks = mode === "rollup" ? "statusCheckRollup { state }" : mode === "status" ? "status { state contexts { state } }" : "";
+    const { query, variables } = build(checks);
+    const response = await inboxGraphql(query, variables, token, fetchImpl);
+    if (mode === "none") return response;
+    const field = mode === "rollup" ? "statusCheckRollup" : "status";
+    const checkErrors = response.errors?.filter(error => error.path?.includes(field) || error.path?.includes("commits") || error.message.includes(field));
+    if (!checkErrors?.length) return response;
+    const denied = checkErrors.some(error => /forbidden|accessible|permission|not authorized|doesn't exist/i.test(error.message));
+    if (mode === "rollup") {
+      if (denied) state.rollupDenied = true;
+      mode = state.statusDenied ? "none" : "status";
+    } else {
+      if (denied) state.statusDenied = true;
+      mode = "none";
+    }
+  }
+}
+
+const workflowRunSchema = z.object({
+  workflow_id: z.number(), event: z.string(), run_number: z.number(), run_attempt: z.number(),
+  status: z.string(), conclusion: z.string().nullable(),
+});
+type WorkflowRun = z.infer<typeof workflowRunSchema>;
+
+const fallbackPermissions = new Map<string, { statusesDenied?: boolean; actionsDenied?: boolean }>();
+let activeCheckReads = 0;
+const checkWaiters: Array<() => void> = [];
+async function checkRead<T>(operation: () => Promise<T>): Promise<T> {
+  if (activeCheckReads >= 4) await new Promise<void>(resolve => checkWaiters.push(resolve));
+  else activeCheckReads++;
+  try { return await operation(); }
+  finally {
+    const next = checkWaiters.shift();
+    if (next) next();
+    else activeCheckReads--;
+  }
+}
+
+function combinedChecks(states: string[]): string | null {
+  if (states.some(state => ["ERROR", "FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"].includes(state))) return "FAILURE";
+  if (states.some(state => ["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"].includes(state))) return "PENDING";
+  if (states.length && states.every(state => ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(state))) return "SUCCESS";
+  return null;
+}
+
+export async function enrichInboxChecks(repoId: string, prs: GithubInboxPr[], token: string, fetchImpl: typeof fetch = fetch) {
+  const key = JSON.stringify([githubApiUrl(), createHash("sha256").update(token).digest("hex"), repoId]);
+  const permissions = fallbackPermissions.get(key) ?? {};
+  fallbackPermissions.set(key, permissions);
+  async function read<T>(path: string, permission: "statusesDenied" | "actionsDenied", schema: z.ZodType<T>): Promise<T | undefined> {
+    if (permissions[permission]) return undefined;
+    try {
+      return await checkRead(async () => {
+        if (permissions[permission]) return undefined;
+        const response = await fetchImpl(`${githubApiUrl()}/repos/${repoId}/${path}`, { headers: githubHeaders(token), signal: AbortSignal.timeout(15_000) });
+        if (!response.ok) {
+          const detail = await response.text();
+          if (response.status === 403 && !retryableHttpError(response.status, detail)) permissions[permission] = true;
+          return undefined;
+        }
+        const parsed = schema.safeParse(await response.json());
+        return parsed.success ? parsed.data : undefined;
+      });
+    } catch { return undefined; }
+  }
+  async function readHead(pr: GithubInboxPr): Promise<string | null | undefined> {
+    const oid = pr.headRefOid;
+    const commit = pr.commits.nodes.find(node => node.commit.oid === oid)?.commit;
+    const sha = encodeURIComponent(oid);
+    const status = commit?.status === undefined ? await read(`commits/${sha}/status`, "statusesDenied", z.object({ state: z.string(), total_count: z.number() })) : commit.status;
+    const states: string[] = [];
+    if (status && ("total_count" in status ? status.total_count > 0 : status.contexts.length > 0)) states.push(status.state.toUpperCase());
+    let actionsComplete = true;
+    const latest = new Map<string, WorkflowRun>();
+    for (let page = 1; ; page++) {
+      const runs = await read(`actions/runs?head_sha=${sha}&per_page=100&page=${page}`, "actionsDenied", z.object({ workflow_runs: z.array(workflowRunSchema) }));
+      if (!runs) { actionsComplete = !!permissions.actionsDenied; break; }
+      for (const run of runs.workflow_runs) {
+        const key = JSON.stringify([run.workflow_id, run.event]);
+        const previous = latest.get(key);
+        if (!previous || run.run_number > previous.run_number || run.run_number === previous.run_number && run.run_attempt > previous.run_attempt) latest.set(key, run);
+      }
+      if (runs.workflow_runs.length < 100) break;
+    }
+    states.push(...[...latest.values()].map(run => run.status === "completed" ? (run.conclusion ?? "unknown").toUpperCase() : "PENDING"));
+    const result = combinedChecks(states);
+    // An incomplete read establishes neither green nor the absence of checks.
+    if (result === "FAILURE" || result === "PENDING" || actionsComplete && (status !== undefined || permissions.statusesDenied)) return result;
+    return undefined;
+  }
+  async function enrich(pr: GithubInboxPr) {
+    const checks = await readHead(pr);
+    return checks === undefined ? undefined : { prNumber: pr.number, headSha: pr.headRefOid, checks };
+  }
+  // Probe each permission before queueing the remaining heads, so a refusal is
+  // only asked once. All repositories share the four-request concurrency limit.
+  const first = prs[0] ? [await enrich(prs[0])] : [];
+  return first.concat(await Promise.all(prs.slice(1).map(enrich))).filter(mark => mark !== undefined);
+}
+
+export async function listInboxPrs(repoIds: readonly string[], token: string, fetchImpl: typeof fetch = fetch): Promise<GithubInboxListing> {
+  const state = inboxRateState(token);
+  const listing: GithubInboxListing = { viewer: null, repositories: {}, rate: state.rate };
+  function recordRate(data: InboxGraphqlData | undefined) {
+    const rate = inboxRate.safeParse(data?.rateLimit);
+    if (rate.success) { listing.rate = rate.data; state.rate = rate.data; }
+    listing.viewer = data?.viewer?.login ?? listing.viewer;
+  }
+  function requireBudget(cost = 1) { requireInboxBudget(state, cost); }
+  async function requestPage(ids: readonly string[], cursor: string | null = null) {
+    requireBudget(ids.length * 3);
+    const response = await inboxRequest(token, fetchImpl, checks => inboxListingQuery(ids, cursor, checks));
+    recordRate(response.data);
+    state.failures = 0;
+    return response;
+  }
+  function readPage(response: Awaited<ReturnType<typeof requestPage>>, alias: string) {
+    const errors = response.errors?.filter(e => !e.path || e.path[0] === alias);
+    if (errors?.length) throw inboxGraphqlError(errors, token);
+    return inboxPrPage.parse(response.data?.[alias]).pullRequests;
+  }
+  async function completeRequests(pr: GithubInboxPr) {
+    while (pr.reviewRequests.pageInfo.hasNextPage) {
+      requireBudget();
+      const response = await inboxGraphql(`query InboxReviewRequests($id: ID!, $cursor: String) {
+        node(id: $id) { ... on PullRequest { reviewRequests(first: 20, after: $cursor) {
+          pageInfo { hasNextPage endCursor } nodes { requestedReviewer { ... on User { login } ... on Team { slug } } }
+        } } } rateLimit { cost remaining resetAt }
+      }`, { id: pr.id, cursor: pr.reviewRequests.pageInfo.endCursor }, token, fetchImpl);
+      recordRate(response.data);
+      if (response.errors?.length) throw inboxGraphqlError(response.errors, token);
+      const page = z.object({ reviewRequests: inboxRequests }).parse(response.data?.node).reviewRequests;
+      pr.reviewRequests.nodes.push(...page.nodes);
+      pr.reviewRequests.pageInfo = page.pageInfo;
+    }
+  }
+  for (let start = 0; start < repoIds.length; start += 12) {
+    const batch = repoIds.slice(start, start + 12);
+    try {
+      const response = await requestPage(batch);
+      for (const [index, repoId] of batch.entries()) {
+        try {
+          let page = readPage(response, `r${index}`);
+          const prs = new Map(page.nodes.map(pr => [pr.id, pr]));
+          while (page.pageInfo.hasNextPage) {
+            page = readPage(await requestPage([repoId], page.pageInfo.endCursor), "r0");
+            for (const pr of page.nodes) prs.set(pr.id, pr);
+          }
+          for (const pr of prs.values()) await completeRequests(pr);
+          listing.repositories[repoId] = { prs: [...prs.values()], observedAt: Date.now() };
+        } catch (error) {
+          listing.repositories[repoId] = { error: String(error), credentialRejected: error instanceof GithubApiError && error.credentialRejected };
+        }
+      }
+    } catch (error) {
+      if (isRetryableGithubError(error) || error instanceof TypeError) {
+        state.failures++;
+        const delay = Math.min(300_000, 5_000 * 2 ** Math.min(state.failures, 6));
+        state.retryAt = Math.max(state.retryAt, Date.now() + Math.min(300_000, delay * (0.8 + Math.random() * 0.4)));
+      }
+      for (const repoId of batch) listing.repositories[repoId] = { error: String(error), credentialRejected: error instanceof GithubApiError && error.credentialRejected };
+    }
+  }
+  return listing;
+}
+
+export async function getInboxPr(repoId: string, number: number, token: string, fetchImpl: typeof fetch = fetch): Promise<{ viewer: string; pr: GithubInboxPr }> {
+  const [owner, name] = repoId.split("/");
+  const rateState = inboxRateState(token);
+  requireInboxBudget(rateState, 1);
+  const response = await inboxRequest(token, fetchImpl, checks => ({ query: `query InboxCandidate($owner: String!, $name: String!, $number: Int!) {
+    viewer { login }
+    repository(owner: $owner, name: $name) { pullRequest(number: $number) { ${inboxFields} ${inboxCommitFields(checks)} } }
+    rateLimit { cost remaining resetAt }
+  }`, variables: { owner, name, number } }));
+  recordInboxRate(rateState, response.data);
+  if (response.errors?.length) throw inboxGraphqlError(response.errors, token);
+  const parsed = z.object({ viewer: z.object({ login: z.string() }), repository: z.object({ pullRequest: InboxGithubPrSchema }) }).parse(response.data);
+  const pr = parsed.repository.pullRequest;
+  while (pr.reviewRequests.pageInfo.hasNextPage) {
+    requireInboxBudget(rateState, 1);
+    const response = await inboxGraphql(`query InboxReviewRequests($id: ID!, $cursor: String) {
+      node(id: $id) { ... on PullRequest { reviewRequests(first: 20, after: $cursor) {
+        pageInfo { hasNextPage endCursor } nodes { requestedReviewer { ... on User { login } ... on Team { slug } } }
+      } } } rateLimit { cost remaining resetAt }
+    }`, { id: pr.id, cursor: pr.reviewRequests.pageInfo.endCursor }, token, fetchImpl);
+    recordInboxRate(rateState, response.data);
+    if (response.errors?.length) throw inboxGraphqlError(response.errors, token);
+    const page = z.object({ reviewRequests: inboxRequests }).parse(response.data?.node).reviewRequests;
+    pr.reviewRequests.nodes.push(...page.nodes);
+    pr.reviewRequests.pageInfo = page.pageInfo;
+  }
+  return { viewer: parsed.viewer.login, pr };
+}
+
+export type InboxCredential = <T>(repoId: string, operation: (token: string) => Promise<T>) => Promise<T>;
+export type InboxRepositoryListing = { prs: GithubInboxPr[]; observedAt: number; viewer: string; token: string } | { error: string };
+
+export async function listInboxByCredential(repoIds: readonly string[], withToken: InboxCredential): Promise<Record<string, InboxRepositoryListing>> {
+  type Request = { repoId: string; resolve: (source: InboxRepositoryListing) => void; reject: (error: unknown) => void };
+  const groups = new Map<string, Request[]>();
+  let unresolved = repoIds.length;
+  let waiting = 0;
+  function flush() {
+    if (waiting !== unresolved || !waiting) return;
+    const batch = [...groups];
+    groups.clear();
+    waiting = 0;
+    for (const [token, requests] of batch) {
+      void listInboxPrs(requests.map(request => request.repoId), token).then(listing => {
+        for (const request of requests) {
+          const source = listing.repositories[request.repoId];
+          if (source && "prs" in source && listing.viewer) {
+            request.resolve({ ...source, viewer: listing.viewer, token });
+          } else {
+            const message = source && "error" in source ? source.error : "Missing GitHub response";
+            request.reject(new GithubApiError(message, false, !!(source && "error" in source && source.credentialRejected)));
+          }
+        }
+      }, error => requests.forEach(request => request.reject(error)));
+    }
+  }
+  const results = await Promise.all(repoIds.map(async repoId => {
+    let result: InboxRepositoryListing;
+    try {
+      result = await withToken(repoId, token => new Promise<InboxRepositoryListing>((resolve, reject) => {
+        const requests = groups.get(token) ?? [];
+        requests.push({ repoId, resolve, reject });
+        groups.set(token, requests);
+        waiting++;
+        flush();
+      }));
+    } catch (error) { result = { error: String(error) }; }
+    finally { unresolved--; flush(); }
+    return [repoId, result] as const;
+  }));
+  return Object.fromEntries(results);
 }

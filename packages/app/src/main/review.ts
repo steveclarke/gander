@@ -1,6 +1,6 @@
 import type { FileCheckoff, NewNote, PrFile, PrListItem, PrSummary, PrView, ReviewState, UpdateNote, PutFileState } from "@gander/shared";
 import type { PullRequestDetails } from "./github.js";
-import type { GitEngine } from "./git.js";
+import type { GitEngine, KnownShas } from "./git.js";
 import { CheckConflictError, ServiceConnectionError, type ServiceClient } from "./service-client.js";
 import { OUTDATED_TERMINAL_DIFF, STALE_SERVICE_DATA_WRITE_ERROR } from "../service-errors.js";
 import type { ImagePreview, ImageSide } from "../image-preview.js";
@@ -18,6 +18,7 @@ export interface Reviewer {
   listPrsWithProgress(repoId: string): Promise<PrListItem[]>;
   cachedPr(repoId: string, prNumber: number): PrView | null;
   openPr(repoId: string, prNumber: number): Promise<PrView>;
+  openVerifiedPr(repoId: string, prNumber: number, revision: KnownShas): Promise<PrView>;
   refreshPr(repoId: string, prNumber: number): Promise<PrView>;
   setChecked(repoId: string, prNumber: number, path: string, checked: boolean, displayed?: PrFile[]): Promise<CheckoffResult>;
   setCheckedMany(repoId: string, prNumber: number, paths: string[], checked: boolean, displayed?: PrFile[]): Promise<CheckoffResult>;
@@ -225,12 +226,15 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
     }
   }
 
-  async function loadPr(repoId: string, prNumber: number, probe: boolean): Promise<PrView> {
+  async function loadPr(repoId: string, prNumber: number, probe: boolean, verified?: KnownShas): Promise<PrView> {
     const id = key(repoId, prNumber);
     const cached = cache.get(id);
     const generation = writeGenerations.get(id) ?? 0;
     const details = await deps.getPr(repoId, prNumber);
     const { closedAs } = details;
+    if (verified && (closedAs || details.pr.headSha !== verified.headSha || details.pr.baseSha !== verified.baseSha)) {
+      throw new Error("The pull request changed during verification. Try again.");
+    }
     if (closedAs) {
       if (!cached) throw new Error(`PR #${prNumber} on ${repoId} was ${closedAs}`);
       // A merge can remove the branch and must not replace the diff with the
@@ -242,7 +246,7 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       cached.view = { ...cached.view, closedAs, diffOutdated };
       const [state, notes] = await readAuthoredState();
       const view = { ...cached.view, notes, files: applyServiceState(cached.view.files, state, true) };
-      if (generation !== (writeGenerations.get(id) ?? 0)) return loadPr(repoId, prNumber, probe);
+      if (generation !== (writeGenerations.get(id) ?? 0)) return loadPr(repoId, prNumber, probe, verified);
       cache.set(id, { ...cached, view, serviceStateFresh: true });
       return view;
     }
@@ -264,14 +268,16 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       ? applyServiceState(cached.view.files, state)
       : await computeFiles(repoId, pr, clone, base, head, mergeBase, state);
     const view = { pr, files, notes, reviewHeadSha: head };
-    if (generation !== (writeGenerations.get(id) ?? 0)) return loadPr(repoId, prNumber, probe);
+    if (generation !== (writeGenerations.get(id) ?? 0)) return loadPr(repoId, prNumber, probe, verified);
     cache.set(id, { view, clone, headSha: head, baseSha: base, mergeBase, serviceStateFresh: true });
     return view;
 
     async function resolveRevision(pr: PrSummary) {
       const clone = await deps.git.ensureClone(repoId, deps.repoUrl(repoId));
       await deps.git.fetchPr(clone, prNumber, pr.baseRef, { headSha: pr.headSha, baseSha: pr.baseSha });
-      const [base, head] = await Promise.all([
+      // The inbox has verified this exact pair independently. The base branch can
+      // advance between verification and this read, even when the old commit is present.
+      const [base, head] = verified ? [verified.baseSha, verified.headSha] : await Promise.all([
         deps.git.resolveRef(clone, `refs/gander/base/${pr.baseRef}`),
         deps.git.resolveRef(clone, `refs/gander/pr/${prNumber}`),
       ]);
@@ -435,6 +441,16 @@ export function createReviewer(deps: ReviewerDeps): Reviewer {
       const entry = cache.get(key(repoId, prNumber));
       if (entry) entry.serviceStateFresh = false;
       return openReview(repoId, prNumber, false);
+    },
+    async openVerifiedPr(repoId, prNumber, revision) {
+      const id = key(repoId, prNumber);
+      const pending = loading.get(id);
+      if (pending) await pending;
+      const request = loadPr(repoId, prNumber, false, revision).finally(() => {
+        if (loading.get(id) === request) loading.delete(id);
+      });
+      loading.set(id, request);
+      return request;
     },
     refreshPr: (repoId, prNumber) => openReview(repoId, prNumber, true),
     captureNote(repoId, prNumber, target) {
