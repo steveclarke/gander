@@ -2,7 +2,7 @@
 
 The Gander app talks to a review server over HTTP, and agents talk to the same
 server over MCP. This document describes both, for anyone writing a server or a
-client. It describes contract **0.11.3**.
+client. It describes contract **0.11.4**.
 
 The source of truth is the code:
 
@@ -71,7 +71,7 @@ on) bumps the version in the same change, then `bin/contract-snapshot` records i
 
 | Method and path | Body | Answer |
 |---|---|---|
-| `GET /healthz` | | `{"ok": true, "version": "0.11.3"}`, without authentication |
+| `GET /healthz` | | `{"ok": true, "version": "0.11.4"}`, without authentication |
 | `GET /api/repositories/claim?remote=<git remote URL>` | | `{"claimed": true \| false}`; `400` when `remote` is missing |
 | `GET /api/reviews/:repoId` | | `ReviewState[]`: every pull request in the repository with checkoffs |
 | `GET /api/reviews/:repoId/:prNumber` | | `ReviewState` |
@@ -88,6 +88,7 @@ on) bumps the version in the same change, then `bin/contract-snapshot` records i
 | `PUT /api/reviews/:repoId/:prNumber/handoff` | `PutHandoff` | `HandoffState`, or `409` |
 | `DELETE /api/reviews/:repoId/:prNumber/handoff?expectedRevision=1` | | `HandoffState`, or `409` |
 | `PUT /api/reviews/:repoId/:prNumber/finish` | `PutFinish` | `InboxEntry`, or `409` |
+| `DELETE /api/reviews/:repoId/:prNumber/finish?expectedReviewVersion=N` | | `InboxEntry`, or `409` |
 | `/mcp` | | MCP, below |
 
 The app tests a connection by reading `GET /healthz`, then
@@ -297,7 +298,9 @@ request with no Finish to undo. A timeout requires reading back the entry.
 Reopen requires 0.11.4 or newer patches of 0.11. Clients use the other inbox
 routes on 0.11.3 or newer patches of 0.11. Older clients
 continue to use the existing review and note shapes. Older services have no
-durable handoff or Finish support.
+durable handoff or Finish support. App 0.1.46 can connect to 0.11.4. Its
+Notes drawer continues to show addressed notes after a checkoff; the reviewer
+selects Resolved in the existing note status menu to accept the answer.
 
 ### Headless handoff command
 
